@@ -12,18 +12,22 @@
     shu: { c: [186, 44, 26], glow: [255, 104, 56] },
     gunjo: { c: [26, 46, 136], glow: [126, 160, 255] },
   };
-  const st = { ink: 'sumi', paper: 'parchment', glow: false, rotate: false };
+  const st = { ink: 'sumi', paper: 'parchment', glow: false, rotate: false, circle: true };
 
   let cv, ctx, W = 0, H = 0, dpr = 1, k = 1;
   let paperCv = null, R = 100, S = 0, cx = 0, cy = 0, sc = 1;
   let groups = [], strokes = [], rng, nz, seedNow = 0;
+  let handCv = null, hctx = null, handG = null, hand = [], cur = null, handSeq = 1, lastMove = 0;
   let animT = 0, commitIdx = 0, finished = true, glowAmt = 0, frameN = 0, needDraw = true, glowDirty = false;
 
   const scene = {
     id: 'ink', tab: 'インク魔法陣', name: '手書きインクの魔法陣',
-    desc: 'ストロークはノイズで揺らいだポリラインを筆圧・ペン角度で肉付けした多角形。始点・終点・角・交差部にインクだまり、縁が濃い乾き跡、紙繊維への滲みを描画。架空文字はストローク結合ルールから生成。描き終えた線はリングごとのオフスクリーンCanvasにベイクされ、描画中の1本だけを毎フレーム描きます。',
+    desc: 'ストロークはノイズで揺らいだポリラインを筆圧・ペン角度で肉付けした多角形。始点・終点・角・交差部にインクだまり、縁が濃い乾き跡、紙繊維への滲みを描画。架空文字はストローク結合ルールから生成。描き終えた線はリングごとのオフスクリーンCanvasにベイクされ、描画中の1本だけを毎フレーム描きます。キャンバスをドラッグ／タッチすると同じインク質感で自由に描けます（速く引くと細く、ゆっくりだと太く、止めた所・急カーブ・始点終点にインクだまり）。',
     controls: [
       { type: 'button', label: '✎ ペンで描き直す', action: () => replay() },
+      { type: 'button', label: '↶ 1画戻す', action: () => undoHand() },
+      { type: 'button', label: '手描きをクリア', action: () => clearHand() },
+      { type: 'toggle', key: 'circle', label: '自動生成の魔法陣を表示', value: true },
       { type: 'select', key: 'ink', label: 'インク', value: 'sumi', options: [['sumi', '墨'], ['iron', '没食子インク'], ['shu', '朱'], ['gunjo', '群青']] },
       { type: 'select', key: 'paper', label: '紙', value: 'parchment', options: [['parchment', '羊皮紙'], ['washi', '和紙']] },
       { type: 'toggle', key: 'glow', label: '微弱な発光', value: false },
@@ -34,6 +38,7 @@
       ctx = cv.getContext('2d');
       cv.style.display = 'none';
       stage.appendChild(cv);
+      initPointer();
     },
     show() { cv.style.display = 'block'; needDraw = true; },
     hide() { cv.style.display = 'none'; },
@@ -70,12 +75,19 @@
         finished = true;
         updateGlow();
       } else replay();
+      if (!handCv || handCv.width !== cv.width || handCv.height !== cv.height) {
+        handCv = Lab.canvas(cv.width, cv.height);
+        hctx = handCv.getContext('2d');
+        handG = { cv: handCv, t1: Lab.canvas(cv.width / 2, cv.height / 2), t2: Lab.canvas(cv.width / 6, cv.height / 6), t3: Lab.canvas(cv.width / 16, cv.height / 16) };
+        redrawHand();
+      }
       needDraw = true;
     },
     set(key, v) {
       st[key] = v;
       if (key === 'ink') {
         recommitAll();
+        redrawHand();
       } else if (key === 'paper') {
         Lab.busy(() => { paperCv = Lab.paper(cv.width, cv.height, seedNow, st.paper, dpr); });
       }
@@ -488,6 +500,7 @@
     const dirAt = (i) => Math.atan2(-s.nx[i], s.ny[i]);
     pool(c, o, s.x[0], s.y[0], s.w[0] * 0.7, dirAt(0), cols, 0.85);
     for (const ci of s.corners) if (ci < n) pool(c, o, s.x[ci], s.y[ci], s.w[ci] * 0.62, dirAt(ci), cols, 0.7);
+    if (s.stops) for (const [i, r] of s.stops) if (i < n) pool(c, o, s.x[i], s.y[i], r, dirAt(i), cols, 0.9);
     if (!full) return;
     if (s.endPool) pool(c, o, s.x[n - 1], s.y[n - 1], s.w[n - 1] * 0.72, dirAt(n - 1), cols, 0.9);
     for (const q of s.cross) pool(c, o, q[0], q[1], q[2], 0, cols, 0.55);
@@ -526,7 +539,7 @@
   }
   function updateGlow() {
     const col = css(INKS[st.ink].glow);
-    for (const g of groups) {
+    for (const g of handG ? groups.concat([handG]) : groups) {
       const steps = [[g.cv, g.t1], [g.t1, g.t2], [g.t2, g.t3]];
       for (const [src, dst] of steps) {
         const c = dst.getContext('2d');
@@ -542,10 +555,144 @@
     glowDirty = false;
   }
 
+  /* ---------------- freehand strokes ---------------- */
+  function initPointer() {
+    const pt = (e) => ({ x: e.clientX, y: e.clientY, t: e.timeStamp || performance.now(), dw: 0 });
+    cv.addEventListener('pointerdown', (e) => {
+      if (e.button > 0) return;
+      cv.setPointerCapture(e.pointerId);
+      cur = { raw: [pt(e)], id: handSeq++, dirty: true, pid: e.pointerId };
+      lastMove = performance.now();
+      needDraw = true;
+    });
+    cv.addEventListener('pointermove', (e) => {
+      if (!cur || e.pointerId !== cur.pid) return;
+      const evs = e.getCoalescedEvents ? e.getCoalescedEvents() : [e];
+      for (const ev of evs.length ? evs : [e]) {
+        const q = pt(ev), l = cur.raw[cur.raw.length - 1];
+        if (Math.hypot(q.x - l.x, q.y - l.y) < 0.8) continue;
+        cur.raw.push(q);
+        cur.dirty = true;
+      }
+      lastMove = performance.now();
+    });
+    const end = (e) => {
+      if (!cur || e.pointerId !== cur.pid) return;
+      const rec = buildHand(cur.raw, cur.id, false);
+      hand.push(rec);
+      drawStroke(hctx, rec, rec.n || 1, 0, true);
+      cur = null;
+      updateGlow();
+      needDraw = true;
+    };
+    cv.addEventListener('pointerup', end);
+    cv.addEventListener('pointercancel', end);
+  }
+  function undoHand() { hand.pop(); redrawHand(); }
+  function clearHand() { hand = []; redrawHand(); }
+  function redrawHand() {
+    if (!hctx) return;
+    hctx.clearRect(0, 0, handCv.width, handCv.height);
+    for (const r of hand) drawStroke(hctx, r, r.n || 1, 0, true);
+    updateGlow();
+    needDraw = true;
+  }
+  /* raw pointer samples → inked stroke record (same renderer as the generated circle) */
+  function buildHand(raw, id, live) {
+    const HW = 2.5;
+    const hz = nz || Lab.Noise(7);
+    const hr = Lab.RNG(id * 7919);
+    const n = raw.length;
+    if (n < 2) return { dot: true, x: raw[0].x, y: raw[0].y, r: HW * (1.3 + Math.min(raw[0].dw, 1.5) * 0.9) };
+    // speed (px/ms), smoothed
+    const sp = [0];
+    for (let i = 1; i < n; i++) {
+      const d = Math.hypot(raw[i].x - raw[i - 1].x, raw[i].y - raw[i - 1].y);
+      const v = d / Math.max(4, raw[i].t - raw[i - 1].t);
+      sp.push(sp[i - 1] * 0.55 + v * 0.45);
+    }
+    sp[0] = sp[1];
+    // Catmull-Rom interpolation, resampled ~1.4px
+    const X = [], Y = [], V = [], src = [];
+    for (let i = 0; i < n - 1; i++) {
+      const p0 = raw[Math.max(0, i - 1)], p1 = raw[i], p2 = raw[i + 1], p3 = raw[Math.min(n - 1, i + 2)];
+      const m = Math.max(1, Math.ceil(Math.hypot(p2.x - p1.x, p2.y - p1.y) / 1.4));
+      for (let j = 0; j < m; j++) {
+        const t = j / m, t2 = t * t, t3 = t2 * t;
+        const cr = (a, b, c, d) => 0.5 * (2 * b + (-a + c) * t + (2 * a - 5 * b + 4 * c - d) * t2 + (-a + 3 * b - 3 * c + d) * t3);
+        X.push(cr(p0.x, p1.x, p2.x, p3.x));
+        Y.push(cr(p0.y, p1.y, p2.y, p3.y));
+        V.push(sp[i] + (sp[i + 1] - sp[i]) * t);
+        src.push(i);
+      }
+    }
+    X.push(raw[n - 1].x); Y.push(raw[n - 1].y); V.push(sp[n - 1]); src.push(n - 1);
+    const N = X.length;
+    const x = Float32Array.from(X), y = Float32Array.from(Y), nx = new Float32Array(N), ny = new Float32Array(N);
+    normals(x, y, nx, ny);
+    let L = 0;
+    const sArr = new Float32Array(N);
+    for (let i = 1; i < N; i++) { L += Math.hypot(X[i] - X[i - 1], Y[i] - Y[i - 1]); sArr[i] = L; }
+    for (let i = 0; i < N; i++) {
+      const off = hz.n2(sArr[i] * 0.03 + id * 3.1, 3.1) * 0.4 + hz.n2(sArr[i] * 0.22, id + 8) * 0.12;
+      x[i] += nx[i] * off;
+      y[i] += ny[i] * off;
+    }
+    normals(x, y, nx, ny);
+    // width from speed (fast → thin, slow → thick), smoothed
+    const raw_w = new Float32Array(N);
+    for (let i = 0; i < N; i++) {
+      const f = clamp(1.95 - V[i] * 0.95, 0.26, 1.95);
+      const dir = Math.atan2(-nx[i], ny[i]);
+      raw_w[i] = HW * f * (0.85 + 0.25 * Math.abs(Math.sin(dir - 0.62))) * (1 + 0.15 * hz.n2(sArr[i] * 0.04, id));
+    }
+    const w = new Float32Array(N);
+    const endFast = !live && sp[n - 1] > 1.1;
+    for (let i = 0; i < N; i++) {
+      let a = 0, c = 0;
+      for (let j = Math.max(0, i - 4); j <= Math.min(N - 1, i + 4); j++) { a += raw_w[j]; c++; }
+      const s0 = sArr[i];
+      const start = 0.55 + 0.45 * smooth(0, 4, s0);
+      const end = endFast ? 0.22 + 0.78 * smooth(0, Math.min(16, L * 0.4), L - s0) : 1;
+      w[i] = (a / c) * start * end;
+    }
+    // sharp turns (also get a pool)
+    const stops = [];
+    const w0Of = (i) => (w[i] || HW) * 0.85;
+    const corners = [];
+    for (let i = 5; i < N - 5; i++) {
+      const ax = X[i] - X[i - 5], ay = Y[i] - Y[i - 5], bx = X[i + 5] - X[i], by = Y[i + 5] - Y[i];
+      const ang = Math.acos(clamp((ax * bx + ay * by) / (Math.hypot(ax, ay) * Math.hypot(bx, by) + 1e-6), -1, 1));
+      if (ang > 0.9) { corners.push(i); stops.push([i, w0Of(i)]); i += 9; }
+    }
+    // pen stops (dwell) → pools that grow with dwell time
+    for (let ri = 0; ri < n; ri++) {
+      const dw = raw[ri].dw;
+      if (dw < 0.08) continue;
+      let idx = src.indexOf(ri);
+      if (idx < 0) idx = N - 1;
+      stops.push([idx, (w[idx] || HW) * 0.62 + HW * Math.min(dw, 2) * 0.95]);
+    }
+    const feathers = [];
+    const pf = st.paper === 'washi' ? 0.02 : 0.01;
+    for (let i = 2; i < N - 2; i++) if (hr() < pf) feathers.push([i, hr.chance(0.5) ? 1 : -1, hr.range(0.8, 3.2), hr.range(-0.6, 0.6)]);
+    return { x, y, nx, ny, w, n: N, L, corners, feathers, stops, endPool: !endFast, dens: 0.96, cross: [] };
+  }
+
   /* ---------------- frame ---------------- */
   function frame(t, dt) {
     frameN++;
     let live = null;
+    let handLive = null;
+    if (cur) {
+      if (performance.now() - lastMove > 90) {
+        cur.raw[cur.raw.length - 1].dw += dt;
+        cur.dirty = true;
+      }
+      if (cur.dirty) { cur.rec = buildHand(cur.raw, cur.id, true); cur.dirty = false; }
+      handLive = cur.rec;
+      needDraw = true;
+    }
     if (!finished) {
       animT += dt;
       while (commitIdx < strokes.length && strokes[commitIdx].t1 <= animT) commit(strokes[commitIdx++]);
@@ -580,7 +727,7 @@
       ctx.fillRect(0, 0, cv.width, cv.height);
     }
     const ox = cx * k, oy = cy * k;
-    for (let gi = 0; gi < 3; gi++) {
+    for (let gi = 0; gi < 3 && st.circle; gi++) {
       const g = groups[gi];
       ctx.setTransform(1, 0, 0, 1, ox, oy);
       ctx.rotate(g.ang);
@@ -605,10 +752,22 @@
         }
       }
     }
+    // freehand layer + live stroke (screen space)
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.globalCompositeOperation = 'multiply';
+    if (hand.length) ctx.drawImage(handCv, 0, 0);
+    if (handLive) drawStroke(ctx, handLive, handLive.n || 1, 0, false);
     if (glowAmt > 0.01) {
       const pulse = (0.82 + 0.18 * Math.sin(t * 1.7)) * glowAmt;
       ctx.globalCompositeOperation = 'lighter';
-      for (const g of groups) {
+      if (hand.length) {
+        ctx.setTransform(1, 0, 0, 1, 0, 0);
+        const w = cv.width, h = cv.height;
+        ctx.globalAlpha = 0.85 * pulse; ctx.drawImage(handG.t1, 0, 0, w, h);
+        ctx.globalAlpha = 0.55 * pulse; ctx.drawImage(handG.t2, 0, 0, w, h);
+        ctx.globalAlpha = 0.45 * pulse; ctx.drawImage(handG.t3, 0, 0, w, h);
+      }
+      for (const g of st.circle ? groups : []) {
         ctx.setTransform(1, 0, 0, 1, ox, oy);
         ctx.rotate(g.ang);
         ctx.globalAlpha = 0.85 * pulse;
