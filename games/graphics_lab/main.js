@@ -1,0 +1,167 @@
+/* GRAPHICS LAB — scene manager: tabs, controls, single RAF loop (only the active scene runs), FPS */
+(function () {
+  'use strict';
+  const $ = (id) => document.getElementById(id);
+  const stage = $('stage'), tabs = $('tabs'), ctrl = $('controls'), panel = $('panel');
+  const busyEl = $('busy'), fpsEl = $('fps'), seedEl = $('seed');
+  let active = null;
+
+  Lab.busy = function (fn) {
+    busyEl.classList.add('on');
+    return new Promise((res) => {
+      requestAnimationFrame(() =>
+        requestAnimationFrame(() => {
+          try { fn(); } catch (e) { console.error(e); }
+          busyEl.classList.remove('on');
+          res();
+        })
+      );
+    });
+  };
+  Lab.scanlines = (on) => $('scan').classList.toggle('on', !!on);
+
+  function rebuild(s, reason) {
+    s._ready = false;
+    return Lab.busy(() => {
+      s.build(s._seed, reason);
+      s._ready = true;
+      seedEl.textContent = 'seed ' + s._seed.toString(16).padStart(8, '0');
+    });
+  }
+
+  function buildControls(s) {
+    $('ptitle').textContent = s.name;
+    $('pdesc').textContent = s.desc;
+    seedEl.textContent = s._seed ? 'seed ' + s._seed.toString(16).padStart(8, '0') : '';
+    ctrl.innerHTML = '';
+    for (const c of s.controls) {
+      const row = document.createElement('div');
+      row.className = 'row';
+      if (c.type === 'select') {
+        const lb = document.createElement('label');
+        lb.textContent = c.label;
+        row.appendChild(lb);
+        const seg = document.createElement('div');
+        seg.className = 'seg';
+        for (const [v, l] of c.options) {
+          const b = document.createElement('button');
+          b.textContent = l;
+          b.classList.toggle('on', c.value === v);
+          b.onclick = () => {
+            if (c.value === v) return;
+            c.value = v;
+            seg.querySelectorAll('button').forEach((x) => x.classList.remove('on'));
+            b.classList.add('on');
+            s.set(c.key, v);
+          };
+          seg.appendChild(b);
+        }
+        row.appendChild(seg);
+      } else if (c.type === 'toggle') {
+        const b = document.createElement('button');
+        b.className = 'tog' + (c.value ? ' on' : '');
+        b.innerHTML = `<span>${c.label}</span><i></i>`;
+        b.onclick = () => {
+          c.value = !c.value;
+          b.classList.toggle('on', c.value);
+          s.set(c.key, c.value);
+        };
+        row.appendChild(b);
+      } else if (c.type === 'button') {
+        const b = document.createElement('button');
+        b.className = 'btn';
+        b.textContent = c.label;
+        b.onclick = c.action;
+        row.appendChild(b);
+      }
+      ctrl.appendChild(row);
+    }
+  }
+
+  function select(i) {
+    const s = Lab.scenes[i];
+    if (!s || s === active) return;
+    if (active) {
+      active.hide();
+      active._tab.classList.remove('on');
+    }
+    active = s;
+    s._tab.classList.add('on');
+    if (!s._init) {
+      s.init(stage);
+      s._init = true;
+      s._seed = Lab.newSeed();
+      s.layout();
+      s._dirty = false;
+      s.show();
+      buildControls(s);
+      rebuild(s, 'init');
+    } else {
+      s.show();
+      buildControls(s);
+      if (s._dirty) {
+        s._dirty = false;
+        if (s.layout()) rebuild(s, 'resize');
+      }
+    }
+    history.replaceState(null, '', '#' + s.id);
+  }
+
+  Lab.scenes.forEach((s, i) => {
+    const b = document.createElement('button');
+    b.innerHTML = `<span class="n">0${i + 1}</span>${s.tab}`;
+    b.onclick = () => select(i);
+    tabs.appendChild(b);
+    s._tab = b;
+  });
+
+  $('regen').onclick = () => {
+    if (!active) return;
+    active._seed = Lab.newSeed();
+    rebuild(active, 'regen');
+  };
+  $('pfold').onclick = () => {
+    panel.classList.toggle('folded');
+    $('pfold').textContent = panel.classList.contains('folded') ? '+' : '–';
+  };
+
+  let rt = 0;
+  window.addEventListener('resize', () => {
+    clearTimeout(rt);
+    rt = setTimeout(() => {
+      for (const s of Lab.scenes) if (s._init && s !== active) s._dirty = true;
+      if (active && active.layout()) rebuild(active, 'resize');
+    }, 180);
+  });
+  window.addEventListener('keydown', (e) => {
+    if (e.target.tagName === 'INPUT') return;
+    const n = parseInt(e.key, 10);
+    if (n >= 1 && n <= Lab.scenes.length) select(n - 1);
+    if (e.key === 'r' || e.key === 'R') $('regen').click();
+  });
+
+  // single loop — only the active scene's frame() is called
+  let last = performance.now(), frames = 0, acc = 0, worst = 0;
+  function loop(now) {
+    requestAnimationFrame(loop);
+    const dt = Math.min(0.1, (now - last) / 1000);
+    last = now;
+    if (active && active._ready) active.frame(now / 1000, dt);
+    frames++;
+    acc += dt;
+    worst = Math.max(worst, dt);
+    if (acc >= 0.5) {
+      fpsEl.textContent = `${Math.round(frames / acc)} FPS · ${((acc / frames) * 1000).toFixed(1)} ms · max ${(worst * 1000).toFixed(0)} ms`;
+      frames = 0; acc = 0; worst = 0;
+    }
+  }
+  requestAnimationFrame(loop);
+
+  if (innerWidth < 720) {
+    panel.classList.add('folded');
+    $('pfold').textContent = '+';
+  }
+  const hash = location.hash.slice(1);
+  const idx = Lab.scenes.findIndex((s) => s.id === hash);
+  select(idx >= 0 ? idx : 0);
+})();
