@@ -5,7 +5,7 @@
   'use strict';
   const { clamp, smooth, css, mix3, bilerp, hash2 } = Lab;
   const GW = 384, GH = 288, N = GW * GH;
-  const st = { style: 'old', vres: 'mid' };
+  const st = { style: 'old', vres: 'mid', terrain: 'random', relief: 1 };
 
   let host, cv2, c2, glcv, gl = null, W = 0, H = 0, dpr = 1;
   let rect = { x: 0, y: 0, w: 1, h: 1 }, k = 1; // device px per cell
@@ -15,9 +15,12 @@
 
   const scene = {
     id: 'map', tab: '架空地図', name: '同一地形・3スタイル地図',
-    desc: 'シードから fBM＋ドメインワープ＋リッジノイズで高度マップを1つだけ生成し、古地図（等高線・ケバ・海岸の多重波紋・羅針盤・航路）、戦術衛星写真（樹冠・砂紋・地層・亀裂の高周波テクスチャ、流量で太さが変わる分岐河川、座標グリッドと十字マーカー）、3Dヘックス（WebGLインスタンシングの六角柱・発光ブルーム・3D追従ラベル）で描き分けます。2Dスタイルは一度だけオフスクリーンにベイク。3Dはドラッグで回転・ホイール/ピンチでズーム。',
+    desc: '地形タイプ（孤島・大陸沿岸・半島と湾・群島・海峡）の大枠にリッジノイズで尾根と谷を刻んだ高度マップを1つ生成。窪地を埋めて湖を作り、最急降下＋流量累積で河川を合流させ（流量で川幅が変化）、川筋を侵食して谷を掘り、緩傾斜の平地でだけ蛇行、大河の河口にはデルタと湿地。植生は標高×湿潤度（水辺からの距離＋気候ノイズ）、急斜面は岩肌。街は低地・緩傾斜の河口・合流点・入り江を優先。古地図／戦術衛星写真はホイールでカーソル中心ズーム・ドラッグでパン、3Dヘックスはドラッグで回転・ホイール/ピンチでズーム、スライダーで起伏の強さを調整。',
     controls: [
       { type: 'select', key: 'style', label: 'スタイル', value: 'old', options: [['old', '古い西洋の地図'], ['aerial', '航空写真'], ['hex', '3Dヘックス']] },
+      { type: 'select', key: 'terrain', label: '地形タイプ', value: 'random', options: [['random', 'ランダム'], ['island', '孤島'], ['coast', '大陸沿岸'], ['bay', '半島・湾'], ['archi', '群島'], ['strait', '海峡']] },
+      { type: 'button', label: '⤢ 表示リセット（等倍）', action: () => resetView() },
+      { type: 'range', key: 'relief', label: '3D 起伏の強さ', value: 1, min: 0.2, max: 2.5, step: 0.05, fmt: (v) => '×' + v.toFixed(2) },
       { type: 'select', key: 'vres', label: '3D解像度', value: 'mid', options: [['lo', '粗'], ['mid', '中'], ['hi', '細']] },
     ],
     init(stage) {
@@ -29,6 +32,7 @@
       stage.appendChild(cv2);
       stage.appendChild(glcv);
       initGL();
+      initPanZoom();
     },
     show() { showStyle(); },
     hide() { cv2.style.display = glcv.style.display = 'none'; if (hud) hud.style.display = 'none'; },
@@ -43,13 +47,14 @@
       const s = Math.min(aw / GW, ah / GH);
       rect = { w: GW * s, h: GH * s, x: (W - GW * s) / 2, y: top + (ah - GH * s) / 2 };
       if (W >= 720 && rect.x + rect.w > W - 280) rect.x = Math.max(side, W - 280 - rect.w);
-      k = Math.min((rect.w * dpr) / GW, 2600 / GW);
+      k = Math.min((rect.w * dpr * 1.6) / GW, 2800 / GW); // baked above screen res so zoom-ins stay crisp
       return !!D;
     },
     build(seed, reason) {
       if (reason !== 'resize' || !D) {
         seedNow = seed;
-        D = genTerrain(seed);
+        view.z = 1; view.x = view.y = 0;
+        D = genTerrain(seed, st.terrain);
         voxDirty = true;
       }
       for (const key in cache) delete cache[key];
@@ -58,6 +63,17 @@
     },
     set(key, v) {
       st[key] = v;
+      if (key === 'relief') return;
+      if (key === 'terrain') {
+        Lab.busy(() => {
+          D = genTerrain(seedNow, v);
+          voxDirty = true;
+          for (const kk in cache) delete cache[kk];
+          ensureStyle();
+          needDraw = true;
+        });
+        return;
+      }
       if (key === 'style') {
         showStyle();
         if (!cache[v] && v !== 'hex') Lab.busy(ensureStyle);
@@ -78,6 +94,71 @@
   Lab.register(scene);
   let needDraw = true, voxDirty = true;
 
+  /* ---------- 2D zoom & pan (old map / aerial): view = zoom + normalised top-left of the visible window ---------- */
+  const view = { z: 1, x: 0, y: 0 };
+  function clampView() {
+    view.z = clamp(view.z, 1, 6);
+    const m = 1 - 1 / view.z;
+    view.x = clamp(view.x, 0, m);
+    view.y = clamp(view.y, 0, m);
+    needDraw = true;
+  }
+  function resetView() { view.z = 1; view.x = view.y = 0; needDraw = true; }
+  function zoomAt(cx, cy, f) {
+    const ux = clamp((cx - rect.x) / rect.w, 0, 1), uy = clamp((cy - rect.y) / rect.h, 0, 1);
+    const px = view.x + ux / view.z, py = view.y + uy / view.z;
+    view.z = clamp(view.z * f, 1, 6);
+    view.x = px - ux / view.z;
+    view.y = py - uy / view.z;
+    clampView();
+  }
+  function initPanZoom() {
+    const ptrs = new Map();
+    let pinch = 0;
+    cv2.style.cursor = 'grab';
+    cv2.addEventListener('pointerdown', (e) => {
+      cv2.setPointerCapture(e.pointerId);
+      ptrs.set(e.pointerId, [e.clientX, e.clientY]);
+      cv2.style.cursor = 'grabbing';
+      if (ptrs.size === 2) { const [a, b] = [...ptrs.values()]; pinch = Math.hypot(a[0] - b[0], a[1] - b[1]); }
+    });
+    cv2.addEventListener('pointermove', (e) => {
+      if (!ptrs.has(e.pointerId)) return;
+      const prev = ptrs.get(e.pointerId);
+      ptrs.set(e.pointerId, [e.clientX, e.clientY]);
+      if (ptrs.size === 1) {
+        view.x -= (e.clientX - prev[0]) / rect.w / view.z;
+        view.y -= (e.clientY - prev[1]) / rect.h / view.z;
+        clampView();
+      } else if (ptrs.size === 2) {
+        const [a, b] = [...ptrs.values()], d = Math.hypot(a[0] - b[0], a[1] - b[1]);
+        if (pinch > 0) zoomAt((a[0] + b[0]) / 2, (a[1] + b[1]) / 2, d / pinch);
+        pinch = d;
+      }
+    });
+    const up = (e) => { ptrs.delete(e.pointerId); pinch = 0; if (!ptrs.size) cv2.style.cursor = 'grab'; };
+    cv2.addEventListener('pointerup', up);
+    cv2.addEventListener('pointercancel', up);
+    cv2.addEventListener('wheel', (e) => {
+      e.preventDefault();
+      zoomAt(e.clientX, e.clientY, Math.exp(-e.deltaY * (e.deltaMode === 1 ? 0.05 : 0.0016)));
+    }, { passive: false });
+    cv2.addEventListener('dblclick', resetView);
+  }
+  // blit the baked map through the current zoom window into the frame rect
+  function blitView(img) {
+    const sw = img.width / view.z, sh = img.height / view.z;
+    c2.drawImage(img, view.x * img.width, view.y * img.height, sw, sh, rect.x * dpr, rect.y * dpr, rect.w * dpr, rect.h * dpr);
+    if (view.z > 1.01) {
+      c2.font = `${11 * dpr}px ui-monospace,Menlo,monospace`;
+      c2.fillStyle = 'rgba(0,0,0,0.5)';
+      const t = `ZOOM ×${view.z.toFixed(1)}`, tw = c2.measureText(t).width;
+      c2.fillRect((rect.x + 8) * dpr, (rect.y + 8) * dpr, tw + 12 * dpr, 18 * dpr);
+      c2.fillStyle = 'rgba(255,255,255,0.85)';
+      c2.fillText(t, (rect.x + 8) * dpr + 6 * dpr, (rect.y + 8) * dpr + 13 * dpr);
+    }
+  }
+
   function showStyle() {
     const vox = st.style === 'hex';
     cv2.style.display = vox ? 'none' : 'block';
@@ -93,43 +174,198 @@
   }
 
   /* ======================= TERRAIN ======================= */
-  function genTerrain(seed) {
-    const rng = Lab.RNG(seed), n = Lab.Noise(seed), n2 = Lab.Noise(seed + 101);
+  const TTYPES = ['island', 'coast', 'bay', 'archi', 'strait'];
+  function genTerrain(seed, typeSel) {
+    const rng = Lab.RNG(seed), n = Lab.Noise(seed), n2 = Lab.Noise(seed + 101), n3 = Lab.Noise(seed + 202);
+    const type = typeSel && typeSel !== 'random' ? typeSel : TTYPES[rng.int(0, TTYPES.length - 1)];
     const Hm = new Float32Array(N);
-    const cxo = 0.667 + rng.range(-0.08, 0.08), cyo = 0.5 + rng.range(-0.05, 0.05);
+    const A = GW / GH, cx = A / 2 + rng.range(-0.08, 0.08), cy = 0.5 + rng.range(-0.05, 0.05);
+    const ang = rng() * 6.2832, dx = Math.cos(ang), dy = Math.sin(ang); // direction pointing inland
+    const px = -dy, py = dx;
+    // --- (A) macro shape per terrain type: positive = land bias
+    const isl = [];
+    if (type === 'archi') {
+      const k0 = rng.int(10, 16);
+      for (let j = 0; j < k0; j++) isl.push([rng.range(0.12, A - 0.12), rng.range(0.12, 0.88), rng.range(0.05, 0.14)]);
+    }
     const ex = rng.range(0.55, 0.7), ey = rng.range(0.38, 0.48);
+    const pOff = rng.range(-0.3, 0.3), bOff = pOff + (rng() < 0.5 ? -1 : 1) * rng.range(0.28, 0.4);
+    const pLen = rng.range(0.35, 0.55), pW = rng.range(0.06, 0.09);
+    const shape = (u, v, w) => {
+      const ru = u - cx, rv = v - cy, s = ru * dx + rv * dy, t = ru * px + rv * py;
+      switch (type) {
+        case 'island': {
+          const a = ru / ex, b = rv / ey, d = Math.sqrt(a * a + b * b) + 0.28 * w;
+          return 0.42 - d * d * 0.95;
+        }
+        case 'coast':
+          return (s + 0.05 + 0.12 * w) * 1.5;
+        case 'bay': {
+          let g = (s + 0.12 + 0.1 * w) * 1.4;
+          // peninsula: a tongue of land running out to sea
+          const q = -(s + 0.12) / pLen;
+          if (q > 0 && q < 1.4) {
+            const dt = (t - pOff - 0.06 * Math.sin(q * 4)) / pW;
+            g = Math.max(g, 0.4 * (1 - dt * dt) - q * q * 0.32 + 0.05 * w);
+          }
+          // bay / inner sea carved into the land
+          const bs = s - 0.2, bt = t - bOff;
+          g -= 0.95 * Math.exp(-(bs * bs) / (2 * 0.17 * 0.17) - (bt * bt) / (2 * 0.12 * 0.12));
+          return g;
+        }
+        case 'archi': {
+          let g = -0.3;
+          for (const [ix, iy, r] of isl) {
+            const d = Math.hypot(u - ix, v - iy) / r + 0.9 * w;
+            g = Math.max(g, 0.45 * (1 - d * d));
+          }
+          return g;
+        }
+        case 'strait': {
+          const lineT = s + 0.06 * Math.sin(t * 7 + ang) + 0.05 * w;
+          return Math.abs(lineT) * 3.4 - 0.05 + 0.05 * Math.abs(t);
+        }
+      }
+      return 0;
+    };
     for (let y = 0; y < GH; y++)
       for (let x = 0; x < GW; x++) {
         const u = x / GH, v = y / GH;
         const wx = n.fbm(u * 2.4, v * 2.4, 4), wy = n.fbm(u * 2.4 + 5.2, v * 2.4 + 1.3, 4);
         const e = n.fbm(u * 3 + wx * 0.42, v * 3 + wy * 0.42, 6);
-        const rid = n2.ridged(u * 3.6 + wx * 0.3, v * 3.6 + wy * 0.3, 5);
-        const dx = (u - cxo) / ex, dy = (v - cyo) / ey;
-        const d = Math.sqrt(dx * dx + dy * dy) + 0.28 * n2.fbm(u * 2.2 + 3, v * 2.2, 3);
-        const base = e * 0.95 + 0.42 - d * d * 0.95;
-        Hm[y * GW + x] = base + rid * 0.55 * smooth(0.05, 0.45, base);
+        const rid = n2.ridged(u * 3.4 + wx * 0.25, v * 3.4 + wy * 0.25, 5);
+        const base = e * 0.85 + shape(u, v, n2.fbm(u * 2.2 + 3, v * 2.2, 3));
+        // ridges & valleys: crest lines only inside the land mass, squared for sharp spines
+        Hm[y * GW + x] = base + rid * rid * 0.7 * smooth(0.06, 0.45, base) + rid * 0.1 * smooth(0, 0.2, base);
       }
-    // normalise: ~42% land; sea level = 0, land 0..1, sea -1..0
+    const LANDF = { island: 0.42, coast: 0.5, bay: 0.5, archi: 0.27, strait: 0.6 }[type];
     const sorted = Float32Array.from(Hm).sort();
-    const thr = sorted[Math.floor(N * 0.58)], mx = sorted[N - 1], mn = sorted[0];
+    const thr = sorted[Math.floor(N * (1 - LANDF))], mx = sorted[N - 1], mn = sorted[0];
     for (let i = 0; i < N; i++) {
       const h = Hm[i] - thr;
-      Hm[i] = h > 0 ? Math.pow(h / (mx - thr), 1.2) : h / (thr - mn);
+      Hm[i] = h > 0 ? Math.pow(h / (mx - thr), 1.15) : h / (thr - mn);
     }
-    // border falloff so the island never touches the frame
-    for (let y = 0; y < GH; y++)
-      for (let x = 0; x < GW; x++) {
-        const b = Math.min(x, y, GW - 1 - x, GH - 1 - y);
-        if (b < 14) {
-          const i = y * GW + x;
-          Hm[i] = Lab.lerp(-0.35, Hm[i], smooth(0, 14, b));
+    if (type === 'archi') for (let i = 0; i < N; i++) if (Hm[i] > 0) Hm[i] *= 0.62;
+    if (type === 'island' || type === 'archi')
+      for (let y = 0; y < GH; y++)
+        for (let x = 0; x < GW; x++) {
+          const b = Math.min(x, y, GW - 1 - x, GH - 1 - y);
+          if (b < 14) { const i = y * GW + x; Hm[i] = Lab.lerp(-0.35, Hm[i], smooth(0, 14, b)); }
         }
+    const nb8 = [1, -1, GW, -GW, GW + 1, GW - 1, -GW + 1, -GW - 1];
+    const inb = (i, j) => j >= 0 && j < N && Math.abs((j % GW) - (i % GW)) <= 1;
+    let land = new Uint8Array(N);
+    for (let i = 0; i < N; i++) land[i] = Hm[i] > 0 ? 1 : 0;
+
+    // --- (B-2) priority-flood: fill depressions (deep ones become lakes)
+    const F = new Float32Array(N), done = new Uint8Array(N), heap = Lab.Heap();
+    for (let i = 0; i < N; i++) if (!land[i]) { F[i] = Hm[i]; done[i] = 1; }
+    for (let i = 0; i < N; i++) {
+      if (!land[i]) continue;
+      const x = i % GW, y = (i / GW) | 0;
+      const edge = x === 0 || y === 0 || x === GW - 1 || y === GH - 1;
+      if (edge || !land[i - 1] || !land[i + 1] || !land[i - GW] || !land[i + GW]) { F[i] = Hm[i]; done[i] = 1; heap.push(F[i], i); }
+    }
+    while (heap.size) {
+      const i = heap.pop();
+      for (const o of nb8) {
+        const j = i + o;
+        if (!inb(i, j) || done[j]) continue;
+        done[j] = 1;
+        F[j] = Math.max(Hm[j], F[i] + 1e-6);
+        heap.push(F[j], j);
       }
-    const land = new Uint8Array(N), sea = new Uint8Array(N);
-    for (let i = 0; i < N; i++) (Hm[i] > 0 ? land : sea)[i] = 1;
-    const WD = Lab.distField(land, GW, GH); // water cells → distance to land
-    const LD = Lab.distField(sea, GW, GH); // land cells → distance to sea
-    const GX = new Float32Array(N), GY = new Float32Array(N), SL = new Float32Array(N), M = new Float32Array(N);
+    }
+    const lake = new Uint8Array(N);
+    {
+      const cand = new Uint8Array(N);
+      for (let i = 0; i < N; i++) if (land[i] && F[i] - Hm[i] > 0.018) cand[i] = 1;
+      const seen = new Uint8Array(N), comps = [];
+      for (let i = 0; i < N; i++) {
+        if (!cand[i] || seen[i]) continue;
+        const comp = [i];
+        seen[i] = 1;
+        for (let h = 0; h < comp.length; h++)
+          for (const o of nb8) { const j = comp[h] + o; if (inb(comp[h], j) && cand[j] && !seen[j]) { seen[j] = 1; comp.push(j); } }
+        if (comp.length >= 16) comps.push(comp);
+      }
+      comps.sort((a, b) => b.length - a.length);
+      for (const comp of comps.slice(0, 5)) for (const j of comp) lake[j] = 1;
+    }
+    const down = new Int32Array(N).fill(-1);
+    for (let i = 0; i < N; i++) {
+      if (!land[i]) continue;
+      let bv = F[i], best = -1;
+      for (const o of nb8) {
+        const j = i + o;
+        if (!inb(i, j)) continue;
+        const v = F[j] + (o === 1 || o === -1 || o === GW || o === -GW ? 0 : 2e-7);
+        if (v < bv) { bv = v; best = j; }
+      }
+      down[i] = best;
+    }
+    // flow accumulation (rain weighted by a low-freq climate field), highest cells first
+    const ord = [];
+    for (let i = 0; i < N; i++) if (land[i]) ord.push(i);
+    ord.sort((a, b) => F[b] - F[a]);
+    const acc = new Float32Array(N);
+    for (const i of ord) {
+      const x = i % GW, y = (i / GW) | 0;
+      acc[i] += 0.6 + 0.5 * n3.fbm(x / GH * 2, y / GH * 2, 3) + Math.max(0, Hm[i]) * 0.8;
+      const j = down[i];
+      if (j >= 0 && land[j]) acc[j] += acc[i];
+    }
+    const accs = ord.map((i) => acc[i]).sort((a, b) => a - b);
+    const TH = Math.max(40, accs[Math.floor(accs.length * 0.985)] || 40);
+    const RV = new Float32Array(N);
+    for (const i of ord) if (acc[i] >= TH) RV[i] = acc[i] / TH;
+    // erosion: carve river beds (and soften their banks) so valleys follow the water
+    for (const i of ord) {
+      if (!RV[i] || lake[i]) continue;
+      const dep = 0.008 + 0.022 * Math.min(1, Math.log(1 + RV[i]) / 2.6);
+      const x = i % GW, y = (i / GW) | 0;
+      for (let r = -2; r <= 2; r++)
+        for (let q = -2; q <= 2; q++) {
+          const xx = x + q, yy = y + r;
+          if (xx < 0 || yy < 0 || xx >= GW || yy >= GH) continue;
+          const j = yy * GW + xx;
+          if (!land[j] || lake[j]) continue;
+          const f = Math.exp(-(q * q + r * r) / 2.2);
+          Hm[j] = Math.max(0.002, Math.min(Hm[j], Hm[j] - dep * f));
+        }
+    }
+    for (let i = 0; i < N; i++) if (lake[i]) Hm[i] = -0.02;
+    const ocean = new Uint8Array(N);
+    for (let i = 0; i < N; i++) ocean[i] = Hm[i] <= 0 && !lake[i] ? 1 : 0;
+    land = new Uint8Array(N);
+    for (let i = 0; i < N; i++) land[i] = Hm[i] > 0 ? 1 : 0;
+
+    // --- river polylines: heads = river cells with no river upstream; stop at the sea or at a confluence
+    const up = new Uint8Array(N);
+    for (let i = 0; i < N; i++) if (RV[i] && down[i] >= 0 && RV[down[i]]) up[down[i]]++;
+    const traced = new Uint8Array(N), rawRivers = [], mouths = [], confl = [];
+    for (let i = 0; i < N; i++) if (RV[i] && up[i] >= 2) confl.push(i);
+    const heads = [];
+    for (let i = 0; i < N; i++) if (RV[i] && !up[i]) heads.push(i);
+    heads.sort((a, b) => F[b] - F[a]);
+    for (const h of heads) {
+      let seg = [], i = h;
+      for (let g = 0; g < 2000 && i >= 0; g++) {
+        if (lake[i]) { if (seg.length > 1) rawRivers.push(seg); seg = []; }
+        else seg.push([i % GW, (i / GW) | 0, RV[i] || 1]);
+        if (traced[i]) break;
+        traced[i] = 1;
+        const j = down[i];
+        if (j < 0 || ocean[j]) {
+          if (j >= 0) { seg.push([j % GW, (j / GW) | 0, RV[i]]); mouths.push({ i, j, f: RV[i], seg }); }
+          break;
+        }
+        i = j;
+      }
+      if (seg.length > 1) rawRivers.push(seg);
+    }
+    // gradients (after erosion)
+    const GX = new Float32Array(N), GY = new Float32Array(N), SL = new Float32Array(N);
     for (let y = 0; y < GH; y++)
       for (let x = 0; x < GW; x++) {
         const i = y * GW + x;
@@ -138,92 +374,117 @@
         GX[i] = (Math.max(0, xr) - Math.max(0, xl)) / 2;
         GY[i] = (Math.max(0, yd) - Math.max(0, yu)) / 2;
         SL[i] = Math.hypot(GX[i], GY[i]);
-        const u = x / GH, v = y / GH;
-        M[i] = clamp(0.48 + 0.5 * n2.fbm(u * 3 + 9, v * 3, 4) + 0.3 * Math.exp(-LD[i] / 16) - 0.3 * Math.max(0, Hm[i]), 0, 1);
       }
-
-    // priority-flood depression filling → guaranteed downhill river paths
-    const F = new Float32Array(N), done = new Uint8Array(N), heap = Lab.Heap();
-    for (let i = 0; i < N; i++) if (!land[i]) { F[i] = Hm[i]; done[i] = 1; }
-    for (let i = 0; i < N; i++)
-      if (land[i]) {
-        const x = i % GW, y = (i / GW) | 0;
-        if ((x > 0 && !land[i - 1]) || (x < GW - 1 && !land[i + 1]) || (y > 0 && !land[i - GW]) || (y < GH - 1 && !land[i + GW])) {
-          F[i] = Hm[i]; done[i] = 1; heap.push(F[i], i);
-        }
-      }
-    const nb8 = [1, -1, GW, -GW, GW + 1, GW - 1, -GW + 1, -GW - 1];
-    while (heap.size) {
-      const i = heap.pop(), x = i % GW;
-      for (const o of nb8) {
-        const j = i + o, jx = j % GW;
-        if (j < 0 || j >= N || Math.abs(jx - x) > 1 || done[j]) continue;
-        done[j] = 1;
-        F[j] = Math.max(Hm[j], F[i] + 1e-5);
-        heap.push(F[j], j);
-      }
-    }
-    const rivers = [];
-    const srcs = [];
-    for (let t = 0; t < 900 && srcs.length < 16; t++) {
-      const i = rng.int(0, N - 1);
-      if (Hm[i] > 0.32 && Hm[i] < 0.75 && M[i] > 0.4 && srcs.every((s) => Math.hypot((s % GW) - (i % GW), ((s / GW) | 0) - ((i / GW) | 0)) > 20)) srcs.push(i);
-    }
-    const riverMask = new Uint8Array(N), flow = new Uint16Array(N);
-    const down = (i) => {
-      const x = i % GW;
-      let best = -1, bv = F[i];
-      for (const o of nb8) {
-        const j = i + o;
-        if (j < 0 || j >= N || Math.abs((j % GW) - x) > 1) continue;
-        if (F[j] < bv) { bv = F[j]; best = j; }
-      }
-      return best;
+    // meanders only where the ground is flat: a spatial displacement field keeps tributaries attached
+    const slAt = (x, y) => bilerp(SL, GW, GH, x, y);
+    const meander = (x, y) => {
+      const a = (1 - smooth(0.004, 0.016, slAt(x, y))) * 1.5;
+      return [x + n3.n2(x * 0.16, y * 0.16) * a, y + n3.n2(x * 0.16 + 9.1, y * 0.16 + 3.7) * a];
     };
-    for (const s of srcs) for (let i = s, g = 0; i >= 0 && land[i] && g < 900; i = down(i), g++) flow[i]++;
-    for (const s of srcs) {
-      const path = [s];
-      let i = s;
-      for (let g = 0; g < 800 && land[i]; g++) {
-        const x = i % GW;
-        let best = -1, bv = F[i];
-        for (const o of nb8) {
-          const j = i + o;
-          if (j < 0 || j >= N || Math.abs((j % GW) - x) > 1) continue;
-          if (F[j] < bv) { bv = F[j]; best = j; }
+    const rivers = rawRivers.map((r) => {
+      const pts = Lab.chaikin(r.map((p) => [p[0], p[1]]), 3);
+      return pts.map(([x, y], q) => {
+        const f = r[Math.min(r.length - 1, Math.floor((q / pts.length) * r.length))][2];
+        const [mx2, my2] = q === 0 || q === pts.length - 1 ? [x, y] : meander(x, y);
+        return [mx2, my2, f];
+      });
+    });
+    // deltas + wetlands at the larger river mouths on low ground
+    const WET = new Float32Array(N);
+    mouths.sort((a, b) => b.f - a.f);
+    for (const m of mouths.slice(0, 4)) {
+      if (m.f < 4 || Hm[m.i] > 0.06) continue;
+      const seg = m.seg, nP = seg.length;
+      const bi = Math.max(0, nP - 1 - rng.int(7, 12));
+      const [bx, by] = seg[bi], [ex2, ey2] = seg[nP - 1];
+      const base = Math.atan2(ey2 - by, ex2 - bx), L = Math.hypot(ex2 - bx, ey2 - by);
+      for (const sgn of [-1, 1]) {
+        let a = base + sgn * rng.range(0.4, 0.8), x = bx, y = by;
+        const br = [[x, y, m.f * 0.35]];
+        for (let g = 0; g < 60; g++) {
+          a += rng.range(-0.15, 0.15) - sgn * 0.02;
+          x += Math.cos(a) * 0.8; y += Math.sin(a) * 0.8;
+          br.push([x, y, m.f * 0.3]);
+          const xi = Math.round(x), yi = Math.round(y);
+          if (xi < 0 || yi < 0 || xi >= GW || yi >= GH || Hm[yi * GW + xi] <= 0 || g > L * 2.2) break;
         }
-        if (best < 0) break;
-        i = best;
-        path.push(i);
-        if (riverMask[i]) break;
+        if (br.length > 3) rivers.push(Lab.chaikin(br.map((p) => [p[0], p[1]]), 2).map((p) => [p[0], p[1], m.f * 0.3]));
       }
-      if (path.length > 10) {
-        for (const p of path) riverMask[p] = 1;
-        rivers.push(path.map((p) => [p % GW, (p / GW) | 0, flow[p]]));
-      }
+      const R = 9;
+      for (let r = -R; r <= R; r++)
+        for (let q = -R; q <= R; q++) {
+          const xx = Math.round(ex2 + (bx - ex2) * 0.4) + q, yy = Math.round(ey2 + (by - ey2) * 0.4) + r;
+          if (xx < 0 || yy < 0 || xx >= GW || yy >= GH) continue;
+          const j = yy * GW + xx;
+          if (!land[j] || Hm[j] > 0.08) continue;
+          WET[j] = Math.max(WET[j], Math.exp(-(q * q + r * r) / (R * R * 0.5)) * (1 - Hm[j] / 0.08));
+        }
+    }
+    // low lake shores are boggy too
+    {
+      const LKD = Lab.distField(lake, GW, GH);
+      for (let i = 0; i < N; i++) if (land[i] && LKD[i] < 4 && Hm[i] < 0.12) WET[i] = Math.max(WET[i], (1 - LKD[i] / 4) * 0.7);
     }
 
-    // cities
+    // --- (B-3) moisture: distance to any water (sea, lake, river) × an independent climate field
+    const water = new Uint8Array(N);
+    for (let i = 0; i < N; i++) water[i] = !land[i] || RV[i] ? 1 : 0;
+    const DWt = Lab.distField(water, GW, GH);
+    const sea = new Uint8Array(N);
+    for (let i = 0; i < N; i++) sea[i] = land[i] ? 0 : 1;
+    const WD = Lab.distField(land, GW, GH);
+    const LD = Lab.distField(sea, GW, GH);
+    const M = new Float32Array(N);
+    for (let y = 0; y < GH; y++)
+      for (let x = 0; x < GW; x++) {
+        const i = y * GW + x, u = x / GH, v = y / GH;
+        const clim = n2.fbm(u * 2.1 + 9, v * 2.1, 3);
+        M[i] = clamp(0.44 + 0.5 * clim + 0.4 * Math.exp(-DWt[i] / 6) + 0.3 * WET[i] - 0.22 * smooth(0.15, 0.8, Math.max(0, Hm[i])), 0, 1);
+      }
+
+    // --- (B-4) settlements: low, gentle ground at river mouths / confluences / sheltered bays
     const cities = [];
     const names = nameGen(rng);
-    const cand = [];
-    for (let t = 0; t < 4000; t++) {
+    const feats = [];
+    for (const m of mouths) feats.push([m.i, 3 + Math.min(m.f, 20) * 0.08]);
+    for (const i of confl) feats.push([i, 2.2 + Math.min(RV[i], 20) * 0.06]);
+    for (let t = 0; t < 2500; t++) {
       const i = rng.int(0, N - 1);
-      if (!land[i] || Hm[i] > 0.32 || SL[i] > 0.012 || LD[i] < 1.5) continue;
-      let water = 0;
+      if (!land[i] || LD[i] > 2) continue;
       const x = i % GW, y = (i / GW) | 0;
+      let lc = 0, tot = 0;
+      for (let r = -9; r <= 9; r += 3)
+        for (let q = -9; q <= 9; q += 3) {
+          const xx = clamp(x + q, 0, GW - 1), yy = clamp(y + r, 0, GH - 1);
+          lc += land[yy * GW + xx]; tot++;
+        }
+      const bayness = lc / tot;
+      if (bayness > 0.6) feats.push([i, 1.4 + (bayness - 0.6) * 5]);
+    }
+    const good = (j) => land[j] && Hm[j] < 0.26 && SL[j] < 0.012 && !RV[j] && !lake[j];
+    const cand = [];
+    for (const [i, w] of feats) {
+      const x = i % GW, y = (i / GW) | 0;
+      let best = -1, bs = 1e9;
       for (let r = -4; r <= 4; r++)
         for (let q = -4; q <= 4; q++) {
-          const j = clamp(y + r, 0, GH - 1) * GW + clamp(x + q, 0, GW - 1);
-          if (riverMask[j]) water = Math.max(water, 1);
+          const xx = x + q, yy = y + r;
+          if (xx < 3 || yy < 3 || xx >= GW - 3 || yy >= GH - 3) continue;
+          const j = yy * GW + xx;
+          if (!good(j)) continue;
+          const sc = SL[j] * 60 + Hm[j] * 2 + Math.hypot(q, r) * 0.08;
+          if (sc < bs) { bs = sc; best = j; }
         }
-      const score = (1 - SL[i] * 60) + water * 0.8 + Math.exp(-LD[i] / 4) * 0.9 + rng() * 0.5;
-      cand.push([score, i]);
+      if (best >= 0) cand.push([w - bs * 0.5 + rng() * 0.3, best]);
+    }
+    for (let t = 0; t < 1500; t++) {
+      const j = rng.int(0, N - 1);
+      if (good(j) && LD[j] < 6) cand.push([0.5 + rng() * 0.3 - SL[j] * 30, j]);
     }
     cand.sort((a, b) => b[0] - a[0]);
     for (const [, i] of cand) {
       const x = i % GW, y = (i / GW) | 0;
-      if (cities.every((c) => Math.hypot(c.x - x, c.y - y) > 38)) {
+      if (cities.every((c) => Math.hypot(c.x - x, c.y - y) > 34)) {
         cities.push({ x, y, i, name: names.town(), size: cities.length === 0 ? 1.6 : rng.range(0.7, 1.2), port: LD[i] < 5, ang: rng() * Math.PI, cap: cities.length === 0 });
         if (cities.length >= 7) break;
       }
@@ -299,7 +560,7 @@
         if (p && p.length > 6) routes.push(Lab.chaikin(p.map((j) => [(j % CW) * 2 + 0.5, ((j / CW) | 0) * 2 + 0.5]), 3));
       }
     }
-    return { H: Hm, M, GX, GY, SL, WD, LD, U, CI, rivers, cities, roads, routes, names, land, seed, rng };
+    return { H: Hm, M, GX, GY, SL, WD, LD, U, CI, RV, WET, lake, rivers, cities, roads, routes, names, land, seed, rng, type };
   }
 
   function nameGen(rng) {
@@ -505,13 +766,25 @@
       c.globalCompositeOperation = 'source-over';
     }
     c.globalCompositeOperation = 'multiply';
+    // --- marsh tufts on wetlands
+    c.strokeStyle = css([70, 80, 60], 0.7);
+    c.lineWidth = 0.6 * s;
+    c.beginPath();
+    for (let y = 1; y < GH - 1; y += 2.2)
+      for (let x = 1 + ((y * 1.7) % 2.2); x < GW - 1; x += 2.6) {
+        const i = (y | 0) * GW + (x | 0);
+        if (D.WET[i] < 0.35 || D.H[i] <= 0 || rng() > D.WET[i]) continue;
+        const [px, py] = P(x, y), w = 1.6 * s;
+        c.moveTo(px - w, py); c.lineTo(px + w, py);
+        for (const dx of [-0.6, 0, 0.6]) { c.moveTo(px + dx * w, py); c.lineTo(px + dx * w * 1.5, py - w * (dx ? 0.9 : 1.3)); }
+      }
+    c.stroke();
     // --- rivers (thicken downstream)
-    for (const r of D.rivers) {
-      const pts = Lab.chaikin(r.map(([x, y]) => [x, y]), 2);
+    c.lineCap = 'round';
+    for (const pts of D.rivers) {
       for (let i = 1; i < pts.length; i++) {
-        const t = i / pts.length;
         c.strokeStyle = css([60, 70, 90], 0.75);
-        c.lineWidth = (0.5 + t * 1.3) * s;
+        c.lineWidth = (0.35 + Math.sqrt(Math.min(pts[i][2], 40)) * 0.34) * s;
         const [ax, ay] = wob((pts[i - 1][0] + 0.5) * k, (pts[i - 1][1] + 0.5) * k, 1.2 * s);
         const [bx, by] = wob((pts[i][0] + 0.5) * k, (pts[i][1] + 0.5) * k, 1.2 * s);
         c.beginPath();
@@ -802,8 +1075,9 @@
   }
 
   function drawOld() {
-    needDraw = false;
     const img = cache.old;
+    if (!img) return;
+    needDraw = false;
     c2.setTransform(1, 0, 0, 1, 0, 0);
     const g = c2.createRadialGradient(cv2.width / 2, cv2.height / 2, 0, cv2.width / 2, cv2.height / 2, Math.hypot(cv2.width, cv2.height) / 2);
     g.addColorStop(0, '#2a1d14');
@@ -814,8 +1088,10 @@
     c2.shadowColor = 'rgba(0,0,0,0.6)';
     c2.shadowBlur = 24 * dpr;
     c2.shadowOffsetY = 6 * dpr;
-    c2.drawImage(img, rect.x * dpr, rect.y * dpr, rect.w * dpr, rect.h * dpr);
+    c2.fillStyle = '#000';
+    c2.fillRect(rect.x * dpr, rect.y * dpr, rect.w * dpr, rect.h * dpr);
     c2.shadowColor = 'transparent';
+    blitView(img);
   }
 
   /* ======================= AERIAL — tactical satellite ======================= */
@@ -857,16 +1133,7 @@
     return { mid, grain, strata, crack, canopy };
   }
   // meandering river polylines: smoothed, then warped by a spatial field (tributaries & mains stay joined)
-  function riverLines() {
-    const nr = Lab.Noise(D.seed + 61);
-    return D.rivers.map((r) => {
-      const pts = Lab.chaikin(r.map((p) => [p[0], p[1]]), 3);
-      return pts.map(([x, y], i) => {
-        const f = r[Math.min(r.length - 1, Math.round((i / (pts.length - 1)) * (r.length - 1)))][2] || 1;
-        return [x + nr.n2(x * 0.22, y * 0.22) * 1.1, y + nr.n2(x * 0.22 + 9, y * 0.22 + 3) * 1.1, f];
-      });
-    });
-  }
+  const riverLines = () => D.rivers;
   function bakeAerial() {
     TX = makeTextures(D.seed);
     const MW = Math.round(GW * k), MH = Math.round(GH * k);
@@ -910,11 +1177,18 @@
           col[0] *= tone; col[1] *= tone; col[2] *= tone;
           const u = bl(D.U) + m1 * 0.1;
           const ci = D.CI[i], ct = cities[ci];
-          const forest = smooth(0.535, 0.552, m + m1 * 0.26) * (1 - smooth(0.44, 0.47, hh)) * (1 - smooth(0.8, 1.1, sl)) * (1 - smooth(0.12, 0.2, u));
+          const forest = smooth(0.535, 0.552, m + m1 * 0.26) * (1 - smooth(0.44, 0.47, hh)) * (1 - smooth(1.0, 1.35, sl)) * (1 - smooth(0.12, 0.2, u));
           if (forest > 0) {
             const cn = canopy[ti] * 0.8 + canopy[rb2 | ((px * 2 + 7) & 255)] * 0.2;
             const f = 0.38 + 0.9 * cn;
             mc([FOREST[0] * f, FOREST[1] * f, FOREST[2] * f], forest);
+          }
+          const wet = bl(D.WET);
+          if (wet > 0.05) {
+            const pool = smooth(0.25, 0.45, m1 + gr * 0.18 + wet * 0.3);
+            const mc0 = [58 * (0.85 + gr * 0.2), 68 * (0.85 + gr * 0.2), 46 * (0.85 + gr * 0.2)];
+            mc(mc0, smooth(0.05, 0.4, wet));
+            mc([22, 36, 40], pool * smooth(0.3, 0.7, wet));
           }
           const farm = smooth(0.05, 0.12, u) * (1 - smooth(0.3, 0.42, u)) * (1 - forest);
           if (farm > 0.01 && ct) {
@@ -941,7 +1215,7 @@
             }
             mc(uc, urb);
           }
-          const rock = Math.max(smooth(0.43, 0.46, hh + sl * 0.1 + m1 * 0.04), smooth(0.95, 1.3, sl));
+          const rock = Math.max(smooth(0.43, 0.46, hh + sl * 0.1 + m1 * 0.04), smooth(0.85, 1.25, sl + m1 * 0.15));
           if (rock > 0) {
             const rv = strata[ti] * 0.5 + 0.5, cr = 1 - crack[ti] * 0.32;
             const t = clamp(rv * 0.55 + gr * 0.2 + 0.2, 0, 1);
@@ -980,7 +1254,7 @@
     for (const pass of [0, 1]) {
       for (const r of lines) {
         for (let i = 1; i < r.length; i++) {
-          const w = (0.3 + Math.min(r[i][2], 10) * 0.1) * k * 0.42;
+          const w = (0.2 + Math.sqrt(Math.min(r[i][2], 40)) * 0.17) * k * 0.5;
           c.strokeStyle = pass ? 'rgb(14,26,32)' : 'rgba(24,28,18,0.6)';
           c.lineWidth = pass ? w : w * 2.6;
           c.beginPath();
@@ -1132,7 +1406,7 @@
     c2.fillStyle = '#07090c';
     c2.fillRect(0, 0, cv2.width, cv2.height);
     const X = rect.x * dpr, Y = rect.y * dpr, Wd = rect.w * dpr, Hd = rect.h * dpr;
-    c2.drawImage(cache.aerial, X, Y, Wd, Hd);
+    blitView(cache.aerial);
     c2.strokeStyle = 'rgba(240,236,224,0.25)';
     c2.lineWidth = 1;
     c2.strokeRect(X + 0.5, Y + 0.5, Wd - 1, Hd - 1);
@@ -1155,17 +1429,19 @@
     inst = gl.getExtension('ANGLE_instanced_arrays');
     if (!inst) { sysEl.textContent = 'INSTANCING UNAVAILABLE'; return; }
     const HV = `attribute vec3 p;attribute vec3 n;attribute vec2 aux;attribute vec4 iA;attribute vec2 iB;
-      uniform mat4 mvp;uniform float uR;
+      uniform mat4 mvp;uniform float uR;uniform float uHS;
       varying vec3 vW;varying vec3 vN;varying vec2 vAux;varying float vY;varying vec4 vI;varying vec2 vB;
-      void main(){vec3 w=vec3(iA.x+p.x*uR,p.y*iA.z,iA.y+p.z*uR);vW=w;vN=n;vAux=aux;vY=p.y;vI=iA;vB=iB;gl_Position=mvp*vec4(w,1.0);}`;
+      void main(){float hz=(iB.x>1.5&&iB.x<2.5)?1.0+(iA.z-1.0)*uHS:iA.z;vec3 w=vec3(iA.x+p.x*uR,p.y*hz,iA.y+p.z*uR);vW=w;vN=n;vAux=aux;vY=p.y;vI=iA;vB=iB;gl_Position=mvp*vec4(w,1.0);}`;
     const HF = `precision highp float;
       varying vec3 vW;varying vec3 vN;varying vec2 vAux;varying float vY;varying vec4 vI;varying vec2 vB;
       uniform vec3 uCam;uniform float uEmis;uniform vec3 uBg;uniform float uT;
       void main(){
         float type=vB.x,occ=vB.y,lum=vI.w;bool top=vAux.y>0.5;
+        bool lnd=type>1.5&&type<2.5,riv=type>2.5;
         vec3 base;
         if(type<0.5)base=vec3(0.15,0.19,0.235);
         else if(type<1.5)base=vec3(0.16,0.17,0.19);
+        else if(riv)base=vec3(0.1,0.17,0.24);
         else base=mix(vec3(0.56,0.64,0.74),vec3(0.97,0.99,1.0),lum);
         vec3 L=normalize(vec3(-0.45,0.85,0.35));
         float dif=0.62+0.38*max(dot(vN,L),0.0);
@@ -1173,13 +1449,13 @@
         float e;
         if(top)e=1.0-smoothstep(0.0,0.14,vAux.x);
         else{float vx=min(vAux.x,1.0-vAux.x);e=max((1.0-smoothstep(0.0,0.045,vx))*0.55,smoothstep(0.94,1.0,vY));}
-        float ga=type>1.5?0.2+0.8*lum:(type>0.5?0.1:0.035);
+        float ga=lnd?0.2+0.8*lum:(riv?0.45:(type>0.5?0.1:0.035));
         vec3 glow=vec3(0.78,0.9,1.0);
-        vec3 emis=glow*e*ga;
-        if(type>1.5&&top)emis+=base*smoothstep(0.45,1.0,lum)*0.35;
+        vec3 emis=(riv?vec3(0.45,0.75,1.0):glow)*e*ga;
+        if(lnd&&top)emis+=base*smoothstep(0.45,1.0,lum)*0.35;
         float sweep=exp(-pow(fract(vW.x*0.006-uT*0.05)-0.5,2.0)*900.0)*0.12;
         emis+=glow*sweep*(type>0.5?1.0:0.3);
-        if(uEmis>0.5){gl_FragColor=vec4(emis*(type>1.5?1.3:0.5),1.0);return;}
+        if(uEmis>0.5){gl_FragColor=vec4(emis*(lnd?1.3:(riv?0.9:0.5)),1.0);return;}
         vec3 col=base*dif*ao*(top?1.0:0.7)+emis*0.85;
         float d=length(uCam-vW);
         col=mix(col,uBg,smoothstep(140.0,460.0,d)*0.85);
@@ -1291,6 +1567,19 @@
       else if (dist[i] <= 2) { TY[i] = 1; HT[i] = 0.45 + Math.min(h, 0.2) * 2.5 + (dist[i] - 1) * 0.15; }
       else { TY[i] = 2; HT[i] = 1.0 + Math.pow(h, 1.1) * 22; }
     }
+    // major rivers become sunken channels of dark water cells
+    const step = GW / cols / 1.5;
+    for (let i = 0; i < NN; i++) {
+      if (TY[i] !== 2) continue;
+      const gx = (px[i] / totW) * GW, gy = (pz[i] / totH) * GH;
+      let rv = 0;
+      for (let r = -1; r <= 1; r++)
+        for (let q = -1; q <= 1; q++) {
+          const xx = clamp(Math.round(gx + q * step * 0.5), 0, GW - 1), yy = clamp(Math.round(gy + r * step * 0.5), 0, GH - 1);
+          rv = Math.max(rv, D.RV[yy * GW + xx]);
+        }
+      if (rv >= 3) { TY[i] = 3; HT[i] = 0.55 + Math.min(hv[i], 0.3) * 1.5; }
+    }
     const data = new Float32Array(NN * 6);
     for (let i = 0; i < NN; i++) {
       let occ = 0;
@@ -1314,7 +1603,7 @@
       el.className = 'hextag';
       el.innerHTML = `<span>${text}</span>`;
       hud.appendChild(el);
-      tags.push({ el, p: [data[i * 6], HT[i] + 0.15, data[i * 6 + 1]] });
+      tags.push({ el, p: [data[i * 6], HT[i], data[i * 6 + 1]], land: TY[i] === 2 });
     };
     const order = [...Array(NN).keys()].filter((i) => TY[i] === 2).sort((a, b) => hv[b] - hv[a]);
     const picked = [];
@@ -1385,6 +1674,7 @@
     gl.uniform1f(pr.u.uEmis, emis);
     gl.uniform3fv(pr.u.uBg, BG);
     gl.uniform1f(pr.u.uT, t);
+    gl.uniform1f(pr.u.uHS, st.relief);
     gl.bindBuffer(gl.ARRAY_BUFFER, prismBuf);
     const la = [['p', 3, 0], ['n', 3, 12], ['aux', 2, 24]].map(([nm, sz, off]) => {
       const l = pr.a(nm);
@@ -1449,7 +1739,7 @@
     // 5) labels follow the 3D anchors
     const cw = W, ch = H;
     for (const tg2 of tags) {
-      const [x, y, z] = tg2.p;
+      const [x, h0, z] = tg2.p, y = (tg2.land ? 1 + (h0 - 1) * st.relief : h0) + 0.15;
       const X = mvp[0] * x + mvp[4] * y + mvp[8] * z + mvp[12];
       const Y = mvp[1] * x + mvp[5] * y + mvp[9] * z + mvp[13];
       const Wc = mvp[3] * x + mvp[7] * y + mvp[11] * z + mvp[15];

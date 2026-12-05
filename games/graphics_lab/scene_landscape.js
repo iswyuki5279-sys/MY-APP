@@ -21,13 +21,14 @@
   let layers = [], clouds = [], order = [], stars = null, twinkle = [], moonSpr = null, flake = null, vign = null;
   let flakes = [], drops = [], flocks = [], nextFlock = 3;
   let camX = 0, tod = 2, todTarget = 2, rr = 0, pal = null;
-  let oc = OVERCAST.snow, wSnow = 1, wRain = 0, wStorm = 0;
+  let oc = OVERCAST.snow, wSnow = 1, wRain = 0, wStorm = 0, wWet = 0;
+  let lensA = null, lensB = null, drips = [], dripSpr = null, lensTick = 0;
   const storm = { next: 2, t: 9, x: 0, y: 0, bolt: null };
   let drag = null;
 
   const scene = {
     id: 'landscape', tab: '2D風景', name: 'ジェネラティブ・パララックス風景',
-    desc: '少ない頂点のローポリ山脈（山頂から対角線に下りる稜線で明暗の面をシャープに分割・ジグザグの雪冠）、低周波ノイズの長くなだらかな丘と松、丸い凹凸が連なる底の平らなイラスト調の雲（逆光リム）を、すべてベクター（Path2D）で一度だけ生成。時間帯と天候（晴れ／雪／雨／雷雨）の色は各レイヤー1枚のオフスクリーンCanvasへベクター塗りで再着色し、色が動いたレイヤーだけを3ms予算内で更新します。遠景を横切る鳥の群れ、奥行きで速度と長さが変わる斜めの雨、遠くの雲の明滅と枝分かれする稲妻。ドラッグでスクロール。',
+    desc: '山脈は中点変位法で稜線を2〜3段に折り、岩肌のジャギーと副峰（肩）を持つシルエットに。山頂から裾野へ折れながら下る主尾根と、肩から落ちる副尾根で面（ファセット）を分け、面ごとの明暗で立体感を出します。雪線もフラクタルな不規則境界。丘は低周波の大きなうねりに中〜高周波の起伏と小さな岩場を加え、層の谷底には淡い霧。雲は幅が高さの4〜8倍の層状雲を背面・前面の2枚重ねにし、底面だけに細い逆光ライン（晴れ／雪のみ）。雨・雷雨では雲を消して厚い霧で視界を奪い、画面周辺を縮小ぼかしで滲ませ水滴を伝わせる“濡れたレンズ”演出。すべてベクター（Path2D）で一度だけ生成し、時間帯×天候の色はレイヤー単位で3ms予算内に再着色。ドラッグでスクロール。',
     controls: [
       { type: 'select', key: 'tod', label: '時間帯', value: 'dusk', options: [['dawn', '朝焼け'], ['day', '昼'], ['dusk', '夕暮れ'], ['night', '月夜']] },
       { type: 'toggle', key: 'auto', label: '時間帯を自動で遷移', value: true },
@@ -123,9 +124,9 @@
       L.ver = -99;
     });
     const cdefs = [
-      { depth: 0.02, drift: 5, y0: H * 0.04, y1: H * 0.34, every: 380, w: [170, 380], h: [44, 92] },
-      { depth: 0.07, drift: 3, y0: H * 0.24, y1: H * 0.5, every: 330, w: [220, 460], h: [24, 52] },
-      { depth: 0.24, drift: 2, y0: H * 0.47, y1: H * 0.64, every: 300, w: [260, 560], h: [16, 32] },
+      { depth: 0.02, drift: 5, y0: H * 0.05, y1: H * 0.28, big: [1, 2], bw: [380, 720], small: [4, 8], sw: [40, 120] },
+      { depth: 0.07, drift: 3, y0: H * 0.22, y1: H * 0.42, big: [0, 1], bw: [340, 620], small: [1, 3], sw: [60, 140] },
+      { depth: 0.24, drift: 2, y0: H * 0.48, y1: H * 0.58, big: [0, 1], bw: [320, 600], small: [0, 2], sw: [70, 150] },
     ];
     clouds = cdefs.map((d) => buildClouds(d, rng));
     order = [clouds[0], layers[0], clouds[1], layers[1], layers[2], clouds[2], layers[3], layers[4], layers[5]];
@@ -136,7 +137,7 @@
     const nd = Math.round(340 * clamp((W * H) / (1280 * 800), 0.4, 1.6));
     for (let i = 0; i < nd; i++) drops.push({ x: rng() * W * 1.3, y: rng() * H, z: rng.range(0.05, 1) });
     flocks = [];
-    nextFlock = 2;
+    nextFlock = 12 + Math.random() * 15;
     pal = palette(tod, oc);
     for (const L of order) retint(L, pal);
   }
@@ -148,106 +149,127 @@
     P.closePath();
   }
 
-  /* low-poly mountain range: alternating valley/peak vertices + a few shoulders; every peak gets a
-     diagonal ridge (peak → bend → foot) that splits it into a left and a right face */
+  /* midpoint displacement between a and b (inclusive), perpendicular offsets decaying per level */
+  function mdLine(a, b, levels, amp, rng, lo, hi) {
+    let pts = [a, b], A = amp;
+    for (let l = 0; l < levels; l++) {
+      const out = [pts[0]];
+      for (let i = 1; i < pts.length; i++) {
+        const p = pts[i - 1], q = pts[i], dx = q[0] - p[0], dy = q[1] - p[1], len = Math.hypot(dx, dy) || 1;
+        const t = rng.range(0.38, 0.62), o = rng.range(-1, 1) * A * len;
+        let mx = p[0] + dx * t - (dy / len) * o, my = p[1] + dy * t + (dx / len) * o;
+        mx = clamp(mx, Math.min(p[0], q[0]), Math.max(p[0], q[0]));
+        if (lo !== undefined) my = clamp(my, lo, hi);
+        out.push([mx, my], q);
+      }
+      pts = out;
+      A *= 0.55;
+    }
+    return pts;
+  }
+
+  /* faceted mountain range: every slope is a midpoint-displaced polyline (rock jaggies + shoulders), a main
+     ridge with 2–3 bends runs from the summit to the foot, and a secondary ridge drops from each shoulder.
+     The resulting four facets per peak get individual values → paper-cut relief without cartoon outlines. */
   function buildMountain(def, idx, rng) {
     const nP = Math.max(2, Math.round(TW / def.feat)), n2 = nP * 2;
     const wts = [];
-    for (let i = 0; i < n2; i++) wts.push(rng.range(0.6, 1.4));
+    for (let i = 0; i < n2; i++) wts.push(rng.range(0.65, 1.35));
     const tot = wts.reduce((a, b) => a + b, 0);
     const xs = [0];
     for (let i = 0; i < n2; i++) xs.push(xs[i] + (wts[i] / tot) * TW);
     const span = def.base - def.top, ph = rng() * 6.28;
-    const V = [];
-    for (let i = 0; i < n2; i += 2) V[i + 1] = null;
     const peakY = [];
     for (let j = 0; j < nP; j++) {
-      const x = xs[j * 2 + 1];
-      const env = 0.78 + 0.22 * Math.sin((x / TW) * 6.2832 + ph);
+      const env = 0.78 + 0.22 * Math.sin((xs[j * 2 + 1] / TW) * 6.2832 + ph);
       peakY.push(def.base - span * rng.range(0.5, 1) * env);
     }
     const verts = [];
     for (let i = 0; i <= n2; i++) {
       if (i % 2) verts.push([xs[i], peakY[(i - 1) / 2]]);
       else {
-        const j = (i / 2) % nP, yl = peakY[(j - 1 + nP) % nP], yr = peakY[j], hi = Math.max(yl, yr);
-        verts.push([xs[i], hi + (def.base + span * 0.1 - hi) * rng.range(0.25, 0.6)]);
+        const j = (i / 2) % nP, hi = Math.max(peakY[(j - 1 + nP) % nP], peakY[j]);
+        verts.push([xs[i], hi + (def.base + span * 0.1 - hi) * rng.range(0.3, 0.62)]);
       }
     }
-    verts[n2][1] = verts[0][1]; // periodic seam
-    // shoulders between consecutive vertices (keep the silhouette low-poly)
-    const segs = [];
-    for (let i = 0; i < n2; i++) {
-      const a = verts[i], b = verts[i + 1], sh = [];
-      const ns = rng() < 0.65 ? 1 : 2;
-      for (let s = 1; s <= ns; s++) {
-        const t = (s / (ns + 1)) * rng.range(0.8, 1.2);
-        sh.push([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t + rng.range(-0.13, 0.1) * Math.abs(b[1] - a[1])]);
-      }
-      segs.push(sh);
-    }
+    verts[n2][1] = verts[0][1];
     const gy = H * 1.05;
     const crease = [];
     for (let i = 0; i <= n2; i += 2) {
-      const lo = i > 0 ? xs[i - 1] : xs[n2 - 1] - TW, hi = xs[i + 1] ?? xs[1] + TW;
-      crease[i] = verts[i][0] + (rng() < 0.5 ? lo - verts[i][0] : hi - verts[i][0]) * rng.range(0.3, 0.6);
+      const lo = i > 0 ? xs[i - 1] : xs[n2 - 1] - TW, hi = i < n2 ? xs[i + 1] : xs[1] + TW;
+      crease[i] = verts[i][0] + (rng() < 0.5 ? lo - verts[i][0] : hi - verts[i][0]) * rng.range(0.25, 0.5);
     }
     crease[n2] = crease[0] + TW;
-    const sil = [];
-    for (let i = 0; i < n2; i++) { sil.push(verts[i]); for (const p of segs[i]) sil.push(p); }
-    const L = { kind: 'mtn', def, depth: def.depth, fog: def.fog };
-    const P = { sil: new Path2D(), faceL: new Path2D(), faceR: new Path2D(), dark: new Path2D(), light: new Path2D(), snow: new Path2D(), ridge: new Path2D(), top: new Path2D() };
-    let minY = 1e9, maxY = 0;
-    for (const p of sil) { minY = Math.min(minY, p[1]); maxY = Math.max(maxY, p[1]); }
-    const peaks = [];
+    const NB = 3;
+    const P = { sil: new Path2D(), top: new Path2D(), snow: new Path2D(), ridge: new Path2D(), L: [], R: [] };
+    for (let b = 0; b < NB; b++) { P.L.push(new Path2D()); P.R.push(new Path2D()); }
+    const sil = [], peaks = [];
+    // slopes: valley→peak and peak→valley, jagged, never rising above the summit
+    const slopes = [];
+    for (let i = 0; i < n2; i++) {
+      const a = verts[i], b = verts[i + 1], top = Math.min(a[1], b[1]);
+      slopes.push(mdLine(a, b, 3, 0.16, rng, top + 3, Math.max(a[1], b[1]) + 6));
+    }
+    for (let i = 0; i < n2; i++) for (let q = 0; q < slopes[i].length - 1; q++) sil.push(slopes[i][q]);
+    const shoulder = (pts) => {
+      // the point that bulges most above the straight slope = shoulder / sub-peak
+      const a = pts[0], b = pts[pts.length - 1];
+      let bi = Math.floor(pts.length / 2), bv = -1e9;
+      for (let q = 2; q < pts.length - 2; q++) {
+        const t = (pts[q][0] - a[0]) / (b[0] - a[0] || 1), ly = a[1] + (b[1] - a[1]) * t, v = ly - pts[q][1];
+        if (v > bv) { bv = v; bi = q; }
+      }
+      return bi;
+    };
     for (let j = 0; j < nP; j++) {
       const iv = j * 2, ip = iv + 1;
-      const VL = verts[iv], Pk = verts[ip], VR = verts[iv + 2];
-      const left = [VL, ...segs[iv], Pk], right = [Pk, ...segs[ip], VR];
-      const dir = rng() < 0.5 ? -1 : 1;
-      const room = dir < 0 ? Pk[0] - crease[iv] : crease[iv + 2] - Pk[0];
-      const vy = Math.max(VL[1], VR[1]);
-      const B = [Pk[0] + dir * room * rng.range(0.22, 0.45), Pk[1] + (vy - Pk[1]) * rng.range(0.55, 0.95)];
-      const G = [clamp(B[0] + dir * room * rng.range(0.1, 0.4), crease[iv] + 4, crease[iv + 2] - 4), gy];
-      const CL = [crease[iv], gy], CR = [crease[iv + 2], gy];
-      const fL = [...left, B, G, CL], fR = [...right, CR, G, B];
-      // paper-cut sub facets: upper wedge of each face in a slightly different value
-      const wedgeL = [...left, B], wedgeR = [Pk, B, ...right.slice(1)];
-      const hv = vy - Pk[1];
+      const sL = slopes[iv], sR = slopes[ip];
+      const Pk = verts[ip], CLx = crease[iv], CRx = crease[iv + 2];
+      const gx = clamp(Pk[0] + (rng() < 0.5 ? -1 : 1) * rng.range(0.15, 0.55) * Math.min(Pk[0] - CLx, CRx - Pk[0]), CLx + 8, CRx - 8);
+      const main = mdLine(Pk, [gx, gy], 2, 0.14, rng);
+      const qL = shoulder(sL), qR = shoulder(sR);
+      const SL = sL[qL], SR = sR[qR];
+      const gL = [Lab.lerp(CLx, gx, rng.range(0.3, 0.65)), gy], gR = [Lab.lerp(gx, CRx, rng.range(0.35, 0.7)), gy];
+      const secL = mdLine(SL, gL, 2, 0.12, rng), secR = mdLine(SR, gR, 2, 0.12, rng);
+      const faces = [
+        ['L', [...sL.slice(0, qL + 1), ...secL.slice(1), [CLx, gy]]],
+        ['L', [...sL.slice(qL), ...main.slice(1), ...secL.slice(0, -1).reverse()]],
+        ['R', [...sR.slice(0, qR + 1), ...secR.slice(1), ...main.slice(0, -1).reverse()]],
+        ['R', [...sR.slice(qR), [CRx, gy], ...secR.slice(0, -1).reverse()]],
+      ].map(([side, pts]) => ({ side, pts, b: rng.int(0, NB - 1) }));
+      // snow: an irregular (fractal, not zig-zag) lower edge that reaches further down along the main ridge
       let snow = null;
-      if (hv > span * 0.25 && def.snow > 0) {
-        const sY = Pk[1] + hv * def.snow * rng.range(0.75, 1.25);
-        const cross = (pts) => { // pts ordered from peak outward
-          for (let q = 1; q < pts.length; q++) if (pts[q][1] >= sY) {
-            const a = pts[q - 1], b = pts[q], t = (sY - a[1]) / (b[1] - a[1] || 1);
-            return { p: [a[0] + (b[0] - a[0]) * t, sY], inner: pts.slice(1, q) };
+      const hv = Math.max(verts[iv][1], verts[iv + 2][1]) - Pk[1];
+      if (def.snow > 0 && hv > span * 0.28) {
+        const sY = Pk[1] + hv * def.snow * rng.range(0.75, 1.2);
+        const cross = (pts, fromEnd) => {
+          const arr = fromEnd ? [...pts].reverse() : pts; // ordered from the summit outward
+          for (let q = 1; q < arr.length; q++) if (arr[q][1] >= sY) {
+            const a = arr[q - 1], b = arr[q], t = (sY - a[1]) / (b[1] - a[1] || 1);
+            return { p: [a[0] + (b[0] - a[0]) * t, sY], inner: arr.slice(1, q) };
           }
-          return { p: pts[pts.length - 1], inner: pts.slice(1, -1) };
+          return null;
         };
-        const cl = cross([...left].reverse()), cr = cross(right);
-        const top = [cl.p, ...cl.inner.reverse(), Pk, ...cr.inner, cr.p];
-        const zig = [], m = rng.int(4, 6);
-        const ridgeT = 0.3, rx = Pk[0] + (B[0] - Pk[0]) * ((sY + hv * ridgeT - Pk[1]) / (B[1] - Pk[1]));
-        for (let q = 1; q <= m; q++) {
-          const x = cr.p[0] + (cl.p[0] - cr.p[0]) * (q / (m + 1));
-          zig.push([x, sY + (q % 2 ? rng.range(0.06, 0.22) : rng.range(-0.04, 0.03)) * hv]);
+        const cl = cross(sL, true), cr = cross(sR, false);
+        if (cl && cr) {
+          let rp = main[main.length - 1];
+          for (let q = 1; q < main.length; q++) if (main[q][1] > sY + hv * 0.16) { rp = main[q]; break; }
+          const lower = [...mdLine(cr.p, rp, 3, 0.2, rng).slice(1), ...mdLine(rp, cl.p, 3, 0.2, rng).slice(1, -1)];
+          snow = [cl.p, ...cl.inner.reverse(), Pk, ...cr.inner, ...lower];
         }
-        zig.push([rx, sY + hv * ridgeT]);
-        zig.sort((a, b) => b[0] - a[0]);
-        snow = [...top, ...zig];
       }
-      peaks.push({ fL, fR, wedgeL, wedgeR, snow, ridge: [Pk, B, G] });
+      peaks.push({ faces, snow, main, secL, secR });
     }
+    let minY = 1e9, maxY = 0;
+    for (const p of sil) { minY = Math.min(minY, p[1]); maxY = Math.max(maxY, p[1]); }
     for (const ox of [-TW, 0, TW]) {
       for (const pk of peaks) {
-        poly(P.faceL, pk.fL, ox);
-        poly(P.faceR, pk.fR, ox);
-        poly(P.dark, pk.wedgeL, ox);
-        poly(P.light, pk.wedgeR, ox);
+        for (const f of pk.faces) poly(P[f.side][f.b], f.pts, ox);
         if (pk.snow) poly(P.snow, pk.snow, ox);
-        P.ridge.moveTo(pk.ridge[0][0] + ox, pk.ridge[0][1]);
-        P.ridge.lineTo(pk.ridge[1][0] + ox, pk.ridge[1][1]);
-        P.ridge.lineTo(pk.ridge[2][0] + ox, pk.ridge[2][1]);
+        for (const r of [pk.main, pk.secL, pk.secR]) {
+          P.ridge.moveTo(r[0][0] + ox, r[0][1]);
+          for (let q = 1; q < r.length; q++) P.ridge.lineTo(r[q][0] + ox, r[q][1]);
+        }
       }
     }
     P.sil.moveTo(-TW, gy);
@@ -258,10 +280,7 @@
     P.top.moveTo(-TW, sil[0][1]);
     for (const ox of [-TW, 0, TW]) for (const p of sil) P.top.lineTo(p[0] + ox, p[1]);
     P.top.lineTo(2 * TW, sil[0][1]);
-    L.P = P;
-    L.oy = Math.floor(minY - 4);
-    L.maxY = maxY;
-    return L;
+    return { kind: 'mtn', def, depth: def.depth, fog: def.fog, P, oy: Math.floor(minY - 4), maxY };
   }
 
   /* long, gentle hills: very low-frequency periodic noise + pines scattered in natural clusters */
@@ -271,9 +290,12 @@
       const u = x / TW;
       let s = 0, a = 1, n = 0, p = P0;
       for (let o = 0; o < 3; o++) { s += a * nz.n2p(u * p, row + o * 3.7, p, 256); n += a; a *= 0.3; p *= 2; }
-      return clamp(0.5 + (s / n) * 0.95, 0, 1);
+      // a little mid/high-frequency texture on top of the long swells (uneven ground, no sine-wave look)
+      const pm = P0 * 9, ph2 = P0 * 37;
+      const mid = nz.n2p(u * pm, row + 21.3, pm, 256), hi = nz.n2p(u * ph2, row + 33.1, ph2, 256);
+      return clamp(0.5 + (s / n) * 0.95 + mid * 0.07 + hi * 0.022, 0, 1);
     };
-    const step = 4, NS = Math.ceil(TW / step);
+    const step = 3, NS = Math.ceil(TW / step);
     const prof = new Float32Array(NS + 1);
     for (let i = 0; i <= NS; i++) prof[i] = def.base - (def.base - def.top) * f((i * step) % TW);
     prof[NS] = prof[0];
@@ -281,9 +303,7 @@
       const u = ((((x % TW) + TW) % TW) / step), i = Math.floor(u), t = u - i;
       return prof[i] + (prof[Math.min(i + 1, NS)] - prof[i]) * t;
     };
-    const NB = 6;
-    const P = { sil: new Path2D(), top: new Path2D(), crestL: [], crestR: [], trees: new Path2D() };
-    for (let b = 0; b < NB; b++) { P.crestL.push(new Path2D()); P.crestR.push(new Path2D()); }
+    const P = { sil: new Path2D(), top: new Path2D(), trees: new Path2D() };
     const gy = H * 1.05;
     P.sil.moveTo(-TW, gy);
     let minY = 1e9, maxY = 0;
@@ -295,15 +315,27 @@
     }
     P.sil.lineTo(2 * TW, gy);
     P.sil.closePath();
-    // crest strokes split by which way the slope faces
-    for (let x = -TW; x < 2 * TW; x += step) {
-      const sl = (yAt(x + 14) - yAt(x - 14)) / 28; // <0: rising to the right → faces left
-      for (const [arr, fac] of [[P.crestL, -sl], [P.crestR, sl]]) {
-        const b = Math.round(smooth(0.0, 0.3, fac) * NB) - 1;
-        if (b < 0) continue;
-        arr[b].moveTo(x, yAt(x));
-        arr[b].lineTo(x + step, yAt(x + step));
+    // small rocky outcrops breaking the silhouette
+    P.rock = new Path2D();
+    P.rockL = new Path2D();
+    P.rockR = new Path2D();
+    const sc = (def.base - def.top) / (H * 0.22);
+    for (let i = 0, nr = Math.round((TW / 300) * rng.range(0.7, 1.3)); i < nr; i++) {
+      const x = rng() * TW, w = rng.range(14, 46) * sc * (0.6 + 0.6 * (idx - 2) / 3), hgt = w * rng.range(0.25, 0.55);
+      const y0 = Math.max(yAt(x - w / 2), yAt(x + w / 2)) + 2;
+      const pts = [[x - w / 2, y0]];
+      const nv = rng.int(3, 5);
+      for (let v = 1; v <= nv; v++) {
+        const t = v / (nv + 1), env = Math.sin(t * Math.PI);
+        pts.push([x - w / 2 + w * t + rng.range(-0.06, 0.06) * w, Math.min(yAt(x - w / 2 + w * t), y0) - hgt * env * rng.range(0.55, 1.1)]);
       }
+      pts.push([x + w / 2, y0]);
+      let ti = 1;
+      for (let v = 1; v < pts.length - 1; v++) if (pts[v][1] < pts[ti][1]) ti = v;
+      const lpts = [...pts.slice(0, ti + 1), [pts[ti][0] + w * rng.range(-0.05, 0.1), y0]];
+      const rpts = [[pts[ti][0] + w * rng.range(-0.05, 0.1), y0], ...pts.slice(ti)];
+      for (const ox of [-TW, 0, TW]) { poly(P.rock, pts, ox); poly(P.rockL, lpts, ox); poly(P.rockR, rpts, ox); }
+      minY = Math.min(minY, y0 - hgt * 1.2);
     }
     // pines: clustered by low-freq noise, sparser on steeper slopes
     const ts = def.trees.size, Pt = Math.max(1, Math.round(TW / 420));
@@ -375,32 +407,59 @@
     br(x, y + h * 0.04, -Math.PI / 2 + r.range(-0.1, 0.1), h * 0.34, h * 0.06, 4);
   }
 
-  /* crisp, flat-bottomed illustration clouds: chains of round bumps (one or two tiers) */
+  /* long stratiform clouds (width 4–8× height): ragged top built from multi-scale noise, flat base,
+     drawn as two stacked sheets (darker thin back sheet + brighter front sheet) with a thin, sharp
+     backlit highlight line along the base only */
+  function cloudShape(x0, w, baseY, h, rng, nz, row) {
+    const pts = [], nseg = Math.max(10, Math.round(w / 7));
+    const bumps = [];
+    for (let b = 0, nb = rng.int(2, 5); b < nb; b++) bumps.push([rng.range(0.12, 0.88), rng.range(0.05, 0.18), rng.range(0.25, 0.7)]);
+    for (let q = 0; q <= nseg; q++) {
+      const t = q / nseg, x = x0 + w * t;
+      let env = Math.pow(Math.sin(Math.PI * t), 0.55) * (1 - 0.35 * Math.abs(t - 0.45));
+      for (const [bc, bw, ba] of bumps) env += ba * Math.exp(-((t - bc) ** 2) / (2 * bw * bw)) * Math.sin(Math.PI * t);
+      const rough = 0.6 + 0.3 * nz.n2(t * 5 + row, row * 1.7) + 0.16 * nz.n2(t * 19 + row, row * 2.3) + 0.08 * nz.n2(t * 53, row);
+      pts.push([x, baseY - h * clamp(env * rough, 0.04, 1.3) * 0.5]);
+    }
+    const path = new Path2D();
+    path.moveTo(x0, baseY);
+    path.lineTo(pts[0][0], pts[0][1]);
+    for (let q = 1; q < pts.length - 1; q++) {
+      const mx = (pts[q][0] + pts[q + 1][0]) / 2, my = (pts[q][1] + pts[q + 1][1]) / 2;
+      path.quadraticCurveTo(pts[q][0], pts[q][1], mx, my);
+    }
+    path.lineTo(x0 + w, baseY);
+    path.closePath();
+    let top = baseY;
+    for (const p of pts) top = Math.min(top, p[1]);
+    return { path, top };
+  }
   function buildClouds(def, rng) {
+    const nz = Lab.Noise((rng() * 1e9) | 0);
     const list = [];
-    const n = Math.max(2, Math.round((TW / def.every) * rng.range(0.75, 1.05)));
-    for (let i = 0; i < n; i++) {
-      const cw = rng.range(def.w[0], def.w[1]), ch = rng.range(def.h[0], def.h[1]);
-      const cx = rng() * TW, baseY = rng.range(def.y0 + ch * 1.1, def.y1 - 4);
-      const bumps = [];
-      const nb = Math.max(3, Math.round(cw / (ch * 0.42)));
-      for (let b = 0; b <= nb; b++) {
-        const t = (b / nb) * 2 - 1, dome = Math.sqrt(Math.max(0, 1 - t * t * 0.92));
-        const r = ch * (0.26 + 0.36 * dome) * rng.range(0.82, 1.15);
-        bumps.push([cx + (t * cw) / 2, baseY - r * rng.range(0.25, 0.5) - dome * ch * 0.18, r]);
-      }
-      const nt = rng.int(1, 3);
-      for (let b = 0; b < nt; b++) {
-        const r = ch * rng.range(0.42, 0.62);
-        bumps.push([cx + rng.range(-0.28, 0.28) * cw, baseY - ch * rng.range(0.42, 0.6), r]);
-      }
-      let top = 1e9;
-      for (const [, y, r] of bumps) top = Math.min(top, y - r);
+    const add = (cw, ch, cx, baseY) => {
+      const row = rng() * 100;
+      const bb = baseY - ch * rng.range(0.25, 0.45);
+      const back = cloudShape(cx - cw * rng.range(0.5, 0.62), cw * rng.range(1.05, 1.25), bb, ch * 1.15, rng, nz, row);
+      const front = cloudShape(cx - cw / 2, cw, baseY, ch, rng, nz, row + 37);
+      const x0 = cx - cw * 0.65, x1 = cx + cw * 0.65;
       for (const ox of [-TW, 0, TW]) {
-        const path = new Path2D();
-        for (const [x, y, r] of bumps) { path.moveTo(x + ox + r, y); path.arc(x + ox, y, r, 0, 6.2832); }
-        list.push({ path, baseY, top, x0: cx + ox - cw / 2 - ch, x1: cx + ox + cw / 2 + ch });
+        const m = new DOMMatrix([1, 0, 0, 1, ox, 0]);
+        const bp = new Path2D(), fp = new Path2D();
+        bp.addPath(back.path, m);
+        fp.addPath(front.path, m);
+        list.push({ back: bp, front: fp, baseY, bBase: bb, top: Math.min(back.top, front.top), x0: x0 + ox, x1: x1 + ox });
       }
+    };
+    // a few big trailing sheets …
+    for (let i = 0, n = rng.int(def.big[0], def.big[1]); i < n; i++) {
+      const cw = rng.range(def.bw[0], def.bw[1]), ch = cw / rng.range(4, 8);
+      add(cw, ch, rng() * TW, rng.range(def.y0 + ch * 1.2, def.y1 - 4));
+    }
+    // … and small torn wisps far away
+    for (let i = 0, n = rng.int(def.small[0], def.small[1]); i < n; i++) {
+      const cw = rng.range(def.sw[0], def.sw[1]), ch = cw / rng.range(5, 8);
+      add(cw, ch, rng() * TW, rng.range(def.y0 + ch * 1.2, def.y1 - 2));
     }
     let minY = 1e9, maxY = 0;
     for (const c of list) { minY = Math.min(minY, c.top); maxY = Math.max(maxY, c.baseY); }
@@ -472,62 +531,68 @@
     c.fill(P.sil);
     if (L.kind === 'mtn') {
       const litC = css(mix3(mix3(p.shadow, p.lit, 0.62), p.fog, f * 0.78));
+      const darkC = css(mix3(p.shadow, [0, 0, 0], 0.25));
       c.save();
       c.clip(P.sil);
-      if (aL > 0.01) { c.globalAlpha = aL; c.fillStyle = litC; c.fill(P.faceL); }
-      if (aR > 0.01) { c.globalAlpha = aR; c.fillStyle = litC; c.fill(P.faceR); }
-      // paper-cut facets
-      c.globalAlpha = 0.09;
-      c.fillStyle = css(p.shadow);
-      c.fill(P.dark);
-      c.globalAlpha = 0.07 * (0.5 + p.light);
-      c.fillStyle = css(p.lit);
-      c.fill(P.light);
-      // snow caps: shaded everywhere, lit on the face that sees the light
+      // facets: the side facing the light is lit, each facet with its own value
+      P.L.forEach((path, b) => {
+        if (aL > 0.01) { c.globalAlpha = aL * (0.62 + 0.19 * b); c.fillStyle = litC; c.fill(path); }
+        c.globalAlpha = 0.04 * (2 - b) + 0.03; c.fillStyle = darkC; c.fill(path);
+      });
+      P.R.forEach((path, b) => {
+        if (aR > 0.01) { c.globalAlpha = aR * (0.62 + 0.19 * b); c.fillStyle = litC; c.fill(path); }
+        c.globalAlpha = 0.04 * (2 - b) + 0.03; c.fillStyle = darkC; c.fill(path);
+      });
+      // snow: shaded everywhere, lit where it lies on a lit facet
       c.globalAlpha = 1;
-      c.fillStyle = css(mix3(mix3(p.shadow, [236, 240, 248], 0.42), p.fog, f * 0.7));
+      c.fillStyle = css(mix3(mix3(p.shadow, [236, 240, 248], 0.4), p.fog, f * 0.7));
       c.fill(P.snow);
       const snowLit = css(mix3(mix3(p.lit, [255, 255, 255], 0.55), p.fog, f * 0.55));
-      for (const [face, a] of [[P.faceL, aL], [P.faceR, aR]]) {
+      for (const [paths, a] of [[P.L, aL], [P.R, aR]]) {
         if (a < 0.01) continue;
-        c.save();
-        c.clip(face);
-        c.globalAlpha = Math.min(1, a * 1.15);
-        c.fillStyle = snowLit;
-        c.fill(P.snow);
-        c.restore();
+        paths.forEach((path, b) => {
+          c.save();
+          c.clip(path);
+          c.globalAlpha = Math.min(1, a * (0.85 + 0.12 * b));
+          c.fillStyle = snowLit;
+          c.fill(P.snow);
+          c.restore();
+        });
       }
-      // fine ridge crease
-      c.globalAlpha = 0.18 * p.light;
-      c.strokeStyle = css(p.shadow);
-      c.lineWidth = 1;
+      c.globalAlpha = 0.12 + 0.12 * p.light;
+      c.strokeStyle = css(mix3(p.lit, p.fog, f * 0.6));
+      c.lineWidth = 0.8;
       c.stroke(P.ridge);
       c.restore();
     } else {
-      // soft crest light on the side facing the light
+      // soft crest light
       const litC = css(mix3(p.lit, p.fog, f * 0.8));
       c.save();
       c.clip(P.sil);
-      c.lineJoin = c.lineCap = 'round';
+      c.lineJoin = 'round';
+      c.lineCap = 'butt';
       c.strokeStyle = litC;
       for (const [lw, al] of [[70, 0.06], [26, 0.08]]) {
         c.globalAlpha = al * (0.4 + p.light);
         c.lineWidth = lw;
         c.stroke(P.top);
       }
-      for (const [paths, a] of [[P.crestL, aL], [P.crestR, aR]]) {
-        if (a < 0.01) continue;
-        paths.forEach((path, b) => {
-          const q = (b + 1) / paths.length;
-          for (const [lw, al] of [[80, 0.1], [34, 0.14], [12, 0.18]]) {
-            c.globalAlpha = a * al * q;
-            c.lineWidth = lw;
-            c.stroke(path);
-          }
-        });
+      // broad soft sheen hugging the crest line (light from above, value follows the light level)
+      const la = Math.max(aL, aR);
+      for (const [lw, al] of [[110, 0.08], [48, 0.12], [16, 0.16]]) {
+        c.globalAlpha = la * al;
+        c.lineWidth = lw;
+        c.stroke(P.top);
       }
       c.lineCap = 'butt';
+      c.lineJoin = 'miter';
       c.restore();
+      c.globalAlpha = 1;
+      c.fillStyle = css(mix3(mix3(p.shadow, p.tree, 0.35), p.fog, Math.pow(f, 0.8)));
+      c.fill(P.rock);
+      const rl = css(mix3(mix3(p.shadow, p.lit, 0.55), p.fog, f * 0.8));
+      if (aL > 0.01) { c.globalAlpha = aL * 0.8; c.fillStyle = rl; c.fill(P.rockL); }
+      if (aR > 0.01) { c.globalAlpha = aR * 0.8; c.fillStyle = rl; c.fill(P.rockR); }
       c.globalAlpha = 1;
       c.fillStyle = css(mix3(p.tree, p.fog, f * 0.95));
       c.fill(P.trees);
@@ -550,41 +615,33 @@
     c.globalCompositeOperation = 'source-over';
   }
   function retintClouds(L, c, p) {
-    const rimC = css(mix3(p.cloud, p.rim, 0.35 + 0.6 * p.light));
-    const topC = css(p.cloud), botC = css(mix3(p.cloud, p.cloudSh, 0.75));
-    const d = 1.6;
+    const backC = css(mix3(p.cloudSh, p.cloud, 0.5)), frontTop = css(p.cloud), frontBot = css(mix3(p.cloud, p.cloudSh, 0.4));
+    const rimC = css(mix3(p.cloud, p.rim, 0.45 + 0.55 * p.light), 0.55 + 0.45 * Math.max(p.light, p.low));
     for (const cl of L.list) {
       if (cl.x1 < 0 || cl.x0 > TW) continue;
-      c.save();
-      c.beginPath();
-      c.rect(cl.x0, cl.top - 2, cl.x1 - cl.x0, cl.baseY - cl.top + 2);
-      c.clip();
-      c.clip(cl.path);
-      c.fillStyle = rimC;
-      c.fill(cl.path);
+      c.globalAlpha = 0.62;
+      c.fillStyle = backC;
+      c.fill(cl.back);
+      c.globalAlpha = 1;
       const g = c.createLinearGradient(0, cl.top, 0, cl.baseY);
-      g.addColorStop(0, topC);
-      g.addColorStop(0.55, css(mix3(p.cloud, p.cloudSh, 0.3)));
-      g.addColorStop(1, botC);
-      c.translate(0, d);
+      g.addColorStop(0, frontTop);
+      g.addColorStop(1, frontBot);
       c.fillStyle = g;
-      c.fill(cl.path);
-      c.translate(0, -d);
-      if (p.low > 0.02) {
-        // backlit underside when the sun is low
-        const gb = c.createLinearGradient(0, cl.baseY - 7, 0, cl.baseY);
-        gb.addColorStop(0, css(p.rim, 0));
-        gb.addColorStop(1, css(p.rim, 0.75 * p.low));
-        c.fillStyle = gb;
-        c.fillRect(cl.x0, cl.baseY - 7, cl.x1 - cl.x0, 7);
+      c.fill(cl.front);
+      // thin, sharp backlit line hugging the flat base of each sheet
+      for (const [path, by] of [[cl.back, cl.bBase], [cl.front, cl.baseY]]) {
+        c.save();
+        c.clip(path);
+        c.fillStyle = rimC;
+        c.fillRect(cl.x0, by - 1.7, cl.x1 - cl.x0, 1.7);
+        c.restore();
       }
-      c.restore();
     }
   }
 
   /* ---------- birds ---------- */
   function spawnFlock() {
-    const dir = Math.random() < 0.5 ? 1 : -1, n = 5 + Math.floor(Math.random() * 10);
+    const dir = Math.random() < 0.5 ? 1 : -1, n = 3 + Math.floor(Math.random() * 6);
     const sz = (3 + Math.random() * 3.5) * Math.min(1.4, H / 800);
     const birds = [];
     for (let i = 0; i < n; i++) {
@@ -596,7 +653,7 @@
   }
   function drawBirds(t, dt, p) {
     nextFlock -= dt;
-    if (nextFlock <= 0) { spawnFlock(); nextFlock = 8 + Math.random() * 12; }
+    if (nextFlock <= 0) { spawnFlock(); nextFlock = 35 + Math.random() * 50; }
     if (!flocks.length) return;
     ctx.strokeStyle = css(mix3(p.tree, p.fog, 0.42), 0.85);
     ctx.lineWidth = 1.15;
@@ -693,6 +750,7 @@
     wSnow += ((st.weather === 'snow' ? 1 : 0) - wSnow) * fw;
     wRain += ((st.weather === 'rain' || st.weather === 'storm' ? (st.weather === 'storm' ? 1 : 0.8) : 0) - wRain) * fw;
     wStorm += ((st.weather === 'storm' ? 1 : 0) - wStorm) * fw;
+    wWet += ((st.weather === 'rain' || st.weather === 'storm' ? 1 : 0) - wWet) * fw;
     pal = palette(tod, oc);
     camX += SPEEDS[st.speed] * dt;
     // round-robin retint, ≤3 layers and ~3 ms per frame, only layers whose palette moved
@@ -773,21 +831,33 @@
       ctx.fillRect(0, 0, W, H);
       ctx.globalCompositeOperation = 'source-over';
     }
+    const cloudVis = 1 - wWet;
     for (const L of order) {
+      if (L.kind === 'cloud' && cloudVis < 0.01) continue; // rain / storm: no individual clouds
+      const li = layers.indexOf(L);
+      if (li >= 2) fogBand(L, p, li);
       let off = camX * L.depth + (L.drift ? t * L.drift : 0);
       off = ((off % TW) + TW) % TW;
       const x0 = -off;
+      if (L.kind === 'cloud') ctx.globalAlpha = cloudVis;
       ctx.drawImage(L.tint, x0, L.oy, TW, L.h);
       if (x0 + TW < W) ctx.drawImage(L.tint, x0 + TW, L.oy, TW, L.h);
-      if (L.kind === 'cloud' && env > 0.01) {
-        ctx.globalCompositeOperation = 'lighter';
-        ctx.globalAlpha = env * 0.55;
-        ctx.drawImage(L.tint, x0, L.oy, TW, L.h);
-        if (x0 + TW < W) ctx.drawImage(L.tint, x0 + TW, L.oy, TW, L.h);
-        ctx.globalAlpha = 1;
-        ctx.globalCompositeOperation = 'source-over';
+      ctx.globalAlpha = 1;
+      if (L === layers[0]) {
+        drawBolt(env);
+        // rain / storm: a heavy veil of fog swallows the far ranges
+        if (wWet > 0.01) {
+          const g = ctx.createLinearGradient(0, H * 0.05, 0, H * 0.7);
+          g.addColorStop(0, css(p.fog, 0.25 * wWet));
+          g.addColorStop(1, css(p.fog, 0.75 * wWet));
+          ctx.fillStyle = g;
+          ctx.fillRect(0, 0, W, H * 0.72);
+        }
       }
-      if (L === layers[0]) drawBolt(env);
+      if (L === layers[1] && wWet > 0.01) {
+        ctx.fillStyle = css(p.fog, 0.45 * wWet);
+        ctx.fillRect(0, 0, W, H * 0.75);
+      }
       if (L === layers[1]) drawBirds(t, dt, p);
       if (L === layers[2]) drawRain(dt, p, 0, 0.4);
       if (L === layers[4]) drawFlakes(t, p, 0, 0.55);
@@ -810,6 +880,7 @@
       ctx.fillStyle = `rgba(225,232,255,${0.09 * env})`;
       ctx.fillRect(0, 0, W, H);
     }
+    if (wWet > 0.01) wetLens(t, dt, p);
     if (!vign) {
       vign = Lab.canvas(256, 256);
       const v = vign.getContext('2d'), g = v.createRadialGradient(128, 128, 60, 128, 128, 182);
@@ -821,6 +892,90 @@
     ctx.drawImage(vign, 0, 0, W, H);
   }
 
+  // pale fog pooled in the valley floor between the previous layer and this one
+  function fogBand(L, p, li) {
+    const d = L.def, a = (li < 3 ? 0.32 : 0.26 - (li - 3) * 0.06) + 0.35 * wWet;
+    if (a < 0.01) return;
+    const y0 = d.top - H * 0.07, y1 = d.top + (d.base - d.top) * 0.55;
+    const g = ctx.createLinearGradient(0, y0, 0, y1);
+    g.addColorStop(0, css(p.fog, 0));
+    g.addColorStop(1, css(p.fog, a));
+    ctx.fillStyle = g;
+    ctx.fillRect(0, y0, W, H - y0);
+  }
+  /* wet lens: the frame is shrunk twice (cheap blur), masked to the edges and laid back over the image
+     with a slow wobble, plus a few droplets creeping down the rim */
+  function wetLens(t, dt, p) {
+    const cw = cv.width, ch = cv.height;
+    const aw = Math.max(8, Math.round(cw / 5)), ah = Math.max(8, Math.round(ch / 5));
+    const bw = Math.max(4, Math.round(cw / 12)), bh = Math.max(4, Math.round(ch / 12));
+    if (!lensA || lensA.width !== aw || lensA.height !== ah) {
+      lensA = Lab.canvas(aw, ah);
+      lensB = Lab.canvas(bw, bh);
+      drips = [];
+      for (let i = 0; i < 46; i++) drips.push(newDrip(true));
+      // one neutral droplet sprite: bright refraction spot + dark meniscus rim
+      dripSpr = Lab.canvas(34, 40);
+      const dc = dripSpr.getContext('2d');
+      const g = dc.createRadialGradient(12, 13, 1.5, 17, 20, 17);
+      g.addColorStop(0, 'rgba(255,255,255,0.6)');
+      g.addColorStop(0.5, 'rgba(200,210,220,0.16)');
+      g.addColorStop(0.86, 'rgba(20,24,30,0.38)');
+      g.addColorStop(1, 'rgba(0,0,0,0)');
+      dc.fillStyle = g;
+      dc.beginPath();
+      dc.ellipse(17, 20, 16.5, 19.5, 0, 0, 6.2832);
+      dc.fill();
+    }
+    const a = lensA.getContext('2d'), b = lensB.getContext('2d');
+    // the blurred copy only needs refreshing every other frame
+    if (lensTick++ % 2 === 0) {
+    a.globalCompositeOperation = 'source-over';
+    a.drawImage(cv, 0, 0, aw, ah);
+    b.globalCompositeOperation = 'source-over';
+    b.clearRect(0, 0, bw, bh);
+    b.drawImage(lensA, 0, 0, bw, bh);
+    b.globalCompositeOperation = 'destination-in';
+    const r0 = Math.min(bw, bh) * 0.32, r1 = Math.hypot(bw, bh) * 0.52;
+    const m = b.createRadialGradient(bw / 2, bh / 2, r0, bw / 2, bh / 2, r1);
+    m.addColorStop(0, 'rgba(0,0,0,0)');
+    m.addColorStop(0.55, 'rgba(0,0,0,0.55)');
+    m.addColorStop(1, 'rgba(0,0,0,1)');
+    b.fillStyle = m;
+    b.fillRect(0, 0, bw, bh);
+    }
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    const wob = 3 * dpr;
+    ctx.globalAlpha = 0.95 * wWet;
+    ctx.drawImage(lensB, Math.sin(t * 0.9) * wob - wob, Math.cos(t * 0.7) * wob - wob, cw + wob * 2, ch + wob * 2);
+    // misty rim
+    const v = ctx.createRadialGradient(cw / 2, ch / 2, Math.min(cw, ch) * 0.42, cw / 2, ch / 2, Math.hypot(cw, ch) * 0.55);
+    v.addColorStop(0, css(p.fog, 0));
+    v.addColorStop(1, css(mix3(p.fog, [255, 255, 255], 0.2), 0.28 * wWet));
+    ctx.globalAlpha = 1;
+    ctx.fillStyle = v;
+    ctx.fillRect(0, 0, cw, ch);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    // droplets
+    for (const d of drips) {
+      d.y += d.v * dt;
+      d.v = Math.min(d.v + (Math.random() < 0.01 ? 40 : -6 * dt), 60);
+      if (d.v < 0) d.v = 0;
+      if (d.y > H + 10) Object.assign(d, newDrip(false));
+      ctx.globalAlpha = 0.5 * wWet;
+      ctx.drawImage(dripSpr, d.x - d.r * 0.85, d.y - d.r, d.r * 1.7, d.r * 2);
+    }
+    ctx.globalAlpha = 1;
+  }
+  function newDrip(any) {
+    // only near the edges of the view
+    for (;;) {
+      const x = Math.random() * W, y = any ? Math.random() * H : -10 - Math.random() * 40;
+      const ex = Math.abs(x / W - 0.5) * 2, ey = Math.abs((any ? y : H * 0.5) / H - 0.5) * 2;
+      if (Math.max(ex, any ? ey : 0) > 0.72 || Math.random() < 0.04)
+        return { x, y, r: 2 + Math.random() * 5.5, v: Math.random() < 0.3 ? 10 + Math.random() * 30 : 0 };
+    }
+  }
   function drawFlakes(t, p, z0, z1) {
     if (wSnow < 0.01) return;
     for (const q of flakes) {

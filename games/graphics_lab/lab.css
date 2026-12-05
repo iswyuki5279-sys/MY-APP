@@ -15,11 +15,6 @@ html, body {
 button { font: inherit; color: inherit; cursor: pointer; }
 #stage { position: fixed; inset: 0; }
 #stage canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; }
-#scan {
-  position: fixed; inset: 0; pointer-events: none; display: none;
-  background: repeating-linear-gradient(to bottom, rgba(0, 0, 0, 0) 0 2px, rgba(0, 0, 0, 0.16) 2px 3px);
-}
-#scan.on { display: block; }
 
 #bar {
   position: fixed; top: 10px; left: 10px; right: 10px; z-index: 10;
@@ -113,3 +108,7 @@ button { font: inherit; color: inherit; cursor: pointer; }
 .hextag::before { content: ''; position: absolute; left: -0.5px; bottom: 0; width: 1px; height: 18px; background: rgba(240, 246, 252, 0.6); }
 .hextag::after { content: ''; position: absolute; left: -2px; top: -2px; width: 4px; height: 4px; background: #f2f6fa; border-radius: 50%; }
 @media (max-width: 720px) { .hexsys { top: 60px; font-size: 9px; } }
+
+.rng { display: flex; align-items: center; gap: 8px; }
+.rng input { flex: 1; accent-color: var(--cy); }
+.rng output { font: 11px ui-monospace, 'SF Mono', Menlo, monospace; color: var(--dim); min-width: 34px; text-align: right; }

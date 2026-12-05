@@ -18,7 +18,6 @@
       );
     });
   };
-  Lab.scanlines = (on) => $('scan').classList.toggle('on', !!on);
 
   function rebuild(s, reason) {
     s._ready = false;
@@ -67,6 +66,21 @@
           s.set(c.key, c.value);
         };
         row.appendChild(b);
+      } else if (c.type === 'range') {
+        const lb = document.createElement('label');
+        lb.textContent = c.label;
+        row.appendChild(lb);
+        const wrap = document.createElement('div');
+        wrap.className = 'rng';
+        const inp = document.createElement('input');
+        inp.type = 'range';
+        inp.min = c.min; inp.max = c.max; inp.step = c.step; inp.value = c.value;
+        const out = document.createElement('output');
+        const fmt = () => (out.textContent = (c.fmt ? c.fmt(c.value) : c.value));
+        fmt();
+        inp.oninput = () => { c.value = +inp.value; fmt(); s.set(c.key, c.value); };
+        wrap.append(inp, out);
+        row.appendChild(wrap);
       } else if (c.type === 'button') {
         const b = document.createElement('button');
         b.className = 'btn';
@@ -134,7 +148,7 @@
     }, 180);
   });
   window.addEventListener('keydown', (e) => {
-    if (e.target.tagName === 'INPUT') return;
+    if (e.target.tagName === 'INPUT' && e.target.type !== 'range') return;
     const n = parseInt(e.key, 10);
     if (n >= 1 && n <= Lab.scenes.length) select(n - 1);
     if (e.key === 'r' || e.key === 'R') $('regen').click();
@@ -161,7 +175,12 @@
     panel.classList.add('folded');
     $('pfold').textContent = '+';
   }
-  const hash = location.hash.slice(1);
-  const idx = Lab.scenes.findIndex((s) => s.id === hash);
-  select(idx >= 0 ? idx : 0);
+  // #map / #landscape pick a scene; unknown or retired hashes (e.g. old #ink, #material) fall back to the first
+  const fromHash = () => {
+    const idx = Lab.scenes.findIndex((s) => s.id === location.hash.slice(1));
+    if (idx < 0) history.replaceState(null, '', '#' + Lab.scenes[0].id);
+    select(idx >= 0 ? idx : 0);
+  };
+  window.addEventListener('hashchange', fromHash);
+  fromHash();
 })();
