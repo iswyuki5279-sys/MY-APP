@@ -1,0 +1,40 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>GRAPHICS LAB | プロシージャル・グラフィック実験室</title>
+<link rel="stylesheet" href="./lab.css">
+</head>
+<body>
+<div id="stage"></div>
+<div id="scan"></div>
+<header id="bar">
+  <a class="back" href="../../index.html" title="メニューへ戻る">← MENU</a>
+  <div class="brand">GRAPHICS<b>LAB</b></div>
+  <nav id="tabs" aria-label="実験シーン"></nav>
+</header>
+<aside id="panel">
+  <div class="phead">
+    <span id="ptitle"></span>
+    <button id="pfold" aria-label="パネルを折りたたむ">–</button>
+  </div>
+  <div id="pbody">
+    <div class="seedrow">
+      <button id="regen" class="primary">⟳ 再生成</button>
+      <code id="seed" title="現在のシード値"></code>
+    </div>
+    <div id="controls"></div>
+    <p id="pdesc"></p>
+  </div>
+</aside>
+<div id="fps">-- FPS</div>
+<div id="busy"><div class="spin"></div><span>GENERATING…</span></div>
+<script src="./common.js"></script>
+<script src="./scene_ink.js"></script>
+<script src="./scene_map.js"></script>
+<script src="./scene_material.js"></script>
+<script src="./scene_landscape.js"></script>
+<script src="./main.js"></script>
+</body>
+</html>
