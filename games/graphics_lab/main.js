@@ -3,7 +3,7 @@
   'use strict';
   const $ = (id) => document.getElementById(id);
   const stage = $('stage'), tabs = $('tabs'), ctrl = $('controls'), panel = $('panel');
-  const busyEl = $('busy'), fpsEl = $('fps'), seedEl = $('seed');
+  const busyEl = $('busy'), fpsEl = $('fps'), seedEl = $('seed'), pfixC = $('pfixc');
   let active = null;
 
   Lab.busy = function (fn) {
@@ -28,18 +28,70 @@
     });
   }
 
+  // one floating tooltip for every "?" bubble (fixed position → never clipped by the scrolling panel)
+  const qtip = document.createElement('div');
+  qtip.id = 'qtip';
+  document.body.appendChild(qtip);
+  const showTip = (q) => {
+    qtip.textContent = q.dataset.tip;
+    qtip.style.display = 'block';
+    const r = q.getBoundingClientRect(), w = qtip.offsetWidth, h = qtip.offsetHeight;
+    let x = r.right - w, y = r.bottom + 6;
+    if (x < 6) x = 6;
+    if (y + h > innerHeight - 6) y = r.top - h - 6;
+    qtip.style.left = x + 'px'; qtip.style.top = y + 'px';
+  };
+  const hideTip = () => { qtip.style.display = 'none'; };
+  panel.addEventListener('pointerover', (e) => { const q = e.target.closest && e.target.closest('.qh'); if (q) showTip(q); });
+  panel.addEventListener('pointerout', (e) => { if (e.target.closest && e.target.closest('.qh')) hideTip(); });
+  panel.addEventListener('focusin', (e) => { if (e.target.classList.contains('qh')) showTip(e.target); });
+  panel.addEventListener('focusout', hideTip);
+  panel.addEventListener('scroll', hideTip, true);
+
   function buildControls(s) {
     $('ptitle').textContent = s.name;
     $('pdesc').textContent = s.desc;
     seedEl.textContent = s._seed ? 'seed ' + s._seed.toString(16).padStart(8, '0') : '';
     ctrl.innerHTML = '';
+    pfixC.innerHTML = '';
+    // short label + "?" bubble: the long explanation lives in the tooltip (hover / tap)
+    const labelEl = (c) => {
+      const lb = document.createElement('label');
+      lb.textContent = c.label;
+      if (c.help) {
+        const q = document.createElement('span');
+        q.className = 'qh';
+        q.textContent = '?';
+        q.tabIndex = 0;
+        q.dataset.tip = c.help;
+        q.setAttribute('aria-label', c.help);
+        lb.appendChild(q);
+      }
+      return lb;
+    };
+    // {type:'section'} starts a collapsible group; following controls go into it until the next section.
+    // {pin:true} controls go to the fixed header next to [再生成] / seed.
+    let into = ctrl;
     for (const c of s.controls) {
+      if (c.type === 'section') {
+        const sec = document.createElement('section');
+        sec.className = 'csec' + (c.open === false ? ' shut' : '');
+        const hd = document.createElement('button');
+        hd.className = 'csec-h';
+        hd.innerHTML = `<i></i><span>${c.label}</span>`;
+        hd.onclick = () => sec.classList.toggle('shut');
+        const body = document.createElement('div');
+        body.className = 'csec-b';
+        sec.append(hd, body);
+        ctrl.appendChild(sec);
+        into = body;
+        c._row = sec;
+        continue;
+      }
       const row = document.createElement('div');
       row.className = 'row';
       if (c.type === 'select') {
-        const lb = document.createElement('label');
-        lb.textContent = c.label;
-        row.appendChild(lb);
+        if (c.label) row.appendChild(labelEl(c));
         const seg = document.createElement('div');
         seg.className = 'seg';
         for (const [v, l] of c.options) {
@@ -62,6 +114,8 @@
         const b = document.createElement('button');
         b.className = 'tog' + (c.value ? ' on' : '');
         b.innerHTML = `<span>${c.label}</span><i></i>`;
+        if (c.help) { const q = labelEl({ label: '', help: c.help }).firstChild; b.firstChild.appendChild(q); q.onclick = (e) => e.stopPropagation(); }
+        c._set = (v) => { c.value = v; b.classList.toggle('on', !!v); };
         b.onclick = () => {
           c.value = !c.value;
           b.classList.toggle('on', c.value);
@@ -70,9 +124,7 @@
         };
         row.appendChild(b);
       } else if (c.type === 'range') {
-        const lb = document.createElement('label');
-        lb.textContent = c.label;
-        row.appendChild(lb);
+        row.appendChild(labelEl(c));
         const wrap = document.createElement('div');
         wrap.className = 'rng';
         const inp = document.createElement('input');
@@ -89,17 +141,18 @@
         wrap.append(inp, out);
         row.appendChild(wrap);
       } else if (c.type === 'custom') {
-        if (c.label) { const lb = document.createElement('label'); lb.textContent = c.label; row.appendChild(lb); }
+        if (c.label) row.appendChild(labelEl(c));
         c.build(row);
       } else if (c.type === 'button') {
         const b = document.createElement('button');
         b.className = 'btn';
         b.textContent = c.label;
         b.onclick = c.action;
+        if (c.help) b.title = c.help;
         row.appendChild(b);
       }
       c._row = row;
-      ctrl.appendChild(row);
+      (c.pin ? pfixC : into).appendChild(row);
     }
     // controls with when() are shown only in the matching mode (e.g. 3D-only sliders)
     s._vis = () => { for (const c of s.controls) if (c._row && c.when) c._row.style.display = c.when() ? '' : 'none'; };

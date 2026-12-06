@@ -19,12 +19,15 @@
     <button id="pfold" aria-label="パネルを折りたたむ">–</button>
   </div>
   <div id="pbody">
-    <div class="seedrow">
-      <button id="regen" class="primary">⟳ 再生成</button>
-      <code id="seed" title="現在のシード値"></code>
+    <div id="pfix">
+      <div class="seedrow">
+        <button id="regen" class="primary">⟳ 再生成</button>
+        <code id="seed" title="現在のシード値"></code>
+      </div>
+      <div id="pfixc"></div>
     </div>
     <div id="controls"></div>
-    <p id="pdesc"></p>
+    <details id="pabout"><summary>このシーンについて</summary><p id="pdesc"></p></details>
   </div>
 </aside>
 <div id="fps">-- FPS</div>

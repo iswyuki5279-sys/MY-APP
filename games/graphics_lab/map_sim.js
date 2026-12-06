@@ -161,7 +161,7 @@
     return F;
   }
   const TTYPES = ['island', 'coast', 'bay', 'archi', 'strait'];
-  function uplift(seed, typeSel, mount) {
+  function uplift(seed, typeSel, dyn) {
     const rng = Lab.RNG(seed), n = Lab.Noise(seed), n2 = Lab.Noise(seed + 101);
     const type = typeSel && typeSel !== 'random' ? typeSel : TTYPES[rng.int(0, TTYPES.length - 1)];
     const Hm = new Float32Array(N);
@@ -201,37 +201,49 @@
       }
       return 0;
     };
-    for (let y = 0; y < GH; y++)
-      for (let x = 0; x < GW; x++) {
-        const u = x / GH, v = y / GH;
-        const wx = n.fbm(u * 2.4, v * 2.4, 4), wy = n.fbm(u * 2.4 + 5.2, v * 2.4 + 1.3, 4);
-        const e = n.fbm(u * 3 + wx * 0.42, v * 3 + wy * 0.42, 6);
-        const rid = n2.ridged(u * 3.4 + wx * 0.25, v * 3.4 + wy * 0.25, 5);
-        const base = e * 0.85 + shape(u, v, n2.fbm(u * 2.2 + 3, v * 2.2, 3));
-        Hm[y * GW + x] = base + rid * rid * (0.3 + 0.8 * mount) * smooth(0.06, 0.45, base) + rid * 0.1 * smooth(0, 0.2, base);
-      }
+    const raw = (x, y) => {
+      const u = x / GH, v = y / GH;
+      const wx = n.fbm(u * 2.4, v * 2.4, 4), wy = n.fbm(u * 2.4 + 5.2, v * 2.4 + 1.3, 4);
+      const e = n.fbm(u * 3 + wx * 0.42, v * 3 + wy * 0.42, 6);
+      const rid = n2.ridged(u * 3.4 + wx * 0.25, v * 3.4 + wy * 0.25, 5);
+      const base = e * 0.85 + shape(u, v, n2.fbm(u * 2.2 + 3, v * 2.2, 3));
+      return base + rid * rid * (0.25 + 0.9 * dyn) * smooth(0.06, 0.45, base) + rid * 0.1 * smooth(0, 0.2, base);
+    };
+    for (let y = 0; y < GH; y++) for (let x = 0; x < GW; x++) Hm[y * GW + x] = raw(x, y);
     const LANDF = { island: 0.42, coast: 0.5, bay: 0.5, archi: 0.27, strait: 0.6 }[type];
     const sorted = Float32Array.from(Hm).sort();
     const thr = sorted[Math.floor(N * (1 - LANDF))], mx = sorted[N - 1], mn = sorted[0];
-    for (let i = 0; i < N; i++) {
-      const h = Hm[i] - thr;
-      Hm[i] = h > 0 ? Math.pow(h / (mx - thr), 2.3 - 1.75 * mount) : h / (thr - mn);
-    }
-    if (type === 'archi') for (let i = 0; i < N; i++) if (Hm[i] > 0) Hm[i] *= 0.62;
-    if (type === 'island' || type === 'archi')
+    // dynamic terrain: the land hypsometry exponent and the relief gain grow together → higher peaks AND
+    // lower, broader lowlands (larger elevation variance), instead of uniformly raising everything
+    const ex2 = 1.55 + 0.75 * dyn, gain = 0.72 + 0.62 * dyn;
+    const tf = (h0) => {
+      const h = h0 - thr;
+      let o = h > 0 ? Math.min(1, gain * Math.pow(h / (mx - thr), ex2)) : h / (thr - mn);
+      if (type === 'archi' && o > 0) o *= 0.62;
+      return o;
+    };
+    for (let i = 0; i < N; i++) Hm[i] = tf(Hm[i]);
+    const fade = type === 'island' || type === 'archi';
+    if (fade)
       for (let y = 0; y < GH; y++)
         for (let x = 0; x < GW; x++) {
           const b = Math.min(x, y, GW - 1 - x, GH - 1 - y);
           if (b < 14) { const i = y * GW + x; Hm[i] = -0.35 + (Hm[i] + 0.35) * smooth(0, 14, b); }
         }
-    return { H: Hm, type, rng };
+    // the same seed's macro landform evaluated anywhere (also outside the window → climate padding):
+    // islands and archipelagos lie in open ocean, coasts / bays / straits continue beyond the map edge
+    const at = (x, y) => {
+      if (fade && (x < 0 || y < 0 || x > GW - 1 || y > GH - 1)) return -0.35;
+      return tf(raw(x, y));
+    };
+    return { H: Hm, type, rng, at };
   }
 
   // particle (droplet) hydraulic erosion: each droplet follows the gradient with inertia, erodes while its
   // sediment capacity (∝ slope · speed · water) exceeds its load and deposits where it slows → V-valleys, fans
-  function erode(H, seed, mount) {
+  function erode(H, seed, dyn) {
     const rng = Lab.RNG(seed ^ 0x2f6b1e3d);
-    const drops = Math.round(42000 + 38000 * mount);
+    const drops = Math.round(40000 + 42000 * dyn);
     const INERTIA = 0.06, CAP = 4, MINCAP = 0.004, DEP = 0.3, ERO = 0.32, EVAP = 0.02, GRAV = 4, LIFE = 34;
     const R = 2, bo = [], bw = [];
     let ws = 0;
@@ -301,7 +313,7 @@
     const { rng, H, km } = D;
     const nzT = Lab.Noise(D.seed + 777), nzW = Lab.Noise(D.seed + 778);
     const Lx = GW * km, Ly = GH * km, cx = Lx / 2, cy = Ly / 2, big = Lx >= 1000;
-    const mount = opt.mount;
+    const mount = opt.dyn;
     const r0 = rng();
     let style;
     if (D.type === 'island') style = r0 < 0.5 ? 'arc' : r0 < 0.8 ? 'hotspot' : 'rift';
@@ -562,6 +574,106 @@
     for (let i = 0; i < N; i++) ash[i] = Math.min(1, ash[i]);
     D.lava = blur(lava, GW, GH, 1, 1); D.ash = ash; D.vbare = bare;
   }
+  /* ======================= STEP 1b: large landforms (plateaus, basins, alluvial plains) ======================= */
+  // 台地・高原: an uplifted crustal block whose top was planed off (old erosion surface, flat-lying strata) →
+  //   flat or gently terraced summit bounded by steep scarps (escarpments), e.g. mesas, the Deccan, Colorado.
+  // 盆地: an intermontane depression (tectonic subsidence between uplifted ranges) whose floor is buried by
+  //   sediment from the surrounding mountains → flat floor at the spill level of its outlet gorge.
+  function landforms(D) {
+    const { H, km } = D, rng = Lab.RNG(D.seed ^ 0x7a1d0b3), nz = Lab.Noise(D.seed + 3131);
+    const land = new Uint8Array(N);
+    for (let i = 0; i < N; i++) land[i] = H[i] > 0 ? 1 : 0;
+    const Ds = Lab.distField(Uint8Array.from(land, (l) => 1 - l), GW, GH);
+    D.plateau = new Uint8Array(N); D.basin = new Uint8Array(N);
+    const pick = (minD, tries, ok) => {
+      for (let t = 0; t < tries; t++) {
+        const x = rng.int(8, GW - 9), y = rng.int(8, GH - 9), i = y * GW + x;
+        if (Ds[i] >= minD && ok(i)) return [x, y];
+      }
+      return null;
+    };
+    const avgIn = (cx, cy, R) => {
+      let s = 0, c = 0;
+      for (let y = Math.max(0, Math.floor(cy - R)); y <= Math.min(GH - 1, cy + R); y++)
+        for (let x = Math.max(0, Math.floor(cx - R)); x <= Math.min(GW - 1, cx + R); x++)
+          if ((x - cx) ** 2 + (y - cy) ** 2 < R * R) { s += Math.max(0, H[y * GW + x]); c++; }
+      return c ? s / c : 0;
+    };
+    // irregular outline: radius modulated by angular noise
+    const rOf = (x, y, cx, cy, R, ph) => {
+      const a = Math.atan2(y - cy, x - cx);
+      return Math.hypot(x - cx, y - cy) / (R * (1 + 0.22 * nz.fbm(Math.cos(a) * 1.3 + ph, Math.sin(a) * 1.3 + ph * 0.7, 3) + 0.12 * Math.sin(3 * a + ph)));
+    };
+    const dyn = D.dyn;
+    // ---- plateaus
+    const nP = rng() < 0.25 + 0.4 * dyn ? (rng() < 0.3 ? 2 : 1) : 0;
+    for (let k = 0; k < nP; k++) {
+      const R = GW * rng.range(0.07, 0.13);
+      const c = pick(R * 1.05, 60, (i) => H[i] > 0.06 && !D.plateau[i]);
+      if (!c) continue;
+      const [cx, cy] = c, ph = rng() * 9;
+      const L = clamp(avgIn(cx, cy, R) * 1.15 + 0.05 * D.hScale, 0.12, 0.5);
+      const step = L * 0.09; // gentle terraces on the summit surface
+      const sw = clamp(5 / km / R, 0.03, 0.16), r0 = 1 - sw; // escarpment ≈ 5 km wide whatever the map scale
+      for (let y = Math.max(0, Math.floor(cy - 1.5 * R)); y <= Math.min(GH - 1, cy + 1.5 * R); y++)
+        for (let x = Math.max(0, Math.floor(cx - 1.5 * R)); x <= Math.min(GW - 1, cx + 1.5 * R); x++) {
+          const i = y * GW + x;
+          if (H[i] <= 0) continue;
+          const r = rOf(x, y, cx, cy, R, ph);
+          if (r >= 1.12) continue;
+          const rough = Math.max(0, H[i] - L) * 0.2 + 0.008 * nz.fbm(x * 0.12, y * 0.12, 3);
+          const top = L - step * Math.floor(smooth(0.25, r0, r) * 2.4) + rough; // 1–2 terrace steps toward the rim
+          const foot = Math.min(H[i], 0.55 * L);
+          if (r < r0) { H[i] = top; D.plateau[i] = 1; }
+          else if (r < 1) { const w = smooth(r0, 1, r); H[i] = top + (foot - top) * w; D.plateau[i] = 2; } // escarpment
+          else H[i] = Math.min(H[i], foot + (H[i] - foot) * smooth(1, 1.12, r));
+        }
+    }
+    // ---- intermontane basins
+    const nB = rng() < 0.35 + 0.35 * dyn ? 1 : 0;
+    for (let k = 0; k < nB; k++) {
+      const R = GW * rng.range(0.045, 0.085);
+      const c = pick(R * 1.6, 60, (i) => H[i] > 0.04 && !D.plateau[i]);
+      if (!c) continue;
+      const [cx, cy] = c, ph = rng() * 9;
+      const rimA = (0.07 + 0.12 * dyn) * D.hScale, floor = avgIn(cx, cy, R) * 0.7;
+      for (let y = Math.max(0, Math.floor(cy - 1.6 * R)); y <= Math.min(GH - 1, cy + 1.6 * R); y++)
+        for (let x = Math.max(0, Math.floor(cx - 1.6 * R)); x <= Math.min(GW - 1, cx + 1.6 * R); x++) {
+          const i = y * GW + x;
+          if (H[i] <= 0 || D.plateau[i]) continue;
+          const r = rOf(x, y, cx, cy, R, ph);
+          if (r > 1.6) continue;
+          const rid = 0.6 + 0.8 * Math.abs(nz.fbm(x * 0.09 + 5, y * 0.09, 4));
+          H[i] += rimA * rid * Math.exp(-(((r - 1.08) / 0.24) ** 2)); // surrounding ranges
+          if (r < 0.95) H[i] = H[i] + (floor - H[i]) * smooth(0.95, 0.6, r);
+          if (r < 0.9) D.basin[i] = 1;
+        }
+      // sediment infill: fill the depression up to its outlet (spill) level → flat floor, drained by a gorge
+      const out = new Uint8Array(N);
+      for (let i = 0; i < N; i++) { const x = i % GW, y = (i / GW) | 0; out[i] = H[i] <= 0 || x === 0 || y === 0 || x === GW - 1 || y === GH - 1 ? 1 : 0; }
+      const F = pfFill(H, GW, GH, out, 2e-6);
+      for (let i = 0; i < N; i++) if (D.basin[i] && F[i] > H[i]) H[i] = F[i];
+    }
+  }
+  // 沖積平野: the lower courses of large rivers aggrade broad, nearly level flood plains (sediment deposited
+  // during floods) → lowland cells near main stems are flattened toward base level, gently sloping to the sea.
+  function alluvialPlains(D) {
+    const { H, km } = D;
+    const big = new Uint8Array(N);
+    for (let i = 0; i < N; i++) big[i] = D.RV[i] > 4 || (D.delta && D.delta[i] && H[i] > 0) ? 1 : 0;
+    const dR = Lab.distField(big, GW, GH), rr = clamp(9 / km, 2, 14);
+    const Hb = blur(Float32Array.from(H, (h) => Math.max(0, h)), GW, GH, clamp(Math.round(3 / km), 1, 4), 2);
+    D.plain = new Uint8Array(N);
+    for (let i = 0; i < N; i++) {
+      if (H[i] <= 0 || D.lake[i] || D.plateau[i] || D.basin[i]) continue;
+      // keep a coastal ramp (≈ 3 cells) so the shoreline stays where the relief puts it
+      const w = smooth(rr, rr * 0.25, dR[i]) * smooth(0.085, 0.03, H[i]) * smooth(0.5, 3.5, D.Dsea[i]);
+      if (w <= 0.02) continue;
+      const target = 0.0015 + Math.max(0, Hb[i] - 0.0015) * 0.4;
+      H[i] = Math.max(0.0015, H[i] + (target - H[i]) * w * 0.85);
+      if (w > 0.3) D.plain[i] = 1;
+    }
+  }
 
   /* ---------- latitude / zonal climate ---------- */
   const latAt = (D, y) => D.phiC + (0.5 - (y + 0.5) / GH) * D.latSpan;
@@ -600,112 +712,210 @@
     return o;
   }
   // make a coarse vector field divergence-free with obstacles (Jacobi pressure solve, Neumann at blocked cells)
-  function project(u, v, open, iters) {
-    const div = new Float32Array(CN);
-    let a = new Float32Array(CN), b = new Float32Array(CN);
-    for (let y = 1; y < CH - 1; y++)
-      for (let x = 1; x < CW - 1; x++) { const j = y * CW + x; if (open[j]) div[j] = 0.5 * (u[j + 1] - u[j - 1] + v[j + CW] - v[j - CW]); }
+  // make a vector field divergence-free with obstacles (Jacobi pressure solve, Neumann at blocked cells), W × H grid
+  function project(u, v, open, iters, W, H) {
+    const n = W * H, div = new Float32Array(n);
+    let a = new Float32Array(n), b = new Float32Array(n);
+    for (let y = 1; y < H - 1; y++)
+      for (let x = 1; x < W - 1; x++) { const j = y * W + x; if (open[j]) div[j] = 0.5 * (u[j + 1] - u[j - 1] + v[j + W] - v[j - W]); }
     for (let it = 0; it < iters; it++) {
-      for (let y = 1; y < CH - 1; y++)
-        for (let x = 1; x < CW - 1; x++) {
-          const j = y * CW + x;
+      for (let y = 1; y < H - 1; y++)
+        for (let x = 1; x < W - 1; x++) {
+          const j = y * W + x;
           if (!open[j]) { b[j] = 0; continue; }
           const p = a[j];
-          b[j] = ((open[j - 1] ? a[j - 1] : p) + (open[j + 1] ? a[j + 1] : p) + (open[j - CW] ? a[j - CW] : p) + (open[j + CW] ? a[j + CW] : p) - div[j]) * 0.25;
+          b[j] = ((open[j - 1] ? a[j - 1] : p) + (open[j + 1] ? a[j + 1] : p) + (open[j - W] ? a[j - W] : p) + (open[j + W] ? a[j + W] : p) - div[j]) * 0.25;
         }
       const t = a; a = b; b = t;
     }
-    for (let y = 1; y < CH - 1; y++)
-      for (let x = 1; x < CW - 1; x++) {
-        const j = y * CW + x;
+    for (let y = 1; y < H - 1; y++)
+      for (let x = 1; x < W - 1; x++) {
+        const j = y * W + x;
         if (!open[j]) continue;
         const p = a[j];
         u[j] -= 0.5 * ((open[j + 1] ? a[j + 1] : p) - (open[j - 1] ? a[j - 1] : p));
-        v[j] -= 0.5 * ((open[j + CW] ? a[j + CW] : p) - (open[j - CW] ? a[j - CW] : p));
+        v[j] -= 0.5 * ((open[j + W] ? a[j + W] : p) - (open[j - W] ? a[j - W] : p));
       }
   }
 
-  /* ======================= STEP 2: ocean currents & sea-surface temperature anomaly ======================= */
-  // Boundary currents of the wind-driven gyres (Sverdrup 1947 interior flow, Stommel 1948 western
-  // intensification): east coasts of land masses get strong, narrow poleward warm currents in the subtropical
-  // gyre and cold equatorward currents in the subpolar gyre; west coasts the reverse, weak and broad.
-  // Ekman (1905) transport, 90° to the right of the wind (NH), drives coastal upwelling where it points offshore.
-  function currents(D) {
-    const { km, rng } = D, ck = CF * km;
-    const lc = coarse(D, (i) => (D.H[i] > 0 ? 1 : 0));
+  /* ======================= virtual wide domain (padding) ======================= */
+  // The climate grid is extended by ~25 % on every side. Inside the window it holds the block means of the final
+  // relief; outside it continues the same seed's macro landform (D.Uat: the uplift function evaluated beyond the
+  // window → open ocean around islands, the continuing coast / strait / neighbouring land elsewhere). Winds,
+  // currents and moisture are solved on the whole padded domain and cropped back to the window afterwards, so
+  // stream lines do not start at the map edge and inflowing air has already crossed real sea or land.
+  const PADF = 0.25;
+  function buildPad(D) {
+    const pX = Math.round(CW * PADF), pY = Math.round(CH * PADF), W = CW + 2 * pX, H = CH + 2 * pY, n = W * H;
+    const hcv = coarse(D, (i) => Math.max(0, D.H[i])), lcv = coarse(D, (i) => (D.H[i] > 0 ? 1 : 0)), gcv = coarse(D, (i) => D.geo[i]);
+    const h = new Float32Array(n), l = new Float32Array(n), g = new Float32Array(n), inside = new Uint8Array(n);
+    for (let py = 0; py < H; py++)
+      for (let px = 0; px < W; px++) {
+        const j = py * W + px, cx = px - pX, cy = py - pY;
+        if (cx >= 0 && cy >= 0 && cx < CW && cy < CH) { const k = cy * CW + cx; h[j] = hcv[k]; l[j] = lcv[k]; g[j] = gcv[k]; inside[j] = 1; continue; }
+        const v = D.Uat((cx + 0.5) * CF - 0.5, (cy + 0.5) * CF - 0.5);
+        h[j] = Math.max(0, v); l[j] = v > 0 ? 1 : 0;
+      }
+    const crop = (a) => { const o = new Float32Array(CN); for (let y = 0; y < CH; y++) for (let x = 0; x < CW; x++) o[y * CW + x] = a[(y + pY) * W + x + pX]; return o; };
+    const latP = (py) => latAt(D, (py - pY) * CF + 1);
+    D.pad = { pX, pY, W, H }; // geometry only (the padded fields are dropped after generation)
+    return { pX, pY, W, H, n, h, l, g, inside, crop, latP };
+  }
+
+  /* ======================= STEP 2: 12-month global seasonal wind ======================= */
+  // Planetary belts shifted with the sun, drifting pressure systems, curl noise, and the monsoon (thermal low
+  // over the land mass in summer, outflow in winter). No local terrain blocking yet (that is step 4).
+  function globalWind(D, P) {
+    const rng = Lab.RNG(D.seed ^ 0x51ed2701), nz = Lab.Noise(D.seed + 909);
+    const { W, H, n, pX, pY } = P, ck = CF * D.km;
+    const lb = blur(P.l, W, H, clamp(Math.round(30 / ck), 2, 30), 3); // large-scale land fraction → monsoon
+    const lgx = new Float32Array(n), lgy = new Float32Array(n);
+    for (let y = 0; y < H; y++)
+      for (let x = 0; x < W; x++) {
+        const j = y * W + x, xl = j - (x > 0 ? 1 : 0), xr = j + (x < W - 1 ? 1 : 0), yu = j - (y > 0 ? W : 0), yd = j + (y < H - 1 ? W : 0);
+        lgx[j] = (lb[xr] - lb[xl]) / Math.max(1, xr - xl);
+        lgy[j] = (lb[yd] - lb[yu]) / Math.max(1, (yd - yu) / W);
+      }
+    const sys = [];
+    const ns = rng.int(3, 5);
+    for (let k = 0; k < ns; k++) sys.push({ x: pX + rng.range(0.1, 0.9) * CW, y: pY + rng.range(0.1, 0.9) * CH, ax: rng.range(4, 14), ay: rng.range(3, 9), p: rng() * 6.28, R: rng.range(16, 34), V: rng.range(2.5, 5.5), sg: rng() < 0.55 ? 1 : -1 });
+    const psi = new Float32Array(n);
+    P.wg = []; P.low = []; P.lb = lb;
+    for (let m = 0; m < MONTHS; m++) {
+      const bm = beltM(m), sh = 6 * bm;
+      const u = new Float32Array(n), v = new Float32Array(n), mu = new Float32Array(n), mv = new Float32Array(n), low = new Float32Array(n);
+      const ca = Math.cos((2 * Math.PI * m) / 12), sa = Math.sin((2 * Math.PI * m) / 12);
+      for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) psi[y * W + x] = nz.fbm((x - pX) / 34 + 1.6 * ca + 2.3, (y - pY) / 34 + 1.6 * sa, 3);
+      const we = 6 * (1.025 - 0.275 * bm);
+      for (let y = 0; y < H; y++) {
+        const [bu, bv] = beltWind(P.latP(y) - sh, we);
+        for (let x = 0; x < W; x++) {
+          const j = y * W + x;
+          let uu = bu, vv = bv;
+          for (const S of sys) {
+            const px = S.x + S.ax * Math.cos((2 * Math.PI * m) / 12 + S.p), py = S.y + S.ay * Math.sin((2 * Math.PI * m) / 12 + S.p);
+            const dx = x - px, dy = y - py, r2 = (dx * dx + dy * dy) / (S.R * S.R);
+            const Vm = S.V * (S.sg > 0 ? 1 - 0.35 * bm : 1 + 0.35 * bm);
+            const f = (Vm * Math.exp(0.5 * (1 - r2))) / S.R;
+            uu += S.sg * dy * f; vv -= S.sg * dx * f; // NH: lows counter-clockwise, highs clockwise
+            low[j] += S.sg * Math.exp(-r2);
+          }
+          const xl = x > 0 ? j - 1 : j, xr = x < W - 1 ? j + 1 : j, yu = y > 0 ? j - W : j, yd = y < H - 1 ? j + W : j;
+          uu += (psi[yd] - psi[yu]) * 32; vv -= (psi[xr] - psi[xl]) * 32; // curl noise
+          u[j] = uu; v[j] = vv;
+          mu[j] = lgx[j] * 220 * bm; mv[j] = lgy[j] * 220 * bm; // monsoon (irrotational)
+        }
+      }
+      P.wg.push({ u, v, mu, mv });
+      P.low.push(low);
+    }
+  }
+
+  /* ======================= STEP 3: 12-month ocean currents & SST anomaly ======================= */
+  // Steady part — boundary currents of the wind-driven gyres (Sverdrup 1947 interior flow, Stommel 1948 / Munk 1950
+  // western intensification): east coasts get narrow poleward warm currents in the subtropical gyre and cold ones
+  // in the subpolar gyre; west coasts the reverse, weak and broad. Monthly part — Ekman (1905) drift driven by the
+  // PREVIOUS month's seasonal wind (ocean response lag ≈ 1 month), 90° to the right of the wind in the northern
+  // hemisphere (left in the southern); where the transport points offshore along a coast → coastal upwelling.
+  function currents(D, P) {
+    const { km, rng } = D, ck = CF * km, { W, H, n, pX } = P;
+    const lc = P.l;
     const rBig = clamp(Math.round(260 / ck), 1, 40), rSm = clamp(Math.round(45 / ck), 1, 8);
-    const Lbig = blur(lc, CW, CH, rBig, 2), Lsm = blur(lc, CW, CH, rSm, 2);
-    const landM = new Uint8Array(CN);
-    for (let j = 0; j < CN; j++) landM[j] = lc[j] > 0.5 ? 1 : 0;
-    const dC = Lab.distField(landM, CW, CH);
-    const u = new Float32Array(CN), v = new Float32Array(CN), dT = new Float32Array(CN), upw = new Float32Array(CN);
-    // regional background current for small maps (the map is a window on one side of an ocean basin)
+    const Lbig = blur(lc, W, H, rBig, 2), Lsm = blur(lc, W, H, rSm, 2);
+    const landM = new Uint8Array(n);
+    for (let j = 0; j < n; j++) landM[j] = lc[j] > 0.5 ? 1 : 0;
+    const dC = Lab.distField(landM, W, H);
+    const u0 = new Float32Array(n), v0 = new Float32Array(n), t0 = new Float32Array(n), nX = new Float32Array(n), nY = new Float32Array(n), cw = new Float32Array(n);
     const Lx = GW * km, bgSide = Lx < 700 ? rng.pick(['west', 'west', 'east', 'mid']) : 'none';
-    const bgX = CW * rng.range(0.15, 0.85), bgW = bgSide === 'west' ? 130 : 260;
-    for (let y = 0; y < CH; y++) {
-      const phi = latAt(D, y * CF + 1);
+    const bgX = pX + CW * rng.range(0.15, 0.85), bgW = bgSide === 'west' ? 130 : 260;
+    for (let y = 0; y < H; y++) {
+      const phi = P.latP(y);
       const gST = smooth(12, 20, phi) * smooth(50, 40, phi), gSP = smooth(42, 50, phi) * smooth(72, 62, phi), gTR = smooth(16, 8, phi);
-      const [bu, bv] = beltWind(phi, 6);
-      const f = Math.max(0.17, Math.sin((Math.abs(phi) * Math.PI) / 180)); // Coriolis ∝ sin φ (floored near the equator)
-      const mx = -bv / f, my = bu / f; // Ekman transport (90° right of the wind, grid y = south)
-      for (let x = 0; x < CW; x++) {
-        const j = y * CW + x;
+      const [bu] = beltWind(phi, 6);
+      for (let x = 0; x < W; x++) {
+        const j = y * W + x;
         if (landM[j]) continue;
-        const xl = x > 0 ? j - 1 : j, xr = x < CW - 1 ? j + 1 : j, yu = y > 0 ? j - CW : j, yd = y < CH - 1 ? j + CW : j;
+        const xl = x > 0 ? j - 1 : j, xr = x < W - 1 ? j + 1 : j, yu = y > 0 ? j - W : j, yd = y < H - 1 ? j + W : j;
         let nx = -(Lsm[xr] - Lsm[xl]), ny = -(Lsm[yd] - Lsm[yu]);
         const nl = Math.hypot(nx, ny);
         const dkm = dC[j] * ck;
         let cu = 0.022 * bu, cv = 0.04 * gST - 0.03 * gSP, t = 0; // interior: zonal drift + Sverdrup flow
         if (nl > 1e-4) {
           nx /= nl; ny /= nl;
+          nX[j] = nx; nY[j] = ny; cw[j] = Math.exp(-dkm / 70) * smooth(0.02, 0.2, Lsm[j] + 0.05);
           let tx = -ny, ty = nx; // along-shore unit vector, oriented poleward (−y)
           if (ty > 0) { tx = -tx; ty = -ty; }
-          const cont = smooth(0.04, 0.22, Lbig[j]); // only land masses, not islets, steer gyre boundary currents
+          const cont = smooth(0.04, 0.22, Lbig[j]);
           const eC = clamp(nx * 1.4, 0, 1) * cont, wC = clamp(-nx * 1.4, 0, 1) * cont;
           const wbc = eC * gST * Math.exp(-dkm / 90), ebc = wC * gST * Math.exp(-dkm / 260);
           const spE = eC * gSP * Math.exp(-dkm / 110), spW = wC * gSP * Math.exp(-dkm / 220), trE = eC * gTR * Math.exp(-dkm / 150);
           const along = 1.3 * wbc - 0.3 * ebc - 0.55 * spE + 0.35 * spW + 0.45 * trE;
           cu += tx * along; cv += ty * along;
           t += 4.5 * wbc - 3 * ebc - 3.5 * spE + 2.5 * spW + 1.5 * trE;
-          // coastal upwelling where the Ekman transport points offshore
-          const up = clamp((mx * nx + my * ny) / 9, 0, 1) * Math.exp(-dkm / 70) * smooth(0.02, 0.2, Lsm[j] + 0.05);
-          upw[j] = up;
-          t -= 3.8 * up;
-          cu += nx * 0.08 * up; cv += ny * 0.08 * up;
         }
         if (bgSide !== 'none' && bgSide !== 'mid') {
-          // the regional boundary current crosses the window as a band (~100–250 km wide)
           const band = Math.exp(-((((x - bgX) * ck) / bgW) ** 2));
           if (bgSide === 'west') { const a = (gST * 0.75 - gSP * 0.45 + gTR * 0.2) * band; cv -= a; t += (2.6 * gST - 2.2 * gSP + 0.8 * gTR) * band; }
           else { const a = (gST * 0.28 - gSP * 0.2) * band; cv += a; t += (-2 * gST + 1.5 * gSP) * band; }
         }
-        u[j] = cu; v[j] = cv; dT[j] = t;
+        u0[j] = cu; v0[j] = cv; t0[j] = t;
       }
     }
-    const open = new Uint8Array(CN);
-    for (let j = 0; j < CN; j++) open[j] = landM[j] ? 0 : 1;
-    project(u, v, open, 60);
-    const dTs = blur(dT, CW, CH, 1, 2);
-    const seaW = Float32Array.from(open);
+    const open = Uint8Array.from(landM, (l) => 1 - l);
     const rx = clamp(Math.round(110 / ck), 1, 30);
-    const num = blur(Float32Array.from(dTs, (t, j) => t * open[j]), CW, CH, rx, 2), den = blur(seaW, CW, CH, rx, 2);
-    const dTx = new Float32Array(CN);
-    for (let j = 0; j < CN; j++) {
-      if (!open[j]) { u[j] = v[j] = 0; }
-      dTs[j] = clamp(dTs[j], -5, 5) * open[j];
-      dTx[j] = open[j] ? dTs[j] : den[j] > 0.01 ? num[j] / den[j] : 0;
+    const den = blur(Float32Array.from(open), W, H, rx, 2);
+    D.curM = []; D.dTseaM = []; D.dTxM = []; D.upwM = [];
+    P.dTxM = []; P.dTseaM = []; P.upwM = [];
+    for (let m = 0; m < MONTHS; m++) {
+      const Wp = P.wg[(m + 11) % 12]; // the ocean answers last month's wind
+      const u = Float32Array.from(u0), v = Float32Array.from(v0), dT = Float32Array.from(t0), upw = new Float32Array(n);
+      for (let y = 0; y < H; y++) {
+        const phi = P.latP(y), hs = phi >= 0 ? 1 : -1;
+        const f = hs * Math.max(0.17, Math.abs(Math.sin((phi * Math.PI) / 180))); // Coriolis ∝ sin φ (floored near the equator)
+        for (let x = 0; x < W; x++) {
+          const j = y * W + x;
+          if (landM[j]) continue;
+          const wu = Wp.u[j] + Wp.mu[j], wv = Wp.v[j] + Wp.mv[j];
+          // Ekman transport: 90° right of the wind (NH, f > 0), left (SH); grid y points south
+          const mx = -wv / f, my = wu / f;
+          const rx2 = -wv * hs, ry2 = wu * hs; // unit-rotated wind for the surface drift (≈ 2 % of the wind speed)
+          u[j] += 0.016 * rx2 + 0.006 * wu; v[j] += 0.016 * ry2 + 0.006 * wv;
+          if (cw[j] > 0) {
+            const up = clamp((mx * nX[j] + my * nY[j]) / 9, 0, 1) * cw[j]; // offshore transport → upwelling
+            upw[j] = up;
+            dT[j] -= 3.8 * up;
+            u[j] += nX[j] * 0.08 * up; v[j] += nY[j] * 0.08 * up;
+          }
+        }
+      }
+      project(u, v, open, 40, W, H);
+      const dTs = blur(dT, W, H, 1, 2);
+      const num = blur(Float32Array.from(dTs, (t, j) => clamp(t, -5, 5) * open[j]), W, H, rx, 2);
+      const dTx = new Float32Array(n);
+      for (let j = 0; j < n; j++) {
+        if (!open[j]) { u[j] = v[j] = 0; }
+        dTs[j] = clamp(dTs[j], -5, 5) * open[j];
+        dTx[j] = open[j] ? dTs[j] : den[j] > 0.01 ? num[j] / den[j] : 0;
+      }
+      P.dTxM.push(dTx); P.dTseaM.push(dTs); P.upwM.push(upw);
+      D.curM.push({ u: P.crop(u), v: P.crop(v) });
+      D.dTseaM.push(P.crop(dTs)); D.dTxM.push(P.crop(dTx)); D.upwM.push(P.crop(upw));
     }
-    D.cur = { u, v }; D.dTsea = dTs; D.dTx = dTx; D.upw = upw; D.curBg = bgSide; D.lcC = lc;
+    // annual means (compatibility: hydrology, settlements, the annual view)
+    const mean = (arr) => { const o = new Float32Array(CN); for (const a of arr) for (let j = 0; j < CN; j++) o[j] += a[j] / MONTHS; return o; };
+    D.cur = { u: mean(D.curM.map((c) => c.u)), v: mean(D.curM.map((c) => c.v)) };
+    D.dTsea = mean(D.dTseaM); D.dTx = mean(D.dTxM); D.upw = mean(D.upwM);
+    D.curBg = bgSide; D.lcC = P.crop(lc);
   }
 
-  /* ======================= STEP 3: 12-month heat budget ======================= */
+  /* ======================= STEP 4a: 12-month local heat budget ======================= */
   function monthlyT(D, opt) {
     const { H, Dsea, GX, GY, km, kz } = D;
-    // 緯度 slider → central latitude: 0 → 8°N (tropics) … 0.5 → 42°N … 1 → 66°N (subarctic)
     D.phiC = opt.lat < 0.5 ? 8 + 68 * opt.lat : 42 + 48 * (opt.lat - 0.5);
     D.Ts = Array.from({ length: MONTHS }, () => new Float32Array(N));
     D.Tann = new Float32Array(N); D.dT = new Float32Array(N); D.cont = new Float32Array(N);
     const KM = Array.from({ length: MONTHS }, (_, m) => 4.75 - 1.25 * Math.cos(ph(m) - (2 * Math.PI * 6.2) / 12));
+    const dts = new Float32Array(MONTHS);
     for (let y = 0; y < GH; y++) {
       const phi = latAt(D, y), t0 = T0(phi), rl = Rlat(phi);
       const sv = KM.map((_, m) => sunVec(phi, declM(m)));
@@ -715,17 +925,17 @@
         const c = 1 - Math.exp(-(Dsea[i] * km) / 120); // continentality
         const sea = H[i] <= 0;
         const z = Math.max(0, H[i]) * ZMAX;
-        const R = rl * (0.55 + c); // annual range
-        const ax = samp(D.dTx, CW, CH, (x + 0.5) / CF - 0.5, cyc);
-        const dts = sea ? ax : ax * 0.85 * Math.exp(-(Dsea[i] * km) / 150); // ocean heat reaches the coast
-        const tz = t0 - 0.0065 * z + dts + 2.5 * D.geo[i]; // ICAO lapse rate 6.5 K/km
+        const R = rl * (0.55 + c);
+        const reach = sea ? 1 : 0.85 * Math.exp(-(Dsea[i] * km) / 150); // ocean heat reaches the coast
+        for (let m = 0; m < MONTHS; m++) dts[m] = samp(D.dTxM[m], CW, CH, (x + 0.5) / CF - 0.5, cyc) * reach;
+        const tz = t0 - 0.0065 * z + 2.5 * D.geo[i]; // ICAO lapse rate 6.5 K/km
         const nxv = -GX[i] * kz, nyv = -GY[i] * kz, nn = 1 / Math.sqrt(nxv * nxv + nyv * nyv + 1);
-        const lag = 0.9 + 1.1 * (1 - c); // months behind the solstice (oceanic air lags more)
+        const lag = 0.9 + 1.1 * (1 - c);
         let sum = 0, mx = -1e9, mn = 1e9;
         for (let m = 0; m < MONTHS; m++) {
           const [cb, sb] = sv[m];
-          const ins = sea ? 0 : (nyv * cb + sb) * nn - sb; // N·ŝ − sinβ
-          const t = tz + R * 0.5 * Math.cos(ph(m) - (2 * Math.PI * (5.7 + lag)) / 12) + ins * KM[m];
+          const ins = sea ? 0 : (nyv * cb + sb) * nn - sb;
+          const t = tz + dts[m] + R * 0.5 * Math.cos(ph(m) - (2 * Math.PI * (5.7 + lag)) / 12) + ins * KM[m];
           D.Ts[m][i] = t;
           sum += t; if (t > mx) mx = t; if (t < mn) mn = t;
         }
@@ -733,39 +943,42 @@
       }
     }
   }
-
-  /* ======================= STEP 3+4: monthly wind field, moisture transport & precipitation ======================= */
-  function windAndRain(D) {
-    const rng = Lab.RNG(D.seed ^ 0x51ed2701), nz = Lab.Noise(D.seed + 909);
-    const { km, kz } = D, ck = CF * km;
-    const hc = coarse(D, (i) => Math.max(0, D.H[i])), lc = D.lcC;
-    const geoC = coarse(D, (i) => D.geo[i]);
-    const hs = blur(hc, CW, CH, clamp(Math.round(9 / ck), 1, 6), 2); // smoothed massif → blocking
-    const lb = blur(lc, CW, CH, clamp(Math.round(30 / ck), 2, 30), 3); // large-scale land fraction → monsoon
-    const hz = blur(hc, CW, CH, 1, 1);
-    const dzx = new Float32Array(CN), dzy = new Float32Array(CN), lgx = new Float32Array(CN), lgy = new Float32Array(CN);
-    // effective resolved slope (m/m): kz already folds the cell size and DEM-resolution scaling
-    const sc = kz / CF;
-    for (let y = 0; y < CH; y++)
-      for (let x = 0; x < CW; x++) {
-        const j = y * CW + x, xl = j - (x > 0 ? 1 : 0), xr = j + (x < CW - 1 ? 1 : 0), yu = j - (y > 0 ? CW : 0), yd = j + (y < CH - 1 ? CW : 0);
-        dzx[j] = ((hz[xr] - hz[xl]) / Math.max(1, xr - xl)) * sc;
-        dzy[j] = ((hz[yd] - hz[yu]) / Math.max(1, (yd - yu) / CW)) * sc;
-        lgx[j] = (lb[xr] - lb[xl]) / Math.max(1, xr - xl);
-        lgy[j] = (lb[yd] - lb[yu]) / Math.max(1, (yd - yu) / CW);
+  // padded coarse temperature for month m: the window from D.Ts, the padding from the zonal / lapse / SST terms
+  function padTemp(D, P, m) {
+    const { W, H, n, inside, pX, pY } = P, o = new Float32Array(n), tw = coarse(D, (i) => D.Ts[m][i]);
+    const lbig = P.lb;
+    for (let y = 0; y < H; y++) {
+      const phi = P.latP(y), t0 = T0(phi), rl = Rlat(phi);
+      for (let x = 0; x < W; x++) {
+        const j = y * W + x;
+        if (inside[j]) { o[j] = tw[(y - pY) * CW + x - pX]; continue; }
+        const c = P.l[j] ? 0.25 + 0.6 * lbig[j] : 0, lag = 0.9 + 1.1 * (1 - c);
+        o[j] = t0 - 0.0065 * P.h[j] * ZMAX + P.dTxM[m][j] * (P.l[j] ? 0.5 : 1) + rl * (0.55 + c) * 0.5 * Math.cos(ph(m) - (2 * Math.PI * (5.7 + lag)) / 12);
       }
-    const landM = new Uint8Array(CN), coastKm = new Float32Array(CN);
-    for (let j = 0; j < CN; j++) landM[j] = lc[j] > 0.5 ? 1 : 0;
-    { const sm = Uint8Array.from(landM, (l) => 1 - l), d = Lab.distField(sm, CW, CH); for (let j = 0; j < CN; j++) coastKm[j] = d[j] * ck; }
-    // pressure systems evolve smoothly through the year (lows deepen in winter, highs strengthen in summer)
-    const sys = [];
-    const ns = rng.int(3, 5);
-    for (let k = 0; k < ns; k++) sys.push({ x: rng.range(0.1, 0.9) * CW, y: rng.range(0.1, 0.9) * CH, ax: rng.range(4, 14), ay: rng.range(3, 9), p: rng() * 6.28, R: rng.range(16, 34), V: rng.range(2.5, 5.5), sg: rng() < 0.55 ? 1 : -1 });
+    }
+    return o;
+  }
+
+  /* ======================= STEP 4b + 5: local airflow, moisture transport & precipitation ======================= */
+  function windAndRain(D, P) {
+    const { km, kz } = D, ck = CF * km, { W, H, n, pX, pY } = P;
+    const hc = P.h, lc = P.l, geoC = P.g;
+    const hs = blur(hc, W, H, clamp(Math.round(9 / ck), 1, 6), 2); // smoothed massif → blocking
+    const hz = blur(hc, W, H, 1, 1);
+    const dzx = new Float32Array(n), dzy = new Float32Array(n);
+    const sc = kz / CF;
+    for (let y = 0; y < H; y++)
+      for (let x = 0; x < W; x++) {
+        const j = y * W + x, xl = j - (x > 0 ? 1 : 0), xr = j + (x < W - 1 ? 1 : 0), yu = j - (y > 0 ? W : 0), yd = j + (y < H - 1 ? W : 0);
+        dzx[j] = ((hz[xr] - hz[xl]) / Math.max(1, xr - xl)) * sc;
+        dzy[j] = ((hz[yd] - hz[yu]) / Math.max(1, (yd - yu) / W)) * sc;
+      }
+    const landM = new Uint8Array(n), coastKm = new Float32Array(n);
+    for (let j = 0; j < n; j++) landM[j] = lc[j] > 0.5 ? 1 : 0;
+    { const sm = Uint8Array.from(landM, (l) => 1 - l), d = Lab.distField(sm, W, H); for (let j = 0; j < n; j++) coastKm[j] = d[j] * ck; }
     D.wind = []; D.Ps = []; D.lowF = []; D.fog = [];
-    const all = new Uint8Array(CN).fill(1);
-    const psi = new Float32Array(CN);
-    const STEPS = 145, AVG = 20;
-    // separable Catmull-Rom weights coarse → base (shared by every month)
+    const all = new Uint8Array(n).fill(1);
+    const STEPS = 150, AVG = 20;
     const cw4 = (t) => [((-t + 2) * t - 1) * t * 0.5, ((3 * t - 5) * t * t + 2) * 0.5, ((-3 * t + 4) * t + 1) * t * 0.5, (t - 1) * t * t * 0.5];
     const UXI = new Int32Array(GW * 4), UXW = new Float32Array(GW * 4), UYI = new Int32Array(GH * 4), UYW = new Float32Array(GH * 4);
     for (let x = 0; x < GW; x++) { const f = clamp((x + 0.5) / CF - 0.5, 0, CW - 1), xi = Math.floor(f), w4 = cw4(f - xi); for (let k = 0; k < 4; k++) { UXI[x * 4 + k] = clamp(xi - 1 + k, 0, CW - 1); UXW[x * 4 + k] = w4[k]; } }
@@ -775,88 +988,66 @@
       for (let q = 0; q < 4; q++) { const r = UYI[y * 4 + q]; s += UYW[y * 4 + q] * (a[r + UXI[x * 4]] * UXW[x * 4] + a[r + UXI[x * 4 + 1]] * UXW[x * 4 + 1] + a[r + UXI[x * 4 + 2]] * UXW[x * 4 + 2] + a[r + UXI[x * 4 + 3]] * UXW[x * 4 + 3]); }
       return s;
     };
+    const dzxC = P.crop(dzx), dzyC = P.crop(dzy);
     for (let m = 0; m < MONTHS; m++) {
-      const bm = beltM(m), sh = 6 * bm;
-      const u = new Float32Array(CN), v = new Float32Array(CN), low = new Float32Array(CN);
-      const ca = Math.cos((2 * Math.PI * m) / 12), sa = Math.sin((2 * Math.PI * m) / 12);
-      for (let y = 0; y < CH; y++)
-        for (let x = 0; x < CW; x++) psi[y * CW + x] = nz.fbm(x / 34 + 1.6 * ca + 2.3, y / 34 + 1.6 * sa, 3);
-      const we = 6 * (1.025 - 0.275 * bm);
-      for (let y = 0; y < CH; y++) {
-        const pe = latAt(D, y * CF + 1) - sh;
-        const [bu, bv] = beltWind(pe, we);
-        for (let x = 0; x < CW; x++) {
-          const j = y * CW + x;
-          let uu = bu, vv = bv;
-          for (const P of sys) {
-            const px = P.x + P.ax * Math.cos((2 * Math.PI * m) / 12 + P.p), py = P.y + P.ay * Math.sin((2 * Math.PI * m) / 12 + P.p);
-            const dx = x - px, dy = y - py, r2 = (dx * dx + dy * dy) / (P.R * P.R);
-            const Vm = P.V * (P.sg > 0 ? 1 - 0.35 * bm : 1 + 0.35 * bm);
-            const f = (Vm * Math.exp(0.5 * (1 - r2))) / P.R;
-            uu += P.sg * dy * f; vv -= P.sg * dx * f; // NH: lows counter-clockwise, highs clockwise
-            low[j] += P.sg * Math.exp(-r2);
-          }
-          const xl = x > 0 ? j - 1 : j, xr = x < CW - 1 ? j + 1 : j, yu = y > 0 ? j - CW : j, yd = y < CH - 1 ? j + CW : j;
-          uu += (psi[yd] - psi[yu]) * 32; vv -= (psi[xr] - psi[xl]) * 32; // curl noise
-          const perm = 1 - 0.8 * smooth(0.08, 0.45, hs[j]);
-          u[j] = uu * perm; v[j] = vv * perm;
-        }
-      }
-      project(u, v, all, 50); // air detours around the blocking massifs
-      for (let j = 0; j < CN; j++) {
-        u[j] += lgx[j] * 220 * bm; v[j] += lgy[j] * 220 * bm; // monsoon: thermal low over land in summer
+      const bm = beltM(m), sh = 6 * bm, G = P.wg[m], low = P.low[m];
+      // ---- STEP 4b local airflow: blocking by the massifs, detour (Helmholtz projection), monsoon, land friction
+      const u = new Float32Array(n), v = new Float32Array(n);
+      for (let j = 0; j < n; j++) { const perm = 1 - 0.8 * smooth(0.08, 0.45, hs[j]); u[j] = G.u[j] * perm; v[j] = G.v[j] * perm; }
+      project(u, v, all, 50, W, H);
+      for (let j = 0; j < n; j++) {
+        u[j] += G.mu[j]; v[j] += G.mv[j];
         const f = (1 - 0.32 * lc[j]) * (1 + 0.4 * smooth(0.25, 0.7, hc[j]));
         u[j] *= f; v[j] *= f;
       }
-      D.wind.push({ u, v });
-      D.lowF.push(low);
-      // ---- moisture transport (semi-Lagrangian, steady wind within the month → precomputed back-traces)
-      const tc = coarse(D, (i) => D.Ts[m][i]);
-      const msat = new Float32Array(CN);
-      for (let j = 0; j < CN; j++) msat[j] = esat(tc[j]) * 0.1;
+      D.wind.push({ u: P.crop(u), v: P.crop(v) });
+      D.lowF.push(P.crop(low));
+      // ---- STEP 5 moisture transport (semi-Lagrangian on the padded domain)
+      const tc = padTemp(D, P, m), dTx = P.dTxM[m], dTsea = P.dTseaM[m], upw = P.upwM[m];
+      const msat = new Float32Array(n);
+      for (let j = 0; j < n; j++) msat[j] = esat(tc[j]) * 0.1;
       let maxSp = 0.5;
-      for (let j = 0; j < CN; j++) maxSp = Math.max(maxSp, Math.hypot(u[j], v[j]));
+      for (let j = 0; j < n; j++) maxSp = Math.max(maxSp, Math.hypot(u[j], v[j]));
       const dt = 0.9 / maxSp;
-      const bi0 = new Int32Array(CN), bfx = new Float32Array(CN), bfy = new Float32Array(CN), bin = new Float32Array(CN);
-      const cKb = new Float32Array(CN), cKo = new Float32Array(CN), cEv = new Float32Array(CN), cEt = new Float32Array(CN);
-      for (let y = 0; y < CH; y++) {
-        const pe = latAt(D, y * CF + 1) - sh;
-        // subtropical-high subsidence (dry), mid-latitude storm track (wetter in winter), ITCZ convection
+      const bi0 = new Int32Array(n), bfx = new Float32Array(n), bfy = new Float32Array(n), bin = new Float32Array(n);
+      const cKb = new Float32Array(n), cKo = new Float32Array(n), cEv = new Float32Array(n), cEt = new Float32Array(n);
+      for (let y = 0; y < H; y++) {
+        const pe = P.latP(y) - sh;
         const belt = 1 - 0.78 * smooth(17, 25, pe) * smooth(38, 31, pe) + 0.55 * smooth(38, 46, pe) * smooth(66, 56, pe) * (1 - 0.4 * bm) + 1.3 * smooth(15, 6, pe);
-        for (let x = 0; x < CW; x++) {
-          const j = y * CW + x, uu = u[j], vv = v[j];
+        for (let x = 0; x < W; x++) {
+          const j = y * W + x, uu = u[j], vv = v[j];
           const bx = x - uu * dt, by = y - vv * dt;
-          if (bx < 0 || by < 0 || bx > CW - 1.001 || by > CH - 1.001) {
+          if (bx < 0 || by < 0 || bx > W - 1.001 || by > H - 1.001) {
             bi0[j] = -1;
-            const e = clamp(Math.round(by), 0, CH - 1) * CW + clamp(Math.round(bx), 0, CW - 1);
+            const e = clamp(Math.round(by), 0, H - 1) * W + clamp(Math.round(bx), 0, W - 1);
             bin[j] = msat[e] * (landM[e] ? 0.55 : 0.8);
           } else {
             const x0 = bx | 0, y0 = by | 0;
-            bi0[j] = y0 * CW + x0; bfx[j] = bx - x0; bfy[j] = by - y0;
+            bi0[j] = y0 * W + x0; bfx[j] = bx - x0; bfy[j] = by - y0;
           }
           const kmS = Math.hypot(uu, vv) * dt * ck;
           const lift = uu * dzx[j] + vv * dzy[j];
-          const stab = clamp(1 + 0.09 * D.dTx[j], 0.45, 1.3); // air over cold water is stable
+          const stab = clamp(1 + 0.09 * dTx[j], 0.45, 1.3); // air over cold water is stable
           let kb = 0.0042 * belt * (1 + 0.6 * clamp(low[j], -1, 1)) * stab;
           if (lift < 0) kb *= Math.max(0.22, 1 + lift * 4); // descending air → rain shadow
           cKb[j] = kb * kmS;
           cKo[j] = (0.07 * Math.max(0, lift) + (0.006 * smooth(20, 28, tc[j]) * stab + 0.004 * geoC[j]) * (lift < 0 ? 0.3 : 1)) * kmS;
-          cEv[j] = !landM[j] ? (kmS / (kmS + 25)) * clamp(1 + 0.07 * D.dTsea[j], 0.55, 1.45) : -(kmS / (kmS + 90));
+          cEv[j] = !landM[j] ? (kmS / (kmS + 25)) * clamp(1 + 0.07 * dTsea[j], 0.55, 1.45) : -(kmS / (kmS + 90));
           cEt[j] = (!landM[j] ? 0.85 : 0.7) * msat[j];
         }
       }
-      let M = new Float32Array(CN), M2 = new Float32Array(CN);
-      for (let j = 0; j < CN; j++) M[j] = msat[j] * 0.6;
-      const Pacc = new Float32Array(CN), RH = new Float32Array(CN);
-      const rate = 1 / (dt * km); // condensate per step → per unit real time
+      let M = new Float32Array(n), M2 = new Float32Array(n);
+      for (let j = 0; j < n; j++) M[j] = msat[j] * 0.6;
+      const Pacc = new Float32Array(n), RH = new Float32Array(n);
+      const rate = 1 / (dt * km);
       for (let s = 0; s < STEPS; s++) {
         const rec = s >= STEPS - AVG;
-        for (let j = 0; j < CN; j++) {
+        for (let j = 0; j < n; j++) {
           const i0 = bi0[j];
           let mm;
           if (i0 < 0) mm = bin[j];
           else {
-            const fx = bfx[j], a = M[i0] + (M[i0 + 1] - M[i0]) * fx, b = M[i0 + CW] + (M[i0 + CW + 1] - M[i0 + CW]) * fx;
+            const fx = bfx[j], a = M[i0] + (M[i0 + 1] - M[i0]) * fx, b = M[i0 + W] + (M[i0 + W + 1] - M[i0 + W]) * fx;
             mm = a + (b - a) * bfy[j];
           }
           const ev = cEv[j], tg = cEt[j];
@@ -872,30 +1063,30 @@
         }
         const t = M; M = M2; M2 = t;
       }
-      const Pd = blur(Pacc, CW, CH, 1, 2);
-      // advection fog: moist air over cold upwelled water (and the coast just inland of it)
-      const fog = new Float32Array(CN);
-      for (let j = 0; j < CN; j++) fog[j] = smooth(-2.2, -4.6, D.dTx[j]) * (0.45 + 0.55 * smooth(0.05, 0.4, D.upw[j])) * smooth(0.6, 0.9, RH[j]) * (landM[j] ? Math.exp(-coastKm[j] / 25) : 1) * smooth(6, 16, tc[j]); // warm moist air over cold water (summer)
-      D.fog.push(blur(fog, CW, CH, 1, 1));
+      const Pd = P.crop(blur(Pacc, W, H, 1, 2));
+      // advection fog: warm moist air over cold (upwelled) water in the warm season, and the coast just inland
+      const fog = new Float32Array(n);
+      for (let j = 0; j < n; j++) fog[j] = smooth(-2.2, -4.6, dTx[j]) * (0.45 + 0.55 * smooth(0.05, 0.4, upw[j])) * smooth(0.6, 0.9, RH[j]) * (landM[j] ? Math.exp(-coastKm[j] / 25) : 1) * smooth(6, 16, tc[j]);
+      D.fog.push(P.crop(blur(fog, W, H, 1, 1)));
       const CAL = 2600 / AVG / 3; // mm per month
-      const Pb = new Float32Array(N);
+      const Pb = new Float32Array(N), uC = D.wind[m].u, vC = D.wind[m].v;
       for (let y = 0; y < GH; y++)
         for (let x = 0; x < GW; x++) {
           const fx = (x + 0.5) / CF - 0.5, fy = (y + 0.5) / CF - 0.5, i = y * GW + x;
           const p = up(Pd, x, y) * CAL;
-          const wu = samp(u, CW, CH, fx, fy), wv = samp(v, CW, CH, fx, fy);
-          const dl = (wu * D.GX[i] + wv * D.GY[i]) * kz - (wu * samp(dzx, CW, CH, fx, fy) + wv * samp(dzy, CW, CH, fx, fy));
+          const wu = samp(uC, CW, CH, fx, fy), wv = samp(vC, CW, CH, fx, fy);
+          const dl = (wu * D.GX[i] + wv * D.GY[i]) * kz - (wu * samp(dzxC, CW, CH, fx, fy) + wv * samp(dzyC, CW, CH, fx, fy));
           Pb[i] = Math.max(0, p) * clamp(1 + dl * 1.6, 0.45, 2.2);
         }
       D.Ps.push(Pb);
     }
     D.Pann = new Float32Array(N);
-    for (let m = 0; m < MONTHS; m++) { const P = D.Ps[m]; for (let i = 0; i < N; i++) D.Pann[i] += P[i]; }
+    for (let m = 0; m < MONTHS; m++) { const Pm = D.Ps[m]; for (let i = 0; i < N; i++) D.Pann[i] += Pm[i]; }
     D.windAnn = { u: new Float32Array(CN), v: new Float32Array(CN) };
     for (let m = 0; m < MONTHS; m++) for (let j = 0; j < CN; j++) { D.windAnn.u[j] += D.wind[m].u[j] / MONTHS; D.windAnn.v[j] += D.wind[m].v[j] / MONTHS; }
     D.fogAnn = new Float32Array(CN);
     for (let m = 0; m < MONTHS; m++) for (let j = 0; j < CN; j++) D.fogAnn[j] += D.fog[m][j] / MONTHS;
-    D.dzx = dzx; D.dzy = dzy;
+    D.dzx = dzxC; D.dzy = dzyC;
   }
   const cubicC = (a, x, y) => cubic(a, CW, CH, x, y);
 
@@ -993,7 +1184,7 @@
     const LDc = Lab.distField(sea, GW, GH);
     const Hb = blur(H, GW, GH, clamp(Math.round(2.5 / km), 2, 6), 2);
     const rise = 120 / ZMAX;
-    const nh = new Float32Array(N).fill(1);
+    const nh = new Float32Array(N).fill(1), ria = new Uint8Array(N);
     for (let i = 0; i < N; i++) {
       if (H[i] <= 0) continue;
       const v = Hb[i] - H[i], dk = LDc[i] * km;
@@ -1008,10 +1199,10 @@
       for (let k = 0; k < 8; k++) {
         const j = i + NB8[k];
         if (!inb(i, j) || seen[j] || nh[j] > 0) continue;
-        seen[j] = 1; H[j] = nh[j]; n++; q[qt++] = j;
+        seen[j] = 1; H[j] = nh[j]; n++; q[qt++] = j; ria[j] = 1;
       }
     }
-    D.riaCells = n;
+    D.riaCells = n; D.ria = ria;
   }
 
   // deltas: distributary walkers carry the load out of each mouth and build lobes of new land on the shelf;
@@ -1366,7 +1557,11 @@
     const heads = [];
     for (let i = 0; i < N; i++) if (RV[i] && !up[i]) heads.push(i);
     heads.sort((a, b) => F[b] - F[a]);
-    const Wof = (i) => 5 * Math.sqrt(Math.max(0.05, acc[i]));
+    // channel width, Finnegan et al. (2005): W = k Q^(3/8) S^(-3/16) — at equal discharge a channel is narrow
+    // where steep (bedrock gorge) and wide where gentle (alluvial plain); k ≈ 6 calibrates W(1000 m³/s, S=1e-4)
+    // ≈ 450 m. S is the reach-averaged channel slope (blurred so single cells do not make it jump)
+    const Sr = blur(Float32Array.from(D.SL, (v) => v * D.kz), GW, GH, 1, 2);
+    const Wof = (i) => 6 * Math.pow(Math.max(0.05, acc[i]), 0.375) * Math.pow(clamp(Sr[i], 1e-4, 0.5), -0.1875);
     // D8 cell centres → smooth-noise jitter (same for every river through a cell, so confluences still meet)
     const jn = Lab.Noise(D.seed ^ 0x5151);
     const J = (i, W, o) => {
@@ -1393,6 +1588,12 @@
     // drop every other D8 vertex (removes the stair-steps of alternating diagonal / orthogonal moves) but keep
     // ends and confluence cells, then Catmull-Rom
     const dec = (r) => r.filter((p, q) => q === 0 || q === r.length - 1 || q % 2 === 0 || p[4]).map((p) => [p[0], p[1], p[2], p[3]]);
+    // along-channel smoothing of the width (5-point window; W only grows downstream at confluences)
+    for (const r of raw) {
+      const w0 = r.map((p) => p[2]);
+      for (let q = 0; q < r.length; q++) { let a = 0, c = 0; for (let k = -2; k <= 2; k++) { const t = q + k; if (t >= 0 && t < r.length) { a += w0[t]; c++; } } r[q][2] = a / c; }
+      for (let q = 1; q < r.length; q++) r[q][2] = Math.max(r[q][2], r[q - 1][2] * 0.97);
+    }
     const rivers = raw.map((r) => meander(D, catmull(dec(r), 4), mrng, oxbows));
     for (const p of D.distributaries) {
       const m = Math.round(p[0][1]) * GW + Math.round(p[0][0]);
@@ -1771,10 +1972,10 @@
   function generate(seed, opt) {
     const t0 = performance.now(), tm = {};
     const mark = (k) => { tm[k] = Math.round(performance.now() - t0); };
-    const U0 = uplift(seed, opt.terrain, opt.mount);
+    const U0 = uplift(seed, opt.terrain, opt.dyn);
     const lr = LMAP[U0.type], Lx = Math.round(U0.rng.range(lr[0], lr[1]) / 10) * 10;
     const km = Lx / GW;
-    const D = { seed, type: U0.type, rng: U0.rng, H: U0.H, w: GW, h: GH, x0: 0, y0: 0, cs: 1, km, Lx };
+    const D = { seed, type: U0.type, rng: U0.rng, H: U0.H, w: GW, h: GH, x0: 0, y0: 0, cs: 1, km, Lx, dyn: opt.dyn };
     // effective slope factor: dz/dx (m/m) per H-gradient, with the DEM-resolution scaling of slope (∝ res^-0.4)
     D.kz = clamp(4 * Math.pow(km, -0.6), 1.4, 8);
     D.latSpan = (GH * km) / 111;
@@ -1785,8 +1986,10 @@
     D.hScale = hs;
     tectonics(D, opt);
     mark('tectonics');
-    erode(D.H, seed, opt.mount);
+    erode(D.H, seed, opt.dyn);
     mark('erosion');
+    landforms(D);
+    mark('landforms');
     const refresh = () => {
       D.land = new Uint8Array(N);
       for (let i = 0; i < N; i++) D.land[i] = D.H[i] > 0 ? 1 : 0;
@@ -1795,14 +1998,20 @@
     };
     refresh();
     D.lake = new Uint8Array(N);
-    currents(D);
+    // padded macro relief for the climate solvers (same seed, continued beyond the window)
+    D.Uat = (x, y) => { const h = U0.at(x, y); return h > 0 ? h * hs : h; };
+    const P = buildPad(D);
+    globalWind(D, P);
+    mark('global wind');
+    currents(D, P);
     mark('currents');
     monthlyT(D, opt);
     mark('heat');
-    windAndRain(D);
+    windAndRain(D, P);
     mark('wind+rain');
     hydrology(D);
     mark('hydro');
+    alluvialPlains(D);
     refresh();
     for (let i = 0; i < N; i++) if (D.lake[i]) D.land[i] = 0;
     monthlyT(D, opt); // the relief changed (incision, deltas, cliffs): refresh lapse-rate & aspect terms
@@ -1894,10 +2103,17 @@
           vall += (sl + 0.0015) * (1 / f) * 0.5 * (Math.abs(nzA.n2(bx * f + 11.3, by * f - 4.1)) - 0.3);
           amp *= 0.56; f *= 2;
         }
-        let h = hb + sum * rough + vall * (1 - flood) - 0.004 * Math.exp(-((dm / Math.max(wr, cellM * 0.7)) ** 2));
-        // sea cliffs keep a steep face; elsewhere the coast gains fractal detail only within ~1.5 base cells
+        // near the shoreline the sub-cell noise is scaled down with |hb|, so the coast follows the smooth bicubic
+        // zero line of the base relief plus a small fractal wiggle (no blocky distance-field contours on low,
+        // gently sloping coasts)
         const ld = samp(D.LD, GW, GH, bx, by), wd = samp(D.WD, GW, GH, bx, by);
-        if (ld > 1.5 || (hb > 0 && ld > 0.6)) h = Math.max(h, 0.0015 + Math.max(0, hb) * 0.3);
+        const cz = ld < 2.5 && wd < 2.5 ? clamp(0.3 + Math.abs(hb) / 0.006, 0, 1) : 1;
+        let h = hb + (sum * rough + vall * (1 - flood)) * cz;
+        // channel incision along the fixed rivers, never below sea level on land (the coast stays where it is)
+        let inc = 0.004 * Math.exp(-((dm / Math.max(wr, cellM * 0.7)) ** 2));
+        if (hb > 0) inc = Math.min(inc, Math.max(0, h - 0.0008));
+        h -= inc;
+        if (ld > 2.5 || (hb > 0.004 && ld > 0.6)) h = Math.max(h, 0.0015 + Math.max(0, hb) * 0.3);
         else if (wd > 1.5) h = Math.min(h, -0.003);
         if (FS.sand[k] > 0.5 && hb > -0.002) h = Math.max(h, 0.001);
         H[k] = h;
@@ -1989,7 +2205,8 @@
     const thr = Math.max(A_T, 36 * fineA);
     FS.streamThr = thr;
     const isS = new Uint8Array(n);
-    for (const k of land) if (acc[k] >= thr && dRiv[k] * cellM > Math.max(60, rW[k] * 1.5) + cellM * 1.5) isS[k] = 1;
+    // no channels across filled pits / flats: there the priority-flood routing is artificial (parallel straight runs)
+    for (const k of land) if (acc[k] >= thr && Hr[k] - H[k] < 2e-5 && dRiv[k] * cellM > Math.max(60, rW[k] * 1.5) + cellM * 1.5) isS[k] = 1;
     const upc = new Uint8Array(n);
     for (const k of land) if (isS[k] && down[k] >= 0 && isS[down[k]]) upc[down[k]]++;
     const traced = new Uint8Array(n), streams = [];
@@ -2039,9 +2256,12 @@
     const cx = (x + 0.5) / CF - 0.5, cy = (y + 0.5) / CF - 0.5;
     return [samp(W.u, CW, CH, cx, cy), samp(W.v, CW, CH, cx, cy)];
   }
-  function currentAt(D, x, y) {
+  function currentAt(D, x, y, m) {
     const cx = (x + 0.5) / CF - 0.5, cy = (y + 0.5) / CF - 0.5;
-    return [samp(D.cur.u, CW, CH, cx, cy), samp(D.cur.v, CW, CH, cx, cy), samp(D.dTsea, CW, CH, cx, cy)];
+    // m = month index (0–11) → that month's currents & SST anomaly; otherwise the annual mean
+    const ok = m !== undefined && m < 12 && D.curM;
+    const C = ok ? D.curM[m] : D.cur, T = ok ? D.dTseaM[m] : D.dTsea, U = ok ? D.upwM[m] : D.upw;
+    return [samp(C.u, CW, CH, cx, cy), samp(C.v, CW, CH, cx, cy), samp(T, CW, CH, cx, cy), samp(U, CW, CH, cx, cy)];
   }
 
   Lab.MapSim = { GW, GH, N, CF, CW, CH, ZMAX, STRIDE, MONTHS, ANNUAL, MJP, MSEASON, B, BIOMES, BT, BT_JP, generate, detail, detailGen, appearance, windAt, currentAt, samp, cubic, slopeDeg, petM, latAt, blur };

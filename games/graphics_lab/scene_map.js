@@ -12,7 +12,7 @@
   const S = Lab.MapSim, { GW, GH, N, STRIDE, B, BIOMES, MJP, MSEASON } = S;
   const SEASON_JP = ['春', '夏', '秋', '冬'];
   const ZMAX = 32;
-  const st = { style: 'aerial', month: 6, overlay: 'none', ovAlpha: 0.72, edit: false, terrain: 'random', zoom: 0, relief: 1, mount: 0.45, lat: 0.5, vres: 'mid', abstr: 0.25 };
+  const st = { style: 'aerial', month: 6, overlay: 'none', ovAlpha: 0.72, edit: false, terrain: 'random', zoom: 0, relief: 1, dyn: 0.5, seaDepth: true, lat: 0.5, vres: 'mid', abstr: 0.25 };
   const mi = () => st.month; // 0..11 = Jan..Dec, 12 = annual mean
   const latOf = (v) => (v < 0.5 ? 8 + 68 * v : 42 + 48 * (v - 0.5));
 
@@ -33,30 +33,35 @@
   };
   const isAer = () => st.style === 'aerial', isOld = () => st.style === 'old', isHex = () => st.style === 'hex';
   const controls = [
-    { type: 'select', key: 'style', label: 'スタイル', value: 'aerial', options: [['old', '古地図'], ['aerial', '航空写真'], ['hex', '3Dヘックス']] },
-    { type: 'custom', key: 'month', label: '季節（円環をクリック／ドラッグで1〜12月・中央で年平均）', build: (row) => buildRing(row) },
-    { type: 'select', key: 'overlay', label: '航空写真のデータ重畳', value: 'none', when: isAer, options: [['none', 'なし'], ['temp', '気温'], ['precip', '降水量'], ['ai', '乾燥指数'], ['biome', 'バイオーム'], ['wind', '気流'], ['current', '海流'], ['tect', '地殻・断層・火山']] },
-    { type: 'range', key: 'ovAlpha', label: '重畳の不透明度', value: 0.72, min: 0.1, max: 1, step: 0.02, when: () => isAer() && st.overlay !== 'none', fmt: (v) => Math.round(v * 100) + '%' },
-    { type: 'toggle', key: 'edit', label: '地名配置・編集（クリックで追加／ラベルで編集・移動）', value: false, when: () => !isHex() },
-    { type: 'range', key: 'abstr', label: '抽象度（精密な測量図 ↔ あいまいな古航海図）', value: 0.25, min: 0, max: 1, step: 0.05, commit: true, when: isOld, fmt: (v) => (v < 0.3 ? '精密' : v < 0.65 ? '標準' : 'あいまい') },
-    { type: 'button', label: '◇ 高精細再描画（現在の倍率で線を引き直す）', when: isOld, action: () => oldHiRes() },
-    { type: 'select', key: 'terrain', label: '地形タイプ（実寸：孤島≈100km／群島・半島≈300〜500km／大陸沿岸・海峡≈1200〜1800km）', value: 'random', options: [['random', 'ランダム'], ['island', '孤島'], ['coast', '大陸沿岸'], ['bay', '半島・湾'], ['archi', '群島'], ['strait', '海峡']] },
-    { type: 'range', key: 'zoom', label: '縮尺（ホイールでも変更・航空写真は拡大で細密再計算）', value: 0, min: 0, max: Math.log2(ZMAX), step: 0.05, when: () => !isHex(), fmt: (v) => `×${Math.pow(2, v).toFixed(1)} ${fmtScale()}` },
-    { type: 'button', label: '⤢ 表示リセット（全図）', when: () => !isHex(), action: () => resetView() },
-    { type: 'range', key: 'mount', label: '山岳率（平坦 ↔ 険しい）', value: 0.45, min: 0, max: 1, step: 0.05, commit: true, fmt: (v) => (v < 0.3 ? '平坦' : v < 0.65 ? '標準' : '険しい') },
-    { type: 'range', key: 'lat', label: '緯度（低緯度・熱帯 ↔ 中緯度・温帯 ↔ 高緯度・亜寒帯）', value: 0.5, min: 0, max: 1, step: 0.05, commit: true, fmt: (v) => latOf(v).toFixed(0) + '°N' },
-    { type: 'range', key: 'relief', label: '3D 起伏の強さ', value: 1, min: 0.2, max: 2.5, step: 0.05, when: isHex, fmt: (v) => '×' + v.toFixed(2) },
+    { type: 'select', key: 'style', label: '', pin: true, value: 'aerial', options: [['old', '古地図'], ['aerial', '航空写真'], ['hex', '3Dヘックス']] },
+    { type: 'section', label: '季節・時間' },
+    { type: 'custom', key: 'month', label: '月', help: '円環の月をクリック／ドラッグで1〜12月を選択。中央をクリックすると年平均。気温・降水・海流・植生・積雪・海霧が月ごとに変わります。', build: (row) => buildRing(row) },
+    { type: 'section', label: '地形・気候の生成条件' },
+    { type: 'select', key: 'terrain', label: '地形タイプ', help: '実寸の目安：孤島 ≈ 100 km／群島・半島 ≈ 300〜500 km／大陸沿岸・海峡 ≈ 1200〜1800 km。図幅の外側にも同じシードの地形（外洋・隣接陸地）を仮想的に続けて気流・海流を計算します。', value: 'random', options: [['random', 'ランダム'], ['island', '孤島'], ['coast', '大陸沿岸'], ['bay', '半島・湾'], ['archi', '群島'], ['strait', '海峡']] },
+    { type: 'range', key: 'dyn', label: 'ダイナミック地形', help: '0.0〜1.0。値が高いほど標高の分散が大きくなり、高峰はより高く、低地はより低く広くなります（起伏のコントラスト）。台地・盆地が現れやすくなります。', value: 0.5, min: 0, max: 1, step: 0.05, commit: true, fmt: (v) => v.toFixed(2) },
+    { type: 'range', key: 'lat', label: '緯度', help: '低緯度（熱帯）↔ 中緯度（温帯）↔ 高緯度（亜寒帯）。図の中心緯度を変え、季節風・海流・気温・植生を再計算します。', value: 0.5, min: 0, max: 1, step: 0.05, commit: true, fmt: (v) => latOf(v).toFixed(0) + '°N' },
+    { type: 'section', label: '表示設定' },
+    { type: 'select', key: 'overlay', label: 'データ重畳', help: '航空写真に重ねるデータ。海流は選択中の月の流れ・水温偏差・湧昇域を表示します。', value: 'none', when: isAer, options: [['none', 'なし'], ['temp', '気温'], ['precip', '降水量'], ['ai', '乾燥指数'], ['biome', 'バイオーム'], ['wind', '気流'], ['current', '海流'], ['tect', '地殻・火山']] },
+    { type: 'range', key: 'ovAlpha', label: '不透明度', value: 0.72, min: 0.1, max: 1, step: 0.02, when: () => isAer() && st.overlay !== 'none', fmt: (v) => Math.round(v * 100) + '%' },
+    { type: 'range', key: 'abstr', label: '抽象度', help: '精密な測量図 ↔ あいまいな古航海図。高いほど海岸線が単純化され、小島・支流・細かな等高線が省かれます。', value: 0.25, min: 0, max: 1, step: 0.05, commit: true, when: isOld, fmt: (v) => (v < 0.3 ? '精密' : v < 0.65 ? '標準' : 'あいまい') },
+    { type: 'button', label: '◇ 高精細再描画', help: '現在の倍率に合わせて線を引き直します', when: isOld, action: () => oldHiRes() },
+    { type: 'range', key: 'relief', label: '3D起伏の強さ', value: 1, min: 0.2, max: 2.5, step: 0.05, when: isHex, fmt: (v) => '×' + v.toFixed(2) },
+    { type: 'toggle', key: 'seaDepth', label: '海の深さを反映', help: 'オンで海底地形（大陸棚・海溝）を柱の高さで表示。オフでは海面を平らにします。どちらでも海岸の段差は強調されます。', value: true, when: isHex },
     { type: 'select', key: 'vres', label: '3D解像度', value: 'mid', when: isHex, options: [['lo', '粗'], ['mid', '中'], ['hi', '細']] },
-    { type: 'button', label: '◎ 3D視点・焦点リセット', when: isHex, action: () => resetCam() },
-    { type: 'button', label: '✎ 地名を初期配置に戻す', action: () => { resetPlaces(); } },
+    { type: 'button', label: '◎ 視点・焦点リセット', when: isHex, action: () => resetCam() },
+    { type: 'section', label: 'カメラ・地名ツール' },
+    { type: 'range', key: 'zoom', label: '2D縮尺', help: 'ホイール／ピンチでも変更できます。航空写真は拡大すると表示範囲だけを細密グリッドで再計算します。', value: 0, min: 0, max: Math.log2(ZMAX), step: 0.05, when: () => !isHex(), fmt: (v) => `×${Math.pow(2, v).toFixed(1)} ${fmtScale()}` },
+    { type: 'button', label: '⤢ 全図リセット', when: () => !isHex(), action: () => resetView() },
+    { type: 'toggle', key: 'edit', label: '地名配置・編集', help: '地図をクリックで地名を追加、ラベルをクリックで編集、ドラッグで移動。全スタイルに反映されます。', value: false, when: () => !isHex() },
+    { type: 'button', label: '✎ 地名を初期化', action: () => { resetPlaces(); } },
   ];
   const ctl = (key) => controls.find((c) => c.key === key);
 
   const scene = {
     id: 'map', tab: '架空地図', name: '気候・地形・植生シミュレーター',
-    desc: '7段階の物理シミュレーション：①プレート運動（収束＝造山帯・海溝・火山弧／発散＝地溝帯・断層崖・構造湖／横ずれ断層）と火山 ②エクマン輸送・西岸強化による海流と海面水温偏差 ③緯度・太陽赤緯・気温減率6.5℃/km・斜面日射・内陸度・海流による12か月の気温と風 ④水蒸気輸送（暖流で多雨、寒流で乾燥・海霧、地形性降雨と雨陰） ⑤河川侵食 E=KA^mS^n・扇状地/三角州（エクスナー則）・リアス・蛇行と三日月湖・海食崖・砂嘴/潟湖 ⑥ホールドリッジPETと乾燥指数AI=(P+S)/PET・火山灰土壌による12か月の植生 ⑦航空写真の拡大時に表示範囲だけを細密化（双三次補間＋固定流域面積の支流）。季節は円環UIで1〜12月を選択。航空写真には気温・降水・乾燥指数・バイオーム・気流・海流・地殻のデータを重畳でき、地名はクリックで追加・編集（全スタイルに反映）。古地図は抽象度スライダーと高精細再描画、3Dヘックスは左ドラッグ回転・ホイールズーム・中ボタン（またはShift+左）ドラッグで焦点移動。',
+    desc: '7段階の物理シミュレーション：①プレート運動（造山帯・海溝・火山弧・地溝帯・断層）と火山、ダイナミック地形による起伏、台地・盆地（図幅の外側25%にも同じシードの地形を延長した広域グリッド） ②12か月の大域季節風 ③12か月の海流（西岸強化の暖流・寒流＋前月の風によるエクマン輸送と沿岸湧昇） ④12か月の局所気温・局所気流 ⑤広域での水蒸気輸送と降水（暖流で多雨、寒流で乾燥・海霧、地形性降雨と雨陰） ⑥河川侵食・扇状地・三角州・リアス・蛇行と三日月湖・海食崖・砂嘴/潟湖・沖積平野、川幅 W∝Q^3/8 S^-3/16、海岸線で厳密に切断した河口（エスチュアリー・デルタ） ⑦乾燥指数と12か月の植生。航空写真のホバーで地形特記（火山・断層・台地・盆地・大河・リアスなど）を自動判定。3Dヘックスは左ドラッグ回転・ホイールズーム・中ボタン（またはShift+左）ドラッグで焦点移動。',
     controls,
-    _dbg: () => ({ D, view, det, places, rect }), // inspection hook (tests / console)
+    _dbg: () => ({ D, view, det, places, rect, runs: (FS) => riverRuns(FS || D, riverZ(FS || D), FS ? FS.x0 : 0, FS ? FS.y0 : 0, FS ? FS.w * FS.cs : GW, FS ? FS.h * FS.cs : GH) }), // inspection hook (tests / console)
     init(stage) {
       host = stage;
       cv2 = document.createElement('canvas');
@@ -107,14 +112,14 @@
       if (key === 'relief') return;
       if (key === 'ovAlpha') { needDraw = true; return; }
       if (key === 'zoom') { zoomAt(rect.x + rect.w / 2, rect.y + rect.h / 2, Math.pow(2, v) / view.z, true); return; }
-      if (key === 'terrain' || key === 'mount' || key === 'lat') {
+      if (key === 'terrain' || key === 'dyn' || key === 'lat') {
         Lab.busy(() => { regenerate(true); needDraw = true; });
         return;
       }
       if (key === 'edit') { showStyle(); if (!v) closeEditor(); return; }
       if (key === 'abstr') { oldHi = null; }
       if (key === 'style') { closeEditor(); showStyle(); }
-      if (key === 'vres') voxDirty = true;
+      if (key === 'vres' || key === 'seaDepth') voxDirty = true;
       if (key === 'month') voxDirty = true;
       if (st.style === 'old' || st.style === 'aerial') {
         const quick = isAer() && Object.keys(cache).some((q) => q.startsWith('aerial')); // sliced bake, no blocking overlay
@@ -136,7 +141,7 @@
   // full regeneration (seed / terrain sliders); place names restart from the simulated settlements
   function regenerate(keepView) {
     cancelDetail();
-    D = S.generate(seedNow, { terrain: st.terrain, mount: st.mount, lat: st.lat });
+    D = S.generate(seedNow, { terrain: st.terrain, dyn: st.dyn, lat: st.lat });
     if (!keepView) { view.z = 1; view.x = view.y = 0; }
     TX = null;
     oldHi = null;
@@ -564,6 +569,109 @@
   }
   // Renders field set FS (base or detail) into cv. Colours come from the seasonal appearance channels
   // (biome mix × phenology × snow), detail from tiling noise textures, light from the relief gradient.
+  /* ---- river geometry shared by the aerial & old-map renderers: coast clipping, estuaries, deltas ---- */
+  // elevation at base-cell coords (x, y) on the grid being drawn (detail grid where it covers the point)
+  function riverZ(FS) {
+    if (!FS.detail) return (x, y) => S.samp(D.H, GW, GH, x, y);
+    return (x, y) => {
+      const fx = (x + 0.5 - FS.x0) / FS.cs - 0.5, fy = (y + 0.5 - FS.y0) / FS.cs - 0.5;
+      return fx >= 0 && fy >= 0 && fx <= FS.w - 1 && fy <= FS.h - 1 ? S.samp(FS.H, FS.w, FS.h, fx, fy) : S.samp(D.H, GW, GH, x, y);
+    };
+  }
+  const runCache = new WeakMap();
+  // Split every river into on-land runs. A run ends EXACTLY at the z ≤ 0 crossing (sub-sampled at the grid
+  // resolution + bisection), so no channel is ever drawn over open water. Runs that reach the sea get either an
+  // estuary flare (funnel: width ∝ exp(−d / Lc), Savenije 2005) or, where the delta field says sediment builds
+  // out, a fan of braided distributaries; the water colour blends toward the shallows over the last stretch.
+  function riverRuns(FS, zAt, rx0, ry0, rw, rh) {
+    const ck = FS.detail ? FS : D;
+    let cached = runCache.get(ck);
+    if (cached && cached.rx0 <= rx0 && cached.ry0 <= ry0 && cached.rx1 >= rx0 + rw && cached.ry1 >= ry0 + rh) return cached.runs;
+    if (!D.maxOrder) { let m = 1; for (const r of D.rivers) for (const p of r) if (p[3] > m) m = p[3]; D.maxOrder = m; }
+    const TH = 0.0005, step = FS.detail ? Math.max(0.08, FS.cs * 0.8) : 0.45;
+    const mx = 6, X0 = rx0 - mx, Y0 = ry0 - mx, X1 = rx0 + rw + mx, Y1 = ry0 + rh + mx;
+    const kmU = D.km * 1000; // metres per base cell
+    const runs = [];
+    for (const r of D.rivers) {
+      if (!r._bb) { let a = 1e9, b = 1e9, cc = -1e9, d = -1e9; for (const p of r) { if (p[0] < a) a = p[0]; if (p[0] > cc) cc = p[0]; if (p[1] < b) b = p[1]; if (p[1] > d) d = p[1]; } r._bb = [a, b, cc, d]; }
+      const bb = r._bb;
+      if (bb[2] < X0 - 30 || bb[0] > X1 + 30 || bb[3] < Y0 - 30 || bb[1] > Y1 + 30) continue; // (margin: flares / deltas)
+      let cur = zAt(r[0][0], r[0][1]) > TH ? { pts: [r[0].slice(0, 4)] } : null;
+      for (let i = 1; i < r.length; i++) {
+        const a = r[i - 1], b = r[i];
+        if (!cur) { if (zAt(b[0], b[1]) > TH) cur = { pts: [b.slice(0, 4)] }; continue; }
+        const L = Math.hypot(b[0] - a[0], b[1] - a[1]), ns = Math.min(24, Math.max(1, Math.ceil(L / step)));
+        let hit = -1;
+        for (let k = 1; k <= ns; k++) {
+          const t = k / ns;
+          if (zAt(a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t) <= TH) { hit = k; break; }
+        }
+        if (hit < 0) { cur.pts.push(b.slice(0, 4)); continue; }
+        let lo = (hit - 1) / ns, hi = hit / ns;
+        for (let q = 0; q < 6; q++) { const m = (lo + hi) / 2; if (zAt(a[0] + (b[0] - a[0]) * m, a[1] + (b[1] - a[1]) * m) > TH) lo = m; else hi = m; }
+        const ex = a[0] + (b[0] - a[0]) * lo, ey = a[1] + (b[1] - a[1]) * lo;
+        cur.pts.push([ex, ey, b[2], b[3]]);
+        const ci = clamp(Math.round(a[1] + (b[1] - a[1]) * hi), 0, GH - 1) * GW + clamp(Math.round(a[0] + (b[0] - a[0]) * hi), 0, GW - 1);
+        cur.sea = !D.lake[ci];
+        if (cur.pts.length > 1) runs.push(cur);
+        cur = null;
+      }
+      if (cur && cur.pts.length > 1) {
+        // the traced river reached its mouth cell without a crossing on this grid: does it end at the sea?
+        const e = cur.pts[cur.pts.length - 1];
+        cur.sea = zAt(e[0] + (e[0] - cur.pts[cur.pts.length - 2][0]) * 2, e[1] + (e[1] - cur.pts[cur.pts.length - 2][1]) * 2) <= TH && r[r.length - 1][3] > 0;
+        runs.push(cur);
+      }
+    }
+    for (const run of runs) if (run.sea) mouthShape(run, zAt, kmU, TH);
+    runCache.set(ck, { rx0: X0, ry0: Y0, rx1: X1, ry1: Y1, runs });
+    return runs;
+  }
+  function mouthShape(run, zAt, kmU, TH) {
+    const p = run.pts, n = p.length, e = p[n - 1];
+    const Wm = e[2], o = e[3];
+    if (o < 2 && Wm < 25) return;
+    const dl = new Float32Array(n);
+    for (let i = n - 2; i >= 0; i--) dl[i] = dl[i + 1] + Math.hypot(p[i + 1][0] - p[i][0], p[i + 1][1] - p[i][1]) * kmU;
+    const isDelta = S.samp(D.delta, GW, GH, e[0], e[1]) > 0.25 && o >= 3;
+    const Le = Math.max(2500, 9 * Wm); // estuary convergence length (m)
+    run.flare = new Float32Array(n).fill(1);
+    run.mix = new Float32Array(n);
+    for (let i = 0; i < n; i++) {
+      run.flare[i] = 1 + (isDelta ? 0.4 : 1.9) * Math.exp(-dl[i] / (Le * 0.3));
+      run.mix[i] = 0.75 * smooth(Le * 1.3, 0, dl[i]);
+    }
+    if (!isDelta) return;
+    // distributaries from the delta apex (≈ 22 W upstream, ≥ 3 km), fanning ±40° around the mouth direction
+    const Ld = Math.max(3000, 22 * Wm) / kmU;
+    let ai = n - 1;
+    while (ai > 0 && dl[ai] < Ld * kmU) ai--;
+    const A = p[ai], dx = e[0] - A[0], dy = e[1] - A[1], dL = Math.hypot(dx, dy) || 1;
+    const base = Math.atan2(dy, dx), h0 = Math.abs(Math.sin(A[0] * 12.9898 + A[1] * 78.233) * 43758.5453) % 1;
+    const nb = 2 + Math.floor(h0 * 3);
+    run.delta = [];
+    for (let k = 0; k < nb; k++) {
+      const ang = base + (k / Math.max(1, nb - 1) - 0.5) * 1.4 + (h0 - 0.5) * 0.3;
+      const br = [[A[0], A[1]]];
+      let x = A[0], y = A[1], a = ang;
+      const sl = (dL * 1.25) / 14;
+      for (let s = 0; s < 40; s++) {
+        a += Math.sin(s * 1.7 + k * 3.1 + h0 * 9) * 0.12;
+        x += Math.cos(a) * sl; y += Math.sin(a) * sl;
+        if (zAt(x, y) <= TH) {
+          // finish exactly at the shoreline
+          let lo = 0, hi = 1;
+          const px = br[br.length - 1][0], py = br[br.length - 1][1];
+          for (let q = 0; q < 6; q++) { const m = (lo + hi) / 2; if (zAt(px + (x - px) * m, py + (y - py) * m) > TH) lo = m; else hi = m; }
+          br.push([px + (x - px) * lo, py + (y - py) * lo]);
+          break;
+        }
+        br.push([x, y]);
+        if (s === 39) br.length = 0;
+      }
+      if (br.length > 2) { br.w = Wm * 0.28; run.delta.push(br); }
+    }
+  }
   function* renderAerialGen(FS, app, cv, rx0, ry0, rw, rh, isDetail, sliced) {
     const c = cv.getContext('2d'), MW = cv.width, MH = cv.height;
     const fw = FS.w, fh = FS.h, sxF = fw / MW, syF = fh / MH;
@@ -721,18 +829,27 @@
       c.putImageData(img, 0, 0, 0, py0, MW, py1 - py0);
       if (isDetail || sliced) yield;
     }
-    // water courses: seed-fixed vector rivers (width W = 5√Q m drawn at true scale, with a legibility floor by
-    // Strahler order), oxbow lakes, banks & sand bars once the channel is several pixels wide; on detail grids
-    // the tributaries above the fixed drainage area. Ice-covered when the month is below −2 °C.
+    // water courses: seed-fixed vector rivers drawn at true width W = 6 Q^(3/8) S^(-3/16) m (Finnegan et al. 2005),
+    // clipped exactly where the line meets z ≤ 0 on the elevation grid being drawn (never over the sea), ending in
+    // an estuary flare or delta distributaries, inside a floodplain belt (back swamp, levees, sand / gravel bars).
+    // Wide views keep minor tributaries hair-thin (wet-valley bands) and emphasise main stems and their mouths.
     const pc = MW / rw, X = (x) => (x + 0.5 - rx0) * pc, Y = (y) => (y + 0.5 - ry0) * pc;
     c.lineCap = c.lineJoin = 'round';
     const Tm = mi() < 12 ? D.Ts[mi()] : null, cold = (x, y) => Tm && S.samp(Tm, GW, GH, x, y) < -2;
     const mpx = pc / (D.km * 1000); // px per metre
-    const wpx = (wm, o) => Math.max(wm * mpx, (0.32 + 0.22 * Math.min(o, 6)) * (isDetail ? 1.1 : 0.85));
-    const off = (ax, ay, bx, by) => Math.max(ax, bx) < -30 || Math.min(ax, bx) > MW + 30 || Math.max(ay, by) < -30 || Math.min(ay, by) > MH + 30;
-    const WATER = 'rgb(20,36,44)', ICE = 'rgb(176,194,206)';
+    const wide = pc < 2.6; // whole-map scale: generalise
+    const maxO = D.maxOrder || 4;
+    const wpx = (wm, o) => {
+      const major = o >= maxO - 1;
+      const floor = wide ? (major ? 0.55 + 0.28 * Math.min(o, 6) : 0.22 + 0.1 * o) : (0.32 + 0.22 * Math.min(o, 6)) * (isDetail ? 1.1 : 0.85);
+      return Math.max(wm * mpx, floor);
+    };
+    const WATER = [20, 36, 44], ICE = 'rgb(176,194,206)';
+    const rgb = (a, t) => `rgb(${(WATER[0] + (a[0] - WATER[0]) * t) | 0},${(WATER[1] + (a[1] - WATER[1]) * t) | 0},${(WATER[2] + (a[2] - WATER[2]) * t) | 0})`;
+    const zAt = riverZ(FS);
     for (const o of D.oxbows) {
       const w = Math.max(0.5, o.w * mpx);
+      if (o.pts.some((q, k) => k % 3 === 0 && zAt(q[0], q[1]) <= 0.0005)) continue; // never over water
       c.beginPath();
       o.pts.forEach(([x, y], i) => (i ? c.lineTo(X(x), Y(y)) : c.moveTo(X(x), Y(y))));
       if (w > 2.5) { c.strokeStyle = 'rgba(70,86,52,0.55)'; c.lineWidth = w + 2.2; c.stroke(); }
@@ -740,43 +857,83 @@
       c.lineWidth = w;
       c.stroke();
     }
-    for (const pass of [0, 1, 2]) {
-      for (const r of D.rivers) {
-        for (let i = 1; i < r.length; i++) {
-          const ax = X(r[i - 1][0]), ay = Y(r[i - 1][1]), bx = X(r[i][0]), by = Y(r[i][1]);
-          if (off(ax, ay, bx, by)) continue;
-          const w = wpx(r[i][2], r[i][3]);
+    const runs = riverRuns(FS, zAt, rx0, ry0, rw, rh);
+    const slopeAt = (x, y) => S.samp(D.SL, GW, GH, x, y) * D.kz;
+    for (const pass of [0, 1, 2, 3, 4]) {
+      for (const run of runs) {
+        const p = run.pts, n = p.length;
+        const minor = p[n - 1][3] < maxO - 1;
+        if (pass === 0 && wide && minor) {
+          // wet-valley band instead of a full channel for small tributaries at wide scale
+          c.beginPath();
+          p.forEach((q, i) => (i ? c.lineTo(X(q[0]), Y(q[1])) : c.moveTo(X(q[0]), Y(q[1]))));
+          c.strokeStyle = 'rgba(26,40,26,0.22)'; c.lineWidth = 2.2; c.stroke();
+          continue;
+        }
+        for (let i = 1; i < n; i++) {
+          const ax = X(p[i - 1][0]), ay = Y(p[i - 1][1]), bx = X(p[i][0]), by = Y(p[i][1]);
+          if (Math.max(ax, bx) < -40 || Math.min(ax, bx) > MW + 40 || Math.max(ay, by) < -40 || Math.min(ay, by) > MH + 40) continue;
+          const fl = run.flare ? run.flare[i] : 1, w = wpx(p[i][2], p[i][3]) * fl;
           if (pass === 0) {
-            // riparian strip / natural levee: a darker green-brown band, then a sandy bank once wide
-            c.strokeStyle = w > 3 ? 'rgba(150,140,110,0.75)' : 'rgba(24,30,18,0.5)';
-            c.lineWidth = w > 3 ? w + Math.min(10, 1.5 + w * 0.22) : w * 2.4;
+            // floodplain belt: width grows with discharge and with flatness (≈ 2 W in gorges, ≈ 15 W on plains)
+            const sl = slopeAt(p[i][0], p[i][1]);
+            const fp = p[i][2] * mpx * (2 + 9 * smooth(0.02, 0.002, sl));
+            if (fp < 3 || minor && wide) continue;
+            c.strokeStyle = 'rgba(74,86,58,0.15)'; // back swamp / damp meadow
+            c.lineWidth = fp;
           } else if (pass === 1) {
-            c.strokeStyle = cold(r[i][0], r[i][1]) ? ICE : WATER;
-            c.lineWidth = w;
-          } else {
-            // sand bars: deposited on alternating sides where the channel is wide (point-bar spacing ≈ 6 W)
-            if (w < 6 || winter && cold(r[i][0], r[i][1])) continue;
+            // natural levee / bank: sand on gentle reaches, grey gravel in steeper ones
+            if (wide && minor) continue;
+            const grav = smooth(0.004, 0.02, slopeAt(p[i][0], p[i][1]));
+            c.strokeStyle = w > 3 ? (grav > 0.5 ? 'rgba(140,138,128,0.7)' : 'rgba(156,144,112,0.72)') : 'rgba(24,30,18,0.45)';
+            c.lineWidth = w > 3 ? w + Math.min(10, 1.5 + w * 0.22) : w * 2.1;
+          } else if (pass === 2) {
+            // channel water, blending toward the colour of the coastal shallows over the last stretch
+            const t = run.mix ? run.mix[i] : 0;
+            c.strokeStyle = cold(p[i][0], p[i][1]) ? ICE : t > 0.02 ? rgb(SHAL, t) : `rgb(${WATER})`;
+            c.globalAlpha = wide && minor ? 0.6 : 1;
+            c.lineWidth = wide && minor ? Math.min(w, 0.6) : w;
+          } else if (pass === 3) {
+            // sand / gravel bars on alternating sides where wide (point-bar spacing ≈ 6 W)
+            if (w < 6 || winter && cold(p[i][0], p[i][1])) continue;
             const L = Math.hypot(bx - ax, by - ay);
-            if (L < 1e-3 || hash2(Math.round(r[i][0] * 7), Math.round(r[i][1] * 7)) > 0.35) continue;
-            const nx = -(by - ay) / L, ny = (bx - ax) / L, sd = hash2(i, r.length) < 0.5 ? -1 : 1;
+            if (L < 1e-3 || hash2(Math.round(p[i][0] * 7), Math.round(p[i][1] * 7)) > 0.35) continue;
+            const nx = -(by - ay) / L, ny = (bx - ax) / L, sd = hash2(i, n) < 0.5 ? -1 : 1;
             c.save();
             c.translate((ax + bx) / 2 + nx * sd * w * 0.24, (ay + by) / 2 + ny * sd * w * 0.24);
             c.rotate(Math.atan2(by - ay, bx - ax));
-            c.fillStyle = 'rgba(176,164,130,0.85)';
+            c.fillStyle = smooth(0.004, 0.02, slopeAt(p[i][0], p[i][1])) > 0.5 ? 'rgba(150,148,138,0.85)' : 'rgba(176,164,130,0.85)';
             c.beginPath();
             c.ellipse(0, 0, Math.min(w * 1.4, L * 0.8 + w * 0.5), w * 0.17, 0, 0, Math.PI * 2);
             c.fill();
             c.restore();
             continue;
-          }
+          } else continue;
           c.beginPath(); c.moveTo(ax, ay); c.lineTo(bx, by); c.stroke();
+          c.globalAlpha = 1;
+        }
+        if (pass === 4 && run.delta) {
+          // delta: braided distributaries spreading from the apex, separated by sand / mud bars
+          for (const b of run.delta) {
+            c.beginPath();
+            b.forEach((q, i) => (i ? c.lineTo(X(q[0]), Y(q[1])) : c.moveTo(X(q[0]), Y(q[1]))));
+            const w = Math.max(0.6, b.w * mpx);
+            c.strokeStyle = 'rgba(150,140,104,0.6)'; c.lineWidth = w + 2.4; c.stroke();
+            c.strokeStyle = rgb(SHAL, 0.35); c.lineWidth = w; c.stroke();
+          }
         }
       }
     }
     if (FS.streams) {
       for (const r of FS.streams) {
+        // detail tributaries: clipped at the coast as well
         c.beginPath();
-        for (let i = 0; i < r.length; i++) i ? c.lineTo(X(r[i][0]), Y(r[i][1])) : c.moveTo(X(r[i][0]), Y(r[i][1]));
+        let open = false;
+        for (let i = 0; i < r.length; i++) {
+          if (zAt(r[i][0], r[i][1]) <= 0) break;
+          open ? c.lineTo(X(r[i][0]), Y(r[i][1])) : c.moveTo(X(r[i][0]), Y(r[i][1]));
+          open = true;
+        }
         const wm = r[r.length - 1][2];
         c.strokeStyle = cold(r[0][0], r[0][1]) ? 'rgba(176,194,206,0.8)' : 'rgba(20,36,42,0.82)';
         c.lineWidth = clamp(wm * mpx, 0.55, 3);
@@ -1205,7 +1362,8 @@
     // --- rivers (Strahler order sets the weight; minor streams vanish as the chart gets vaguer)
     const minOrd = 1 + Math.round(a * 2.2);
     c.lineCap = 'round';
-    for (const pts of D.rivers) {
+    // clipped at the coastline (z ≤ 0) like the aerial view → no river line runs out over the sea
+    for (const pts of riverRuns(D, riverZ(D), 0, 0, GW, GH).map((r) => r.pts)) {
       let mo = 0;
       for (const p of pts) mo = Math.max(mo, p[3]);
       if (mo < minOrd && pts.length < 60) continue;
@@ -1485,7 +1643,7 @@
         else if (layer === 'wind') { const [u, v] = S.windAt(D, m, bx, by); ramp(RAMP.wind, Math.hypot(u, v), col); }
         else if (layer === 'current') {
           if (land || lake) { col[0] = col[1] = col[2] = 120; a = 0; }
-          else ramp(RAMP.sst, S.currentAt(D, bx, by)[2], col);
+          else ramp(RAMP.sst, S.currentAt(D, bx, by, m)[2], col);
         } else {
           // tectonics: stress (compression + / extension −) with a faint per-plate tint
           ramp(RAMP.stress, S.samp(D.stress, GW, GH, bx, by), col);
@@ -1566,7 +1724,7 @@
     }
     if (layer === 'precip' || layer === 'ai' || layer === 'biome') {
       c.strokeStyle = layer === 'precip' ? 'rgba(10,30,90,0.75)' : 'rgba(30,90,170,0.85)';
-      for (const r of D.rivers) {
+      for (const r of riverRuns(D, riverZ(D), 0, 0, GW, GH).map((q) => q.pts)) {
         c.lineWidth = (0.4 + 0.25 * Math.min(r[r.length - 1][3], 6)) * s * Math.min(2, Math.sqrt(view.z));
         strokePts(r);
       }
@@ -1725,7 +1883,7 @@
     for (const p of particles) {
       let u, v, bucket = 0;
       if (isCur) {
-        const r = S.currentAt(D, p.x, p.y);
+        const r = S.currentAt(D, p.x, p.y, m);
         u = r[0]; v = r[1];
         bucket = r[2] > 0.6 ? 1 : r[2] < -0.6 ? 2 : 0;
       } else [u, v] = S.windAt(D, m, p.x, p.y);
@@ -1887,6 +2045,56 @@
   }
   // hover read-out of the simulated variables (data mode)
   const DIRS = ['北', '北北東', '北東', '東北東', '東', '東南東', '南東', '南南東', '南', '南南西', '南西', '西南西', '西', '西北西', '北西', '北北西'];
+  // 地形特記: landform notes judged automatically from the simulation fields at the hovered base cell
+  function terrainNotes(x, y, m) {
+    const bi = clamp(Math.round(y), 0, GH - 1) * GW + clamp(Math.round(x), 0, GW - 1), T = D.tect, out = [];
+    const land = D.H[bi] > 0, lake = D.lake[bi];
+    if (!D._nd) {
+      const fm = new Uint8Array(N);
+      for (const L of T.lines) if (L.kind === 'fault') for (const [px, py] of L.pts) fm[clamp(Math.round(py), 0, GH - 1) * GW + clamp(Math.round(px), 0, GW - 1)] = 1;
+      const ox = new Uint8Array(N);
+      for (const o of D.oxbows) for (const [px, py] of o.pts) ox[clamp(Math.round(py), 0, GH - 1) * GW + clamp(Math.round(px), 0, GW - 1)] = 1;
+      D._nd = { fault: Lab.distField(fm, GW, GH), ria: Lab.distField(D.ria || new Uint8Array(N), GW, GH), ox: Lab.distField(ox, GW, GH) };
+    }
+    const nd = D._nd, km = D.km;
+    // crust & volcanoes
+    for (const v of T.volc) {
+      const r = Math.hypot(x - v.x, y - v.y) / v.R;
+      if (r > 1) continue;
+      if (v.kind === 'caldera' && r < v.rc + 0.06) out.push(lake ? 'カルデラ湖' : 'カルデラ');
+      else out.push((v.act > 0.45 ? '活火山' : '休火山') + (v.kind === 'shield' ? '（盾状火山）' : v.kind === 'caldera' ? '（カルデラ外輪山）' : '（成層火山）'));
+      break;
+    }
+    const bt = T.btype[bi], sd = Math.abs(T.sdist[bi]);
+    if (land && (bt === 1 || bt === 4) && D.H[bi] > 0.12 && T.stress[bi] > 0.25) out.push('造山帯（褶曲山脈）');
+    if (bt === 2 && sd < 30 && (land || lake)) out.push(lake ? '構造湖（地溝湖）' : '地溝帯（リフトバレー）');
+    else if (lake && nd.fault[bi] * km < 6) out.push('構造湖');
+    if (land && nd.fault[bi] * km < 4) out.push(bt === 3 ? '横ずれ断層／断層谷' : '断層崖／断層谷');
+    if (!land && !lake && T.Ut[bi] < -1500) out.push('海溝');
+    // large landforms
+    if (D.plateau && D.plateau[bi]) out.push(D.plateau[bi] === 2 ? '台地の急崖（エスカープメント）' : '台地／高原');
+    if (D.basin && D.basin[bi]) out.push('盆地');
+    if (land && D.plain && D.plain[bi]) out.push('沖積平野');
+    if (land && D.fan[bi] > 0.002) out.push('扇状地');
+    if (land && D.H[bi] > 0.06 && D.SL[bi] * D.kz > 0.12 && D.acc[bi] > D.Fth * 0.08) out.push('渓谷／V字谷');
+    // water, coast & ocean
+    if (land && D.RV[bi] && D.strahler[bi] >= Math.max(4, (D.maxOrder || 4) - 1)) out.push('大河（本流）');
+    if (land && D.WET[bi] > 0.3 && !D.delta[bi] && D.RV[bi] === 0 && D.H[bi] < 0.05) out.push('氾濫原／河川敷');
+    if (nd.ox[bi] * km < 1.2 + km) out.push('三日月湖');
+    if (D.delta[bi] > 0.3 && (land || D.H[bi] > -0.01)) out.push('三角州（デルタ）');
+    if (nd.ria[bi] < 2.5 && (D.ria && D.riaCells > 0)) out.push('入り江（リアス海岸）');
+    if (D.cliff[bi] > 0.4) out.push('海食崖');
+    if (D.sand[bi] > 0.5) out.push('砂嘴／砂州');
+    if (D.lagF[bi] > 0.4) out.push('ラグーン（潟湖）');
+    if (!land && !lake) {
+      const [cu, cv, dts, up] = S.currentAt(D, x, y, m);
+      const spd = Math.hypot(cu, cv);
+      if (up > 0.2) out.push('沿岸湧昇域');
+      if (dts > 1.2 && spd > 0.25) out.push('暖流');
+      else if (dts < -1.2 && spd > 0.2) out.push('寒流');
+    }
+    return [...new Set(out)];
+  }
   function hover(e) {
     if (isHex() || !D || !inRect(e.clientX, e.clientY) || edit || (isOld() && !editOn())) { infoEl.style.display = 'none'; return; }
     if (editOn()) cv2.style.cursor = hitPlace(e.clientX, e.clientY) ? 'move' : 'crosshair';
@@ -1905,7 +2113,7 @@
     const dir = DIRS[Math.round((((from % 360) + 360) % 360) / 22.5) % 16];
     const land = FS.H[i] > 0, lake = FS.lakeF[i] > 0.5;
     const bi = clamp(Math.round(y), 0, GH - 1) * GW + clamp(Math.round(x), 0, GW - 1);
-    const [cu, cv, dts] = S.currentAt(D, x, y);
+    const [cu, cv, dts] = S.currentAt(D, x, y, mi());
     const T_ = D.tect, pl = T_.plate[bi], btxt = T_.BT_JP[T_.btype[bi]] || '—', stv = D.stress[bi];
     let html = `<b>${land ? BIOMES[FS.bio[i]].name : lake ? (FS.lagF[i] > 0.4 ? '潟湖' : FS.saltF[i] > 0.4 ? '塩湖' : '湖') : '海'}</b><br>`;
     html += land ? `標高 ${Math.max(0, z).toFixed(0)} m・傾斜 ${S.slopeDeg(sp(FS.GX), sp(FS.GY), FS.kz).toFixed(1)}°<br>` : `水深 ${Math.max(0, -z).toFixed(0)} m<br>`;
@@ -1913,6 +2121,8 @@
     if (land) html += `乾燥指数 AI ${monthAI(FS, m, i).toFixed(2)}・土壌水分 S ${FS.S[i].toFixed(0)}<br>`;
     html += `風 ${dir}の風 ${wsp.toFixed(1)} m/s<br>`;
     if (!land && !lake) html += `海流 ${(Math.hypot(cu, cv) * 100).toFixed(0)} cm/s・海面水温偏差 ${dts >= 0 ? '+' : ''}${dts.toFixed(1)} °C<br>`;
+    const notes = terrainNotes(x, y, m);
+    if (notes.length) html += `<span class="tnote">地形特記：${notes.join('・')}</span><br>`;
     html += `<span style="opacity:.75">プレート${'ABCD'[pl % 4]}・${btxt}・応力 ${stv >= 0 ? '圧縮' : '引張'} ${Math.abs(stv).toFixed(2)}</span>`;
     infoEl.innerHTML = html;
     infoEl.style.display = '';
@@ -1949,7 +2159,7 @@
         float type=vB.x,occ=vB.y,lum=vI.w;bool top=vAux.y>0.5;
         bool lnd=type>1.5&&type<2.5,riv=type>2.5;
         vec3 base;
-        if(type<0.5)base=vec3(0.15,0.19,0.235);
+        if(type<0.5)base=mix(vec3(0.17,0.22,0.27),vec3(0.05,0.07,0.11),lum);
         else if(type<1.5)base=vec3(0.16,0.17,0.19);
         else if(riv)base=vec3(0.1,0.17,0.24);
         else base=mix(vec3(0.56,0.64,0.74),vec3(0.97,0.99,1.0),lum);
@@ -2088,8 +2298,10 @@
     const HT = new Float32Array(NN), TY = new Uint8Array(NN);
     for (let i = 0; i < NN; i++) {
       const h = hv[i];
-      if (h <= 0) { TY[i] = 0; HT[i] = 0.16; }
-      else if (dist[i] <= 2) { TY[i] = 1; HT[i] = 0.45 + Math.min(h, 0.2) * 2.5 + (dist[i] - 1) * 0.15; }
+      // sea: flat surface, or (海の深さを反映) the sea floor relief — shelf high, basins & trenches low.
+      // The coastal ring starts from a clear step above the sea so the land / sea boundary reads at a glance.
+      if (h <= 0) { TY[i] = 0; HT[i] = st.seaDepth ? Math.max(0.03, 0.36 + h * 0.95) : 0.16; }
+      else if (dist[i] <= 2) { TY[i] = 1; HT[i] = 0.68 + Math.min(h, 0.2) * 2.5 + (dist[i] - 1) * 0.14; }
       else { TY[i] = 2; HT[i] = 1.0 + Math.pow(h, 1.1) * 22; }
     }
     // major rivers become sunken channels of dark water cells
@@ -2113,7 +2325,7 @@
       data[o] = px[i] - totW / 2;
       data[o + 1] = pz[i] - totH / 2;
       data[o + 2] = HT[i];
-      let lum = TY[i] === 2 ? Math.pow(clamp(hv[i] / 0.8, 0, 1), 0.8) : 0;
+      let lum = TY[i] === 2 ? Math.pow(clamp(hv[i] / 0.8, 0, 1), 0.8) : TY[i] === 0 && st.seaDepth ? clamp(-hv[i] / 0.45, 0, 1) : 0;
       if (TY[i] === 2) {
         // seasonal snow cover lights the prism tops up
         const gx = (px[i] / totW) * GW - 0.5, gy = (pz[i] / totH) * GH - 0.5;
@@ -2130,7 +2342,7 @@
     gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW);
     hexInfo = { cols, rows, totW, totH, HT, TY, S3 };
     tagVer = -1;
-    sysEl.innerHTML = `<b>TERRAIN ANALYSIS OS</b> &nbsp;v6.0<br>SECTOR ${D.seed.toString(16).toUpperCase().padStart(8, '0')} · HEX ${cols}×${rows} · ${D.Lx} KM<br>ELEV MODEL PLATES+STREAM POWER · LAT ${D.phiC.toFixed(1)}N<br>MONTH ${mi() < 12 ? String(mi() + 1).padStart(2, '0') : 'ANNUAL'} · SNOW CELLS MARKED<br>MMB / SHIFT+DRAG: PAN FOCUS`;
+    sysEl.innerHTML = `<b>TERRAIN ANALYSIS OS</b> &nbsp;v7.0<br>SECTOR ${D.seed.toString(16).toUpperCase().padStart(8, '0')} · HEX ${cols}×${rows} · ${D.Lx} KM<br>ELEV MODEL PLATES+STREAM POWER · LAT ${D.phiC.toFixed(1)}N<br>MONTH ${mi() < 12 ? String(mi() + 1).padStart(2, '0') : 'ANNUAL'} · SNOW CELLS MARKED · SEA ${st.seaDepth ? 'BATHYMETRY' : 'FLAT'}<br>MMB / SHIFT+DRAG: PAN FOCUS`;
   }
   // floating labels follow the shared place list (rebuilt whenever a name is added / edited / moved)
   function hexTags() {
