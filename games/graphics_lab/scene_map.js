@@ -59,7 +59,7 @@
 
   const scene = {
     id: 'map', tab: '架空地図', name: '気候・地形・植生シミュレーター',
-    desc: '7段階の物理シミュレーション：①プレート運動（非対称な造山帯・海溝・火山弧・地溝帯・断層）と火山、安定陸塊（クラトン）の広い低地と造山帯の二極化・チベット型高原・前縁盆地（最高7200 m、tanhソフトクランプ）、ダイナミック地形、岩石硬度Rと多段ドメインワーピング・構造方向の異方性ノイズによる台地・盆地・複雑な海岸線（図幅の外側25%にも同じシードの地形を延長した広域グリッド） ②12か月の大域季節風 ③12か月の海流（西岸強化の暖流・寒流＋前月の風によるエクマン輸送と沿岸湧昇） ④12か月の局所気温・局所気流 ⑤広域での水蒸気輸送と降水（暖流で多雨、寒流で乾燥・海霧、地形性降雨と雨陰） ⑥D∞流向（Tarboton）と流線で自然な合流角の河道、河川侵食と堆積で源流から河口まで：谷底平野・河岸段丘・扇状地・氾濫平野・自然堤防・後背湿地・旧河道（三日月湖）・網状流路（Murray–Paolaセルモデル）・三角州の分流網（簡易DeltaRCM）・エスチュアリー（Savenije漏斗を河床まで掘り込み海と接続）・海岸砂丘、リアス・海食崖・砂嘴/潟湖。川幅 W∝Q^3/8 S^-3/16 をメートル実寸で描画（拡大で中州）、川幅に応じた土壌水分の浸透、海岸線で厳密に切断した河口 ⑦乾燥指数と12か月の植生。航空写真のホバーで地形特記（火山・断層・台地・盆地・河岸段丘・自然堤防・海岸砂丘など）。標高・水深の重畳（−7000〜+7200 m）を自動判定。3Dヘックスは左ドラッグ回転・ホイールズーム・中ボタン（またはShift+左）ドラッグで焦点移動。',
+    desc: '7段階の物理シミュレーション：①プレート運動（非対称な造山帯・海溝・火山弧・地溝帯・断層）と火山、安定陸塊（クラトン）の広い低地と造山帯の二極化・チベット型高原・前縁盆地（最高7200 m、tanhソフトクランプ）、ダイナミック地形、岩石硬度Rと多段ドメインワーピング・構造方向の異方性ノイズによる台地・盆地・複雑な海岸線（図幅の外側25%にも同じシードの地形を延長した広域グリッド） ②12か月の大域季節風 ③12か月の海流（西岸強化の暖流・寒流＋前月の風によるエクマン輸送と沿岸湧昇） ④12か月の局所気温・局所気流 ⑤広域での水蒸気輸送と降水（暖流で多雨、寒流で乾燥・海霧、地形性降雨と雨陰） ⑥D∞流向（Tarboton）と流線で自然な合流角の河道、河川侵食と堆積で源流から河口まで：谷底平野・河岸段丘・扇状地・氾濫平野・自然堤防・後背湿地・旧河道（三日月湖）・網状流路（Murray–Paolaセルモデル）・三角州の分流網（簡易DeltaRCM）・エスチュアリー（Savenije漏斗を河床まで掘り込み海と接続）・海岸砂丘、リアス・海食崖・砂嘴/潟湖。川幅 W∝Q^0.5 S^-0.2（大河と小川の差を拡大）をメートル実寸で描画し標高に焼き込み（広い川ほど深く広い谷、河口は海面と同じ高さで海へ開く、拡大で中州）、高地の湖は流出点の湖面標高を保持（湖面標高・水深をホバー表示）、川幅に応じた土壌水分の浸透、海岸線で厳密に切断した河口 ⑦乾燥指数と12か月の植生、地表3層（土壌：肥沃土・砂礫・岩盤・火山性／植生確率：森林と草原のエコトーン・草原の疎林・砂漠河畔の抑制／風成積雪：風上斜面・稜線のウインドスカー・風下の吹きだまり）。航空写真のホバーで地形特記（火山・断層・台地・盆地・河岸段丘・自然堤防・海岸砂丘など）。標高・水深の重畳（−7000〜+7200 m）を自動判定。3Dヘックスは左ドラッグ回転・ホイールズーム・中ボタン（またはShift+左）ドラッグで焦点移動。',
     controls,
     _dbg: () => ({ D, view, det, places, rect, runs: (FS) => riverRuns(FS || D, riverZ(FS || D), FS ? FS.x0 : 0, FS ? FS.y0 : 0, FS ? FS.w * FS.cs : GW, FS ? FS.h * FS.cs : GH) }), // inspection hook (tests / console)
     init(stage) {
@@ -868,7 +868,8 @@
           } else if (lk >= 0.5) {
             // lakes (salt pans in arid basins), frozen in cold seasons
             const fr = ap(9), sa = bl(SA);
-            col[0] = LAKE[0]; col[1] = LAKE[1]; col[2] = LAKE[2];
+            col[0] = LAKE[0] + 26; col[1] = LAKE[1] + 26; col[2] = LAKE[2] + 18;
+            mc(LAKE[0] * 0.7, LAKE[1] * 0.7, LAKE[2] * 0.75, smooth(0.0008, 0.02, -h)); // deeper below its own surface z_lake → darker
             const lgv = bl(LG);
             if (lgv > 0.2) mc(LAG[0], LAG[1], LAG[2], smooth(0.2, 0.6, lgv));
             if (sa > 0.3) mc(SALT[0] * (0.94 + gr * 0.08), SALT[1] * (0.94 + gr * 0.08), SALT[2] * (0.94 + gr * 0.08), smooth(0.3, 0.7, sa) * (0.75 + 0.25 * m1));
@@ -1271,7 +1272,7 @@
     c.lineWidth = 0.5 * s;
     if (a < 0.9)
       for (let lv = cstep; lv < 1; lv += cstep)
-        for (const pl0 of contoursOf('H', D.H, Math.round(lv * 1000) / 1000)) {
+        for (const pl0 of contoursOf('Hs', D.Hs, Math.round(lv * 1000) / 1000)) { // (lakes at their water level)
           if (pl0.length < 6 || !plBox(pl0)) continue;
           const pl = gen(pl0);
           if (plLen(pl) < minLen * 0.6) continue;
@@ -1282,7 +1283,7 @@
     const hl = new Path2D(), hd = new Path2D();
     const hstep = 0.032 * (1 + a * 1.5), hsp = 0.85 * (1 + a);
     for (let lv = 0.04; lv < 0.95; lv += hstep) {
-      for (const pl of contoursOf('H', D.H, Math.round(lv * 10000) / 10000)) {
+      for (const pl of contoursOf('Hs', D.Hs, Math.round(lv * 10000) / 10000)) {
         if (!plBox(pl)) continue;
         let acc = 0;
         for (let i = 2; i < pl.length; i += 2) {
@@ -1715,7 +1716,13 @@
         const i = y * w + x, land = FS.H[i] > 0, lake = FS.lakeF[i] > 0.5;
         const bx = x0 + (x + 0.5) * cs - 0.5, by = y0 + (y + 0.5) * cs - 0.5;
         let a = 255;
-        if (layer === 'elev') ramp(RAMP.elev, FS.H[i] * S.ZU, col);
+        if (layer === 'elev') {
+          if (lake && FS.zl && FS.zl[i] > 0) {
+            // lakes: their own water level z_lake (not the sea's 0 m); blue-green tint deepening with depth below it
+            const t = smooth(0, 120, -FS.H[i] * S.ZU);
+            col[0] = 120 - 84 * t; col[1] = 196 - 96 * t; col[2] = 206 - 56 * t;
+          } else ramp(RAMP.elev, FS.H[i] * S.ZU, col);
+        }
         else if (layer === 'temp') ramp(RAMP.temp, m < 12 ? FS.Ts[m][i] : FS.Tann[i], col);
         else if (layer === 'precip') { if (land || lake) ramp(m < 12 ? RAMP.precipM : RAMP.precip, m < 12 ? FS.Ps[m][i] : FS.Pann[i], col); else { ramp(m < 12 ? RAMP.precipM : RAMP.precip, m < 12 ? FS.Ps[m][i] : FS.Pann[i], col); a = 150; } }
         else if (layer === 'ai') { if (land) ramp(RAMP.ai, monthAI(FS, m, i), col); else { col[0] = 14; col[1] = 28; col[2] = 48; a = 120; } }
@@ -1769,7 +1776,8 @@
     c.lineJoin = c.lineCap = 'round';
     if (layer === 'elev') {
       // shoreline (0 m) and 1000 m contours on land / isobaths at sea
-      const iso = fsLines(FS, 'elev', () => ({ zero: Lab.contours(FS.H, FS.w, FS.h, 0), k: [-6000, -5000, -4000, -3000, -2000, -1000, -200, 1000, 2000, 3000, 4000, 5000, 6000, 7000].map((v) => Lab.contours(FS.H, FS.w, FS.h, v / S.ZU)) }));
+      const Hs = FS.Hs || FS.H; // contours on the surface elevation: lakes are flat at z_lake, not holes to 0 m
+      const iso = fsLines(FS, 'elev', () => ({ zero: Lab.contours(FS.H, FS.w, FS.h, 0), k: [-6000, -5000, -4000, -3000, -2000, -1000, -200, 1000, 2000, 3000, 4000, 5000, 6000, 7000].map((v) => Lab.contours(Hs, FS.w, FS.h, v / S.ZU)) }));
       c.strokeStyle = 'rgba(20,24,36,0.4)'; c.lineWidth = 0.8 * s;
       for (const L of iso.k) strokeFsLines(FS, L);
       c.strokeStyle = 'rgba(255,255,255,0.9)'; c.lineWidth = 1.2 * s;
@@ -2216,7 +2224,10 @@
     const [cu, cv, dts] = S.currentAt(D, x, y, mi());
     const T_ = D.tect, pl = T_.plate[bi], btxt = T_.BT_JP[T_.btype[bi]] || '—', stv = D.stress[bi];
     let html = `<b>${land ? BIOMES[FS.bio[i]].name : lake ? (FS.lagF[i] > 0.4 ? '潟湖' : FS.saltF[i] > 0.4 ? '塩湖' : '湖') : '海'}</b><br>`;
-    html += land ? `標高 ${Math.max(0, z).toFixed(0)} m・傾斜 ${S.slopeDeg(sp(FS.GX), sp(FS.GY), FS.kz).toFixed(1)}°<br>` : `水深 ${Math.max(0, -z).toFixed(0)} m<br>`;
+    const zl = lake && FS.zl ? FS.zl[i] * S.ZU : 0;
+    html += land ? `標高 ${Math.max(0, z).toFixed(0)} m・傾斜 ${S.slopeDeg(sp(FS.GX), sp(FS.GY), FS.kz).toFixed(1)}°<br>`
+      : lake && zl > 0 ? `湖面標高 ${zl.toFixed(0)} m・水深 ${Math.max(0, -FS.H[i] * S.ZU).toFixed(0)} m（湖底 ${(zl + FS.H[i] * S.ZU).toFixed(0)} m）<br>`
+      : `水深 ${Math.max(0, -z).toFixed(0)} m${lake ? '（湖面 0 m）' : ''}<br>`;
     html += `気温 ${T.toFixed(1)} °C・降水量 ${P.toFixed(0)} mm/${m < 12 ? '月' : '年'}（${MJP[m]}）<br>`;
     if (land) html += `乾燥指数 AI ${monthAI(FS, m, i).toFixed(2)}・土壌水分 S ${FS.S[i].toFixed(0)}<br>`;
     html += `風 ${dir}の風 ${wsp.toFixed(1)} m/s<br>`;
@@ -2370,13 +2381,14 @@
     hexR = worldW / (cols * 1.5 + 0.5);
     const rows = Math.round((cols * 1.5 * GH) / GW / S3);
     const totW = cols * 1.5 * hexR, totH = rows * S3 * hexR;
-    const NN = cols * rows, hv = new Float32Array(NN), px = new Float32Array(NN), pz = new Float32Array(NN);
+    const NN = cols * rows, lk = new Uint8Array(NN), hv = new Float32Array(NN), px = new Float32Array(NN), pz = new Float32Array(NN);
     for (let c = 0; c < cols; c++)
       for (let r = 0; r < rows; r++) {
         const i = r * cols + c;
         px[i] = c * 1.5 * hexR;
         pz[i] = r * S3 * hexR + (c & 1 ? (S3 / 2) * hexR : 0);
-        hv[i] = bilerp(D.H, GW, GH, (px[i] / totW) * GW - 0.5, (pz[i] / totH) * GH - 0.5);
+        hv[i] = bilerp(D.Hs, GW, GH, (px[i] / totW) * GW - 0.5, (pz[i] / totH) * GH - 0.5); // lakes at z_lake
+        lk[i] = bilerp(D.lakeF, GW, GH, (px[i] / totW) * GW - 0.5, (pz[i] / totH) * GH - 0.5) > 0.5 && D.lagF[clamp(Math.round((pz[i] / totH) * GH - 0.5), 0, GH - 1) * GW + clamp(Math.round((px[i] / totW) * GW - 0.5), 0, GW - 1)] < 0.4 ? 1 : 0;
       }
     const nb = (c, r) => {
       const o = c & 1 ? [[1, 0], [1, 1], [0, 1], [-1, 1], [-1, 0], [0, -1]] : [[1, -1], [1, 0], [0, 1], [-1, 0], [-1, -1], [0, -1]];
@@ -2389,7 +2401,7 @@
     };
     // hex distance from the sea (BFS) → coastal rings
     const dist = new Int16Array(NN).fill(-1), q = [];
-    for (let i = 0; i < NN; i++) if (hv[i] <= 0) { dist[i] = 0; q.push(i); }
+    for (let i = 0; i < NN; i++) if (hv[i] <= 0 && !lk[i]) { dist[i] = 0; q.push(i); }
     for (let h = 0; h < q.length; h++) {
       const i = q[h];
       for (const j of nb(i % cols, (i / cols) | 0)) if (dist[j] < 0) { dist[j] = dist[i] + 1; q.push(j); }
@@ -2399,7 +2411,8 @@
       const h = hv[i];
       // sea: flat surface, or (海の深さを反映) the sea floor relief — shelf high, basins & trenches low.
       // The coastal ring starts from a clear step above the sea so the land / sea boundary reads at a glance.
-      if (h <= 0) { TY[i] = 0; HT[i] = st.seaDepth ? Math.max(0.03, 0.36 + h * 0.95) : 0.16; }
+      if (lk[i]) { TY[i] = 3; HT[i] = h > 0 ? 0.9 + Math.pow(h, 1.05) * 17 : 0.5; } // lake: water prisms at z_lake
+      else if (h <= 0) { TY[i] = 0; HT[i] = st.seaDepth ? Math.max(0.03, 0.36 + h * 0.95) : 0.16; }
       else if (dist[i] <= 2) { TY[i] = 1; HT[i] = 0.68 + Math.min(h, 0.2) * 2.5 + (dist[i] - 1) * 0.14; }
       else { TY[i] = 2; HT[i] = 1.0 + Math.pow(h, 1.05) * 17; } // (H up to ZTOP/ZU = 1.8)
     }
@@ -2441,7 +2454,7 @@
     gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW);
     hexInfo = { cols, rows, totW, totH, HT, TY, S3 };
     tagVer = -1;
-    sysEl.innerHTML = `<b>TERRAIN ANALYSIS OS</b> &nbsp;v9.0<br>SECTOR ${D.seed.toString(16).toUpperCase().padStart(8, '0')} · HEX ${cols}×${rows} · ${D.Lx} KM<br>ELEV MODEL PLATES+ISOSTASY+DINF+DELTARCM · LAT ${D.phiC.toFixed(1)}N<br>MONTH ${mi() < 12 ? String(mi() + 1).padStart(2, '0') : 'ANNUAL'} · SNOW CELLS MARKED · SEA ${st.seaDepth ? 'BATHYMETRY' : 'FLAT'}<br>MMB / SHIFT+DRAG: PAN FOCUS`;
+    sysEl.innerHTML = `<b>TERRAIN ANALYSIS OS</b> &nbsp;v10.0<br>SECTOR ${D.seed.toString(16).toUpperCase().padStart(8, '0')} · HEX ${cols}×${rows} · ${D.Lx} KM<br>ELEV MODEL PLATES+ISOSTASY+DINF+DELTARCM · LAT ${D.phiC.toFixed(1)}N<br>MONTH ${mi() < 12 ? String(mi() + 1).padStart(2, '0') : 'ANNUAL'} · SNOW CELLS MARKED · SEA ${st.seaDepth ? 'BATHYMETRY' : 'FLAT'}<br>MMB / SHIFT+DRAG: PAN FOCUS`;
   }
   // floating labels follow the shared place list (rebuilt whenever a name is added / edited / moved)
   function hexTags() {
