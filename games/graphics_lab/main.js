@@ -78,7 +78,9 @@
         const out = document.createElement('output');
         const fmt = () => (out.textContent = (c.fmt ? c.fmt(c.value) : c.value));
         fmt();
-        inp.oninput = () => { c.value = +inp.value; fmt(); s.set(c.key, c.value); };
+        // commit:true → heavy re-bakes only when the thumb is released
+        inp.oninput = () => { c.value = +inp.value; fmt(); if (!c.commit) s.set(c.key, c.value); };
+        if (c.commit) inp.onchange = () => s.set(c.key, c.value);
         wrap.append(inp, out);
         row.appendChild(wrap);
       } else if (c.type === 'button') {

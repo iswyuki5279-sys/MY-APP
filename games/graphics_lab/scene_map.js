@@ -5,7 +5,7 @@
   'use strict';
   const { clamp, smooth, css, mix3, bilerp, hash2 } = Lab;
   const GW = 384, GH = 288, N = GW * GH;
-  const st = { style: 'old', vres: 'mid', terrain: 'random', relief: 1 };
+  const st = { style: 'old', vres: 'mid', terrain: 'random', relief: 1, mount: 0.45, wet: 0.5, temp: 0.5 };
 
   let host, cv2, c2, glcv, gl = null, W = 0, H = 0, dpr = 1;
   let rect = { x: 0, y: 0, w: 1, h: 1 }, k = 1; // device px per cell
@@ -15,10 +15,13 @@
 
   const scene = {
     id: 'map', tab: '架空地図', name: '同一地形・3スタイル地図',
-    desc: '地形タイプ（孤島・大陸沿岸・半島と湾・群島・海峡）の大枠にリッジノイズで尾根と谷を刻んだ高度マップを1つ生成。窪地を埋めて湖を作り、最急降下＋流量累積で河川を合流させ（流量で川幅が変化）、川筋を侵食して谷を掘り、緩傾斜の平地でだけ蛇行、大河の河口にはデルタと湿地。植生は標高×湿潤度（水辺からの距離＋気候ノイズ）、急斜面は岩肌。街は低地・緩傾斜の河口・合流点・入り江を優先。古地図／戦術衛星写真はホイールでカーソル中心ズーム・ドラッグでパン、3Dヘックスはドラッグで回転・ホイール/ピンチでズーム、スライダーで起伏の強さを調整。',
+    desc: '地形タイプ（孤島・大陸沿岸・半島と湾・群島・海峡）の大枠にリッジノイズで尾根と谷を刻んだ高度マップを1つ生成。窪地を埋めて湖を作り、最急降下＋流量累積で河川を合流させ（流量で川幅が変化）、川筋を侵食して谷を掘り、緩傾斜の平地でだけ蛇行、大河の河口にはデルタと湿地。航空写真は標高×湿潤度×傾斜×気温で6バイオーム（平原・密林・砂漠・湿地・岩山・雪山/氷河）を描き分け、山岳率・湿潤度・気温スライダーで比率を変えられます（離すと再ベイク）。街は低地・緩傾斜の河口・合流点・入り江を優先。古地図／戦術衛星写真はホイールでカーソル中心ズーム・ドラッグでパン、3Dヘックスはドラッグで回転・ホイール/ピンチでズーム、スライダーで起伏の強さを調整。',
     controls: [
       { type: 'select', key: 'style', label: 'スタイル', value: 'old', options: [['old', '古い西洋の地図'], ['aerial', '航空写真'], ['hex', '3Dヘックス']] },
       { type: 'select', key: 'terrain', label: '地形タイプ', value: 'random', options: [['random', 'ランダム'], ['island', '孤島'], ['coast', '大陸沿岸'], ['bay', '半島・湾'], ['archi', '群島'], ['strait', '海峡']] },
+      { type: 'range', key: 'mount', label: '山岳率（平坦 ↔ 険しい）', value: 0.45, min: 0, max: 1, step: 0.05, commit: true, fmt: (v) => (v < 0.3 ? '平坦' : v < 0.65 ? '標準' : '険しい') },
+      { type: 'range', key: 'wet', label: '湿潤度（乾燥・砂漠 ↔ 多雨・密林）', value: 0.5, min: 0, max: 1, step: 0.05, commit: true, fmt: (v) => (v < 0.3 ? '乾燥' : v < 0.7 ? '標準' : '多雨') },
+      { type: 'range', key: 'temp', label: '気温（寒冷・雪原 ↔ 温暖）', value: 0.5, min: 0, max: 1, step: 0.05, commit: true, fmt: (v) => (v < 0.3 ? '寒冷' : v < 0.7 ? '温帯' : '温暖') },
       { type: 'button', label: '⤢ 表示リセット（等倍）', action: () => resetView() },
       { type: 'range', key: 'relief', label: '3D 起伏の強さ', value: 1, min: 0.2, max: 2.5, step: 0.05, fmt: (v) => '×' + v.toFixed(2) },
       { type: 'select', key: 'vres', label: '3D解像度', value: 'mid', options: [['lo', '粗'], ['mid', '中'], ['hi', '細']] },
@@ -64,9 +67,16 @@
     set(key, v) {
       st[key] = v;
       if (key === 'relief') return;
-      if (key === 'terrain') {
+      if (key === 'wet' || key === 'temp') {
+        // biomes only: re-bake the aerial photo (the old map / hex do not depend on them)
+        delete cache.aerial;
+        needDraw = true;
+        if (st.style === 'aerial') Lab.busy(ensureStyle);
+        return;
+      }
+      if (key === 'terrain' || key === 'mount') {
         Lab.busy(() => {
-          D = genTerrain(seedNow, v);
+          D = genTerrain(seedNow, st.terrain);
           voxDirty = true;
           for (const kk in cache) delete cache[kk];
           ensureStyle();
@@ -236,14 +246,15 @@
         const rid = n2.ridged(u * 3.4 + wx * 0.25, v * 3.4 + wy * 0.25, 5);
         const base = e * 0.85 + shape(u, v, n2.fbm(u * 2.2 + 3, v * 2.2, 3));
         // ridges & valleys: crest lines only inside the land mass, squared for sharp spines
-        Hm[y * GW + x] = base + rid * rid * 0.7 * smooth(0.06, 0.45, base) + rid * 0.1 * smooth(0, 0.2, base);
+        Hm[y * GW + x] = base + rid * rid * (0.3 + 0.8 * st.mount) * smooth(0.06, 0.45, base) + rid * 0.1 * smooth(0, 0.2, base);
       }
     const LANDF = { island: 0.42, coast: 0.5, bay: 0.5, archi: 0.27, strait: 0.6 }[type];
     const sorted = Float32Array.from(Hm).sort();
     const thr = sorted[Math.floor(N * (1 - LANDF))], mx = sorted[N - 1], mn = sorted[0];
     for (let i = 0; i < N; i++) {
       const h = Hm[i] - thr;
-      Hm[i] = h > 0 ? Math.pow(h / (mx - thr), 1.15) : h / (thr - mn);
+      // elevation curve (山岳率): a high exponent flattens the lowlands into broad plains
+      Hm[i] = h > 0 ? Math.pow(h / (mx - thr), 2.3 - 1.75 * st.mount) : h / (thr - mn);
     }
     if (type === 'archi') for (let i = 0; i < N; i++) if (Hm[i] > 0) Hm[i] *= 0.62;
     if (type === 'island' || type === 'archi')
@@ -1141,8 +1152,8 @@
     const img = c.createImageData(MW, MH), d = img.data, inv = 1 / k;
     const Ll = Math.hypot(-0.5, -0.62, 0.6), lx = -0.5 / Ll, ly = -0.62 / Ll, lz = 0.6 / Ll;
     const Z = 20;
-    const OLIVE = [76, 84, 52], DRY = [136, 122, 88], FOREST = [46, 58, 34], SAND = [150, 138, 106];
-    const ROCKD = [82, 72, 60], ROCKL = [128, 120, 108], SNOW = [178, 182, 186];
+    const GRASS_A = [128, 124, 82], GRASS_B = [96, 108, 60], DES_A = [146, 124, 86], DES_B = [176, 156, 114], MUD = [62, 58, 42], FOREST = [46, 58, 34], SAND = [150, 138, 106];
+    const ROCKD = [82, 72, 60], ROCKL = [128, 120, 108], SNOW = [196, 200, 204], ICE = [168, 194, 212];
     const DEEP = [10, 19, 30], MIDW = [16, 30, 44], SHAL = [32, 50, 56], COAST = [52, 68, 64];
     const ROOF = [[118, 114, 108], [128, 102, 88], [146, 140, 130], [94, 94, 98], [160, 154, 142]];
     const FIELD = [[92, 100, 62], [132, 120, 82], [108, 94, 70], [86, 98, 60], [142, 132, 94]];
@@ -1170,26 +1181,41 @@
         if (h > 0) {
           const m = bl(D.M), gxv = bl(D.GX), gyv = bl(D.GY), sl = Math.hypot(gxv, gyv) * 60;
           const hh = h + m1 * 0.03;
-          const dry = smooth(0.47, 0.35, m + m1 * 0.18);
-          mx(OLIVE, DRY, dry);
-          const rip = Math.sin(px * 0.55 + py * 0.22 + m1 * 14) * 0.5 + 0.5;
-          const tone = (0.9 + gr * 0.12) * (1 + dry * (rip - 0.5) * 0.1);
-          col[0] *= tone; col[1] *= tone; col[2] *= tone;
+          // --- environment: moisture offset (湿潤度) and temperature (気温: elevation + latitude + offset)
+          const mm = clamp(m + (st.wet - 0.5) * 0.7, 0, 1);
+          const T = 1 - hh - (1 - gy / GH) * 0.25 + (st.temp - 0.5) * 0.8 + m1 * 0.04;
           const u = bl(D.U) + m1 * 0.1;
           const ci = D.CI[i], ct = cities[ci];
-          const forest = smooth(0.535, 0.552, m + m1 * 0.26) * (1 - smooth(0.44, 0.47, hh)) * (1 - smooth(1.0, 1.35, sl)) * (1 - smooth(0.12, 0.2, u));
+          const rip = Math.sin(px * 0.55 + py * 0.22 + m1 * 14) * 0.5 + 0.5;
+          // (1) plains / grassland: khaki ↔ yellow-green, patchy turf + faint parcels that follow the contours
+          const pq = hash2(Math.floor((m1 + 1) * 4.5), Math.floor(h * 40 + m1 * 3));
+          mx(GRASS_A, GRASS_B, clamp(0.5 + (mm - 0.5) * 1.6 + (pq - 0.5) * 0.35, 0, 1));
+          const parcel = (h * 90 + m1 * 2.2) % 1 < 0.05 ? 0.9 : 1;
+          const tone = (0.9 + gr * 0.12) * parcel * (0.95 + pq * 0.1);
+          col[0] *= tone; col[1] *= tone; col[2] *= tone;
+          // (3) dry land / desert: ochre & sand with ripples and dry strata
+          const desert = smooth(0.4, 0.29, mm + m1 * 0.15);
+          if (desert > 0) {
+            const t = clamp(rip * 0.5 + (strata[ti] * 0.5 + 0.5) * 0.3 + gr * 0.2, 0, 1), cr = 1 - crack[ti] * 0.18 * desert;
+            mc([(DES_A[0] + (DES_B[0] - DES_A[0]) * t) * cr, (DES_A[1] + (DES_B[1] - DES_A[1]) * t) * cr, (DES_A[2] + (DES_B[2] - DES_A[2]) * t) * cr], desert);
+          }
+          // (2) deep forest: dense high-frequency canopy where it is wet enough and not too high/steep
+          const forest = smooth(0.56, 0.6, mm + m1 * 0.22) * (1 - smooth(0.5, 0.56, hh)) * (1 - smooth(1.0, 1.35, sl)) * (1 - smooth(0.12, 0.2, u)) * smooth(0.3, 0.4, T);
           if (forest > 0) {
             const cn = canopy[ti] * 0.8 + canopy[rb2 | ((px * 2 + 7) & 255)] * 0.2;
             const f = 0.38 + 0.9 * cn;
             mc([FOREST[0] * f, FOREST[1] * f, FOREST[2] * f], forest);
           }
-          const wet = bl(D.WET);
+          // (4) wetland / flood plain: dark mud with small pools
+          const wet = Math.max(bl(D.WET) * (0.4 + st.wet * 1.2), smooth(0.9, 0.97, mm) * (1 - smooth(0.03, 0.08, h)) * (1 - smooth(0.3, 0.6, sl)));
           if (wet > 0.05) {
             const pool = smooth(0.25, 0.45, m1 + gr * 0.18 + wet * 0.3);
-            const mc0 = [58 * (0.85 + gr * 0.2), 68 * (0.85 + gr * 0.2), 46 * (0.85 + gr * 0.2)];
-            mc(mc0, smooth(0.05, 0.4, wet));
-            mc([22, 36, 40], pool * smooth(0.3, 0.7, wet));
+            mc([MUD[0] * (0.85 + gr * 0.2), MUD[1] * (0.85 + gr * 0.2), MUD[2] * (0.85 + gr * 0.2)], smooth(0.05, 0.4, wet));
+            mc([24, 34, 36], pool * smooth(0.3, 0.7, wet));
           }
+          // cold steppe / tundra fringe
+          const cold = smooth(0.4, 0.27, T);
+          if (cold > 0) mc([124 * (0.9 + gr * 0.1), 124 * (0.9 + gr * 0.1), 110 * (0.9 + gr * 0.1)], cold * 0.6);
           const farm = smooth(0.05, 0.12, u) * (1 - smooth(0.3, 0.42, u)) * (1 - forest);
           if (farm > 0.01 && ct) {
             const ca = Math.cos(ct.ang), sa = Math.sin(ct.ang);
@@ -1215,15 +1241,20 @@
             }
             mc(uc, urb);
           }
-          const rock = Math.max(smooth(0.43, 0.46, hh + sl * 0.1 + m1 * 0.04), smooth(0.85, 1.25, sl + m1 * 0.15));
+          // (5) rocky mountains: high ground or steep slopes
+          const rock = Math.max(smooth(0.5, 0.54, hh + sl * 0.1 + m1 * 0.04), smooth(0.85, 1.25, sl + m1 * 0.15));
           if (rock > 0) {
             const rv = strata[ti] * 0.5 + 0.5, cr = 1 - crack[ti] * 0.32;
             const t = clamp(rv * 0.55 + gr * 0.2 + 0.2, 0, 1);
             mc([(ROCKD[0] + (ROCKL[0] - ROCKD[0]) * t) * cr, (ROCKD[1] + (ROCKL[1] - ROCKD[1]) * t) * cr, (ROCKD[2] + (ROCKL[2] - ROCKD[2]) * t) * cr], rock);
           }
-          const snow = smooth(0.735, 0.75, hh + m1 * 0.05 + gr * 0.012 - sl * 0.09);
-          if (snow > 0) mc([SNOW[0] * (0.93 + gr * 0.06), SNOW[1] * (0.93 + gr * 0.06), SNOW[2] * (0.93 + gr * 0.06)], snow);
-          const beach = (1 - smooth(0.007, 0.013, h + m1 * 0.004)) * (1 - urb);
+          // (6) snow & glacier: driven by the temperature field (snow line follows 気温)
+          const snow = smooth(0.22, 0.17, T + gr * 0.012 + sl * 0.03);
+          if (snow > 0) {
+            const ice = smooth(0.1, 0.0, T + m1 * 0.03);
+            mc([SNOW[0] + (ICE[0] - SNOW[0]) * ice, SNOW[1] + (ICE[1] - SNOW[1]) * ice, SNOW[2] + (ICE[2] - SNOW[2]) * ice].map((v) => v * (0.93 + gr * 0.06)), snow);
+          }
+          const beach = (1 - smooth(0.8, 1.7, bl(D.LD) + m1 * 0.7)) * (1 - smooth(0.02, 0.06, h)) * (1 - urb);
           if (beach > 0) mc([SAND[0] * (1 + (rip - 0.5) * 0.12 + gr * 0.05), SAND[1] * (1 + (rip - 0.5) * 0.12), SAND[2] * (1 + (rip - 0.5) * 0.12)], beach);
           // relief: macro gradient + micro bump from detail textures
           const bump = 0.8 + rock * 3.2;
