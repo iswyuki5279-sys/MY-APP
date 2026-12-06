@@ -59,7 +59,7 @@
 
   const scene = {
     id: 'map', tab: '架空地図', name: '気候・地形・植生シミュレーター',
-    desc: '7段階の物理シミュレーション：①プレート運動（造山帯・海溝・火山弧・地溝帯・断層）と火山、ダイナミック地形、岩石硬度Rと多段ドメインワーピング・構造方向の異方性ノイズによる台地・盆地・複雑な海岸線（図幅の外側25%にも同じシードの地形を延長した広域グリッド） ②12か月の大域季節風 ③12か月の海流（西岸強化の暖流・寒流＋前月の風によるエクマン輸送と沿岸湧昇） ④12か月の局所気温・局所気流 ⑤広域での水蒸気輸送と降水（暖流で多雨、寒流で乾燥・海霧、地形性降雨と雨陰） ⑥河川侵食と堆積で源流から河口まで：谷底平野・河岸段丘・扇状地・氾濫平野・自然堤防・後背湿地・旧河道（三日月湖）・三角州・海岸砂丘、リアス・海食崖・砂嘴/潟湖。川幅 W∝Q^3/8 S^-3/16 をメートル実寸で描画（拡大で中州）、川幅に応じた土壌水分の浸透、海岸線で厳密に切断した河口 ⑦乾燥指数と12か月の植生。航空写真のホバーで地形特記（火山・断層・台地・盆地・河岸段丘・自然堤防・海岸砂丘など）。標高・水深の重畳（−4000〜+4000 m）を自動判定。3Dヘックスは左ドラッグ回転・ホイールズーム・中ボタン（またはShift+左）ドラッグで焦点移動。',
+    desc: '7段階の物理シミュレーション：①プレート運動（非対称な造山帯・海溝・火山弧・地溝帯・断層）と火山、安定陸塊（クラトン）の広い低地と造山帯の二極化・チベット型高原・前縁盆地（最高7200 m、tanhソフトクランプ）、ダイナミック地形、岩石硬度Rと多段ドメインワーピング・構造方向の異方性ノイズによる台地・盆地・複雑な海岸線（図幅の外側25%にも同じシードの地形を延長した広域グリッド） ②12か月の大域季節風 ③12か月の海流（西岸強化の暖流・寒流＋前月の風によるエクマン輸送と沿岸湧昇） ④12か月の局所気温・局所気流 ⑤広域での水蒸気輸送と降水（暖流で多雨、寒流で乾燥・海霧、地形性降雨と雨陰） ⑥D∞流向（Tarboton）と流線で自然な合流角の河道、河川侵食と堆積で源流から河口まで：谷底平野・河岸段丘・扇状地・氾濫平野・自然堤防・後背湿地・旧河道（三日月湖）・網状流路（Murray–Paolaセルモデル）・三角州の分流網（簡易DeltaRCM）・エスチュアリー（Savenije漏斗を河床まで掘り込み海と接続）・海岸砂丘、リアス・海食崖・砂嘴/潟湖。川幅 W∝Q^3/8 S^-3/16 をメートル実寸で描画（拡大で中州）、川幅に応じた土壌水分の浸透、海岸線で厳密に切断した河口 ⑦乾燥指数と12か月の植生。航空写真のホバーで地形特記（火山・断層・台地・盆地・河岸段丘・自然堤防・海岸砂丘など）。標高・水深の重畳（−7000〜+7200 m）を自動判定。3Dヘックスは左ドラッグ回転・ホイールズーム・中ボタン（またはShift+左）ドラッグで焦点移動。',
     controls,
     _dbg: () => ({ D, view, det, places, rect, runs: (FS) => riverRuns(FS || D, riverZ(FS || D), FS ? FS.x0 : 0, FS ? FS.y0 : 0, FS ? FS.w * FS.cs : GW, FS ? FS.h * FS.cs : GH) }), // inspection hook (tests / console)
     init(stage) {
@@ -608,21 +608,22 @@
       if (!r._bb) { let a = 1e9, b = 1e9, cc = -1e9, d = -1e9; for (const p of r) { if (p[0] < a) a = p[0]; if (p[0] > cc) cc = p[0]; if (p[1] < b) b = p[1]; if (p[1] > d) d = p[1]; } r._bb = [a, b, cc, d]; }
       const bb = r._bb;
       if (bb[2] < X0 - 30 || bb[0] > X1 + 30 || bb[3] < Y0 - 30 || bb[1] > Y1 + 30) continue; // (margin: flares / deltas)
-      let cur = zAt(r[0][0], r[0][1]) > TH ? { pts: [r[0].slice(0, 4)] } : null;
+      let cur = zAt(r[0][0], r[0][1]) > TH ? { pts: [r[0].slice(0, 5)] } : null;
       for (let i = 1; i < r.length; i++) {
         const a = r[i - 1], b = r[i];
-        if (!cur) { if (zAt(b[0], b[1]) > TH) cur = { pts: [b.slice(0, 4)] }; continue; }
+        if (!cur) { if (zAt(b[0], b[1]) > TH) cur = { pts: [b.slice(0, 5)] }; continue; }
         const L = Math.hypot(b[0] - a[0], b[1] - a[1]), ns = Math.min(24, Math.max(1, Math.ceil(L / step)));
         let hit = -1;
         for (let k = 1; k <= ns; k++) {
           const t = k / ns;
           if (zAt(a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t) <= TH) { hit = k; break; }
         }
-        if (hit < 0) { cur.pts.push(b.slice(0, 4)); continue; }
+        if (hit < 0) { cur.pts.push(b.slice(0, 5)); continue; }
         let lo = (hit - 1) / ns, hi = hit / ns;
         for (let q = 0; q < 6; q++) { const m = (lo + hi) / 2; if (zAt(a[0] + (b[0] - a[0]) * m, a[1] + (b[1] - a[1]) * m) > TH) lo = m; else hi = m; }
         const ex = a[0] + (b[0] - a[0]) * lo, ey = a[1] + (b[1] - a[1]) * lo;
-        cur.pts.push([ex, ey, b[2], b[3]]);
+        cur.pts.push([ex, ey, b[2], b[3], b[4] || 0]);
+        if (r.ce) cur.tail = r.ce[i] + Math.hypot(b[0] - ex, b[1] - ey); // channel length still to the true mouth
         const ci = clamp(Math.round(a[1] + (b[1] - a[1]) * hi), 0, GH - 1) * GW + clamp(Math.round(a[0] + (b[0] - a[0]) * hi), 0, GW - 1);
         cur.sea = !D.lake[ci];
         if (cur.pts.length > 1) runs.push(cur);
@@ -644,44 +645,82 @@
     const Wm = e[2], o = e[3];
     if (o < 2 && Wm < 25) return;
     const dl = new Float32Array(n);
+    dl[n - 1] = (run.tail || 0) * kmU; // measured from the river's real mouth (estuary carved in the detail grid)
     for (let i = n - 2; i >= 0; i--) dl[i] = dl[i + 1] + Math.hypot(p[i + 1][0] - p[i][0], p[i + 1][1] - p[i][1]) * kmU;
-    const isDelta = S.samp(D.delta, GW, GH, e[0], e[1]) > 0.25 && o >= 3;
-    const Le = Math.max(2500, 9 * Wm); // estuary convergence length (m)
+    // a DeltaRCM delta at this mouth? (its distributary network is drawn from the simulation, not here)
+    const isDelta = (D.deltas || []).some((d) => Math.hypot(d.mx - e[0], d.my - e[1]) < 4);
+    const Le = Math.max(6000, 25 * Wm); // estuary convergence length (m)
     run.flare = new Float32Array(n).fill(1);
     run.mix = new Float32Array(n);
     for (let i = 0; i < n; i++) {
-      run.flare[i] = 1 + (isDelta ? 0.4 : 1.9) * Math.exp(-dl[i] / (Le * 0.3));
+      // Savenije (2005): W(x) = W_r + (W_m − W_r)·exp(−x / L_b), W_m ≈ 2.9 W_r (the same funnel is carved into the bed)
+      run.flare[i] = 1 + (isDelta ? 0.25 : 1.9) * Math.exp(-dl[i] / (Le * 0.3));
       run.mix[i] = 0.75 * smooth(Le * 1.3, 0, dl[i]);
     }
-    if (!isDelta) return;
-    // distributaries from the delta apex (≈ 22 W upstream, ≥ 3 km), fanning ±40° around the mouth direction
-    const Ld = Math.max(3000, 22 * Wm) / kmU;
-    let ai = n - 1;
-    while (ai > 0 && dl[ai] < Ld * kmU) ai--;
-    const A = p[ai], dx = e[0] - A[0], dy = e[1] - A[1], dL = Math.hypot(dx, dy) || 1;
-    const base = Math.atan2(dy, dx), h0 = Math.abs(Math.sin(A[0] * 12.9898 + A[1] * 78.233) * 43758.5453) % 1;
-    const nb = 2 + Math.floor(h0 * 3);
-    run.delta = [];
-    for (let k = 0; k < nb; k++) {
-      const ang = base + (k / Math.max(1, nb - 1) - 0.5) * 1.4 + (h0 - 0.5) * 0.3;
-      const br = [[A[0], A[1]]];
-      let x = A[0], y = A[1], a = ang;
-      const sl = (dL * 1.25) / 14;
-      for (let s = 0; s < 40; s++) {
-        a += Math.sin(s * 1.7 + k * 3.1 + h0 * 9) * 0.12;
-        x += Math.cos(a) * sl; y += Math.sin(a) * sl;
-        if (zAt(x, y) <= TH) {
-          // finish exactly at the shoreline
-          let lo = 0, hi = 1;
-          const px = br[br.length - 1][0], py = br[br.length - 1][1];
-          for (let q = 0; q < 6; q++) { const m = (lo + hi) / 2; if (zAt(px + (x - px) * m, py + (y - py) * m) > TH) lo = m; else hi = m; }
-          br.push([px + (x - px) * lo, py + (y - py) * lo]);
-          break;
-        }
-        br.push([x, y]);
-        if (s === 39) br.length = 0;
+  }
+  // local-frame helpers: braid reach (axis + normals, cells across) and delta grid (origin, axis) → base coords
+  function drawBraids(c, X, Y, mpx, pc, cold, winter) {
+    for (const B of D.braids || []) {
+      const cpx = B.c * pc; // px per local cell
+      if (B.Bw * pc < 3) continue; // narrower than a few pixels: the single channel line already shows it
+      const { ax, ay, nx, ny, NX, NY, wet } = B;
+      const P = (x, y) => { const o = (x - NX / 2) * B.c; return [X(ax[y] + nx[y] * o), Y(ay[y] + ny[y] * o)]; };
+      // braid plain: bare gravel / sand between the threads (vegetated only at the margins)
+      c.lineCap = 'round';
+      c.beginPath();
+      for (let y = 0; y < NY; y++) { const xx = X(ax[y]), yy = Y(ay[y]); y ? c.lineTo(xx, yy) : c.moveTo(xx, yy); }
+      c.strokeStyle = 'rgba(120,124,96,0.35)'; c.lineWidth = B.Bw * pc * 1.08; c.stroke();
+      c.strokeStyle = 'rgba(158,150,124,0.9)'; c.lineWidth = B.Bw * pc * 0.86; c.stroke();
+      if (cpx < 0.3) continue;
+      const ice = winter && cold(ax[0], ay[0]);
+      for (const lv of [1, 2]) {
+        c.fillStyle = ice ? 'rgba(176,194,206,0.9)' : lv === 2 ? 'rgb(24,42,50)' : 'rgba(46,66,70,0.75)';
+        c.beginPath();
+        for (let y = 0; y < NY - 1; y++)
+          for (let x = 0; x < NX; x++) {
+            if (wet[y * NX + x] < lv) continue;
+            const a = P(x - 0.55, y), b = P(x + 0.55, y), d2 = P(x + 0.55, y + 1), e = P(x - 0.55, y + 1);
+            c.moveTo(a[0], a[1]); c.lineTo(b[0], b[1]); c.lineTo(d2[0], d2[1]); c.lineTo(e[0], e[1]); c.closePath();
+          }
+        c.fill();
       }
-      if (br.length > 2) { br.w = Wm * 0.28; run.delta.push(br); }
+    }
+  }
+  function drawDeltas(c, X, Y, mpx, pc, zAt, rgb, SHAL) {
+    for (const Dl of D.deltas || []) {
+      const { mx, my, dx, dy, cu, NG, IV0, land, links, W } = Dl;
+      const px = -dy, py = dx;
+      const cpx = cu * pc;
+      if (cpx < 0.35) continue;
+      // fixed sub-cell offset per local cell (≤ 0.3 cell) so neither lobes nor channels look grid-aligned
+      const jx = (u, v) => (hash2(u * 7 + 3, v * 13 + 1) - 0.5) * 0.6, jy = (u, v) => (hash2(u * 11 + 5, v * 3 + 9) - 0.5) * 0.6;
+      const BX = (u, v) => mx + dx * (v - IV0) * cu + px * (u - NG / 2) * cu, BY = (u, v) => my + dy * (v - IV0) * cu + py * (u - NG / 2) * cu;
+      const PJ = (u, v) => { const uu = u + jx(u, v), vv = v + jy(u, v); return [X(BX(uu, vv)), Y(BY(uu, vv))]; };
+      // new land of the lobes (beyond the base shoreline) and submerged mouth bars, as overlapping discs
+      for (const [lv, col, rr] of [[1, 'rgba(150,146,112,0.35)', 0.8], [2, 'rgba(86,98,62,0.95)', 0.78]]) {
+        c.fillStyle = col;
+        c.beginPath();
+        for (let v = IV0; v < NG; v++)
+          for (let u = 0; u < NG; u++) {
+            if (land[v * NG + u] !== lv) continue;
+            if (lv === 2 && zAt(BX(u, v), BY(u, v)) > 0.0005) continue; // already land on the drawn relief
+            const [qx, qy] = PJ(u, v), r = Math.max(0.6, cpx * rr);
+            c.moveTo(qx + r, qy); c.arc(qx, qy, r, 0, Math.PI * 2);
+          }
+        c.fill();
+      }
+      // distributary links (share f of the parcels → width W·√f), sandy levees under the water
+      c.lineCap = c.lineJoin = 'round';
+      for (const pass of [0, 1]) {
+        for (let k = 0; k < links.length; k += 5) {
+          const f = links[k + 4], w = Math.max(0.5, W * Math.sqrt(f) * mpx);
+          const a = PJ(links[k], links[k + 1]), b = PJ(links[k + 2], links[k + 3]);
+          c.beginPath(); c.moveTo(a[0], a[1]); c.lineTo(b[0], b[1]);
+          if (pass === 0) { c.strokeStyle = 'rgba(160,150,112,0.5)'; c.lineWidth = w + Math.min(6, 1 + w * 0.6); }
+          else { c.strokeStyle = rgb(SHAL, 0.25 + 0.4 * (1 - f)); c.lineWidth = w; }
+          c.stroke();
+        }
+      }
     }
   }
   function* renderAerialGen(FS, app, cv, rx0, ry0, rw, rh, isDetail, sliced) {
@@ -900,6 +939,11 @@
           const ax = X(p[i - 1][0]), ay = Y(p[i - 1][1]), bx = X(p[i][0]), by = Y(p[i][1]);
           if (Math.max(ax, bx) < -40 || Math.min(ax, bx) > MW + 40 || Math.max(ay, by) < -40 || Math.min(ay, by) > MH + 40) continue;
           const fl = run.flare ? run.flare[i] : 1, w = wpx(p[i][2], p[i][3]) * fl;
+          if (pass >= 1 && pass <= 3 && p[i][4] >= 2 && p[i - 1][4] >= 2) {
+            // braided reach: the Murray–Paola threads replace the single channel once the plain is a few px wide
+            const B = D.braids[p[i][4] - 2];
+            if (B && B.Bw * pc >= 3 && B.c * pc >= 0.3) continue;
+          }
           if (pass === 0) {
             // floodplain belt: width grows with discharge and with flatness (≈ 2 W in gorges, ≈ 15 W on plains)
             const sl = slopeAt(p[i][0], p[i][1]);
@@ -952,18 +996,11 @@
           c.beginPath(); c.moveTo(ax, ay); c.lineTo(bx, by); c.stroke();
           c.globalAlpha = 1;
         }
-        if (pass === 4 && run.delta) {
-          // delta: braided distributaries spreading from the apex, separated by sand / mud bars
-          for (const b of run.delta) {
-            c.beginPath();
-            b.forEach((q, i) => (i ? c.lineTo(X(q[0]), Y(q[1])) : c.moveTo(X(q[0]), Y(q[1]))));
-            const w = Math.max(0.6, b.w * mpx);
-            c.strokeStyle = 'rgba(150,140,104,0.6)'; c.lineWidth = w + 2.4; c.stroke();
-            c.strokeStyle = rgb(SHAL, 0.35); c.lineWidth = w; c.stroke();
-          }
-        }
       }
     }
+    // braided reaches (Murray–Paola cells) and delta distributary networks (DeltaRCM), drawn in their local frames
+    drawBraids(c, X, Y, mpx, pc, cold, winter);
+    drawDeltas(c, X, Y, mpx, pc, zAt, rgb, SHAL);
     if (FS.streams) {
       for (const r of FS.streams) {
         // detail tributaries: clipped at the coast as well
@@ -1652,7 +1689,7 @@
     wind: [[0, [30, 40, 150]], [2, [40, 120, 220]], [4, [60, 200, 226]], [6, [70, 196, 96]], [8, [236, 222, 64]], [11, [236, 130, 40]], [14, [214, 40, 40]], [18, [150, 30, 170]]],
     sst: [[-5, [24, 60, 170]], [-3, [60, 130, 220]], [-1, [170, 210, 236]], [0, [236, 236, 230]], [1, [246, 206, 160]], [3, [234, 120, 60]], [5, [180, 30, 40]]],
     // hypsometric tints on land (green lowland → yellow → brown → white summits) and bathymetric blues at sea
-    elev: [[-4000, [10, 18, 66]], [-2500, [18, 42, 112]], [-1200, [30, 78, 156]], [-400, [56, 124, 194]], [-120, [104, 176, 220]], [-1, [170, 220, 236]], [0, [58, 132, 72]], [200, [112, 168, 84]], [600, [206, 204, 112]], [1200, [196, 150, 82]], [2000, [148, 100, 62]], [3000, [176, 166, 156]], [4000, [250, 250, 252]]],
+    elev: [[-7000, [6, 10, 44]], [-5000, [10, 20, 72]], [-3000, [18, 44, 116]], [-1500, [30, 80, 158]], [-500, [56, 124, 194]], [-150, [104, 176, 220]], [-1, [170, 220, 236]], [0, [58, 132, 72]], [150, [96, 160, 80]], [400, [150, 186, 96]], [800, [210, 206, 116]], [1500, [204, 160, 88]], [2500, [160, 108, 64]], [3500, [128, 92, 70]], [4500, [168, 158, 150]], [5800, [214, 212, 212]], [7200, [252, 252, 254]]],
     stress: [[-1.2, [40, 90, 200]], [-0.4, [140, 180, 230]], [0, [208, 204, 196]], [0.5, [236, 160, 110]], [1.4, [170, 30, 30]]],
   };
   function ramp(stops, v, out) {
@@ -1678,7 +1715,7 @@
         const i = y * w + x, land = FS.H[i] > 0, lake = FS.lakeF[i] > 0.5;
         const bx = x0 + (x + 0.5) * cs - 0.5, by = y0 + (y + 0.5) * cs - 0.5;
         let a = 255;
-        if (layer === 'elev') ramp(RAMP.elev, FS.H[i] * S.ZMAX, col);
+        if (layer === 'elev') ramp(RAMP.elev, FS.H[i] * S.ZU, col);
         else if (layer === 'temp') ramp(RAMP.temp, m < 12 ? FS.Ts[m][i] : FS.Tann[i], col);
         else if (layer === 'precip') { if (land || lake) ramp(m < 12 ? RAMP.precipM : RAMP.precip, m < 12 ? FS.Ps[m][i] : FS.Pann[i], col); else { ramp(m < 12 ? RAMP.precipM : RAMP.precip, m < 12 ? FS.Ps[m][i] : FS.Pann[i], col); a = 150; } }
         else if (layer === 'ai') { if (land) ramp(RAMP.ai, monthAI(FS, m, i), col); else { col[0] = 14; col[1] = 28; col[2] = 48; a = 120; } }
@@ -1732,7 +1769,7 @@
     c.lineJoin = c.lineCap = 'round';
     if (layer === 'elev') {
       // shoreline (0 m) and 1000 m contours on land / isobaths at sea
-      const iso = fsLines(FS, 'elev', () => ({ zero: Lab.contours(FS.H, FS.w, FS.h, 0), k: [-3000, -2000, -1000, -200, 1000, 2000, 3000].map((v) => Lab.contours(FS.H, FS.w, FS.h, v / S.ZMAX)) }));
+      const iso = fsLines(FS, 'elev', () => ({ zero: Lab.contours(FS.H, FS.w, FS.h, 0), k: [-6000, -5000, -4000, -3000, -2000, -1000, -200, 1000, 2000, 3000, 4000, 5000, 6000, 7000].map((v) => Lab.contours(FS.H, FS.w, FS.h, v / S.ZU)) }));
       c.strokeStyle = 'rgba(20,24,36,0.4)'; c.lineWidth = 0.8 * s;
       for (const L of iso.k) strokeFsLines(FS, L);
       c.strokeStyle = 'rgba(255,255,255,0.9)'; c.lineWidth = 1.2 * s;
@@ -1825,7 +1862,7 @@
     c.restore();
   }
   const LEG = {
-    elev: { title: '標高・水深（白線＝海岸線 0 m、細線＝1000 m 毎の等高線・等深線、−200 m ≈ 大陸棚外縁）', unit: 'm', stops: RAMP.elev, ticks: [-4000, -2000, -200, 0, 1000, 2000, 4000] },
+    elev: { title: '標高・水深（白線＝海岸線 0 m、細線＝1000 m 毎の等高線・等深線、−200 m ≈ 大陸棚外縁）', unit: 'm', stops: RAMP.elev, ticks: [-6000, -4000, -2000, 0, 2000, 4000, 6000, 7200] },
     temp: { title: '気温（白破線＝0℃線：凍結・雪線）', unit: '°C', stops: RAMP.temp, ticks: [-20, -10, 0, 10, 20, 30] },
     precip: { title: '降水量（茶破線＝雨陰：周辺平均の60%未満）', unit: 'mm', stops: RAMP.precip, ticks: [0, 400, 800, 1300, 2200, 3500] },
     precipM: { title: '降水量（茶破線＝雨陰：周辺平均の60%未満）', unit: 'mm', stops: RAMP.precipM, ticks: [0, 30, 60, 100, 170, 280, 450] },
@@ -1962,7 +1999,7 @@
 
   const serif = '"Palatino Linotype","Book Antiqua",Palatino,Georgia,"Times New Roman",serif';
   const sans = 'system-ui,-apple-system,"Hiragino Sans","Noto Sans JP",sans-serif';
-  const elevOf = (p) => Math.round(Math.max(0, S.samp(D.H, GW, GH, p.x, p.y)) * S.ZMAX);
+  const elevOf = (p) => Math.round(Math.max(0, S.samp(D.H, GW, GH, p.x, p.y)) * S.ZU);
   function drawPlaces() {
     const c = c2, s = dpr, sty = st.style;
     c.save();
@@ -2078,7 +2115,7 @@
     edit = { p, x: gx, y: gy };
     selPlace = p;
     const inp = editEl.querySelector('input'), sel = editEl.querySelector('select');
-    editEl.querySelector('.et').textContent = p ? '地名を編集' : `新しい地名（標高 ${Math.round(Math.max(0, S.samp(D.H, GW, GH, gx, gy)) * S.ZMAX)} m）`;
+    editEl.querySelector('.et').textContent = p ? '地名を編集' : `新しい地名（標高 ${Math.round(Math.max(0, S.samp(D.H, GW, GH, gx, gy)) * S.ZU)} m）`;
     inp.value = p ? p.name : '';
     sel.value = p ? p.kind : D.H[clamp(Math.round(gy), 0, GH - 1) * GW + clamp(Math.round(gx), 0, GW - 1)] > 0 ? 'town' : 'sea';
     editEl.querySelector('[data-a=del]').style.display = p ? '' : 'none';
@@ -2170,7 +2207,7 @@
     }
     const m = mi(), sp = (a) => S.samp(a, FS.w, FS.h, fx, fy);
     const i = clamp(Math.round(fy), 0, FS.h - 1) * FS.w + clamp(Math.round(fx), 0, FS.w - 1);
-    const z = sp(FS.H) * S.ZMAX, T = m < 12 ? sp(FS.Ts[m]) : sp(FS.Tann), P = m < 12 ? sp(FS.Ps[m]) : sp(FS.Pann);
+    const z = sp(FS.H) * S.ZU, T = m < 12 ? sp(FS.Ts[m]) : sp(FS.Tann), P = m < 12 ? sp(FS.Ps[m]) : sp(FS.Pann);
     const [u, v] = S.windAt(D, m, x, y), wsp = Math.hypot(u, v);
     const from = (Math.atan2(-u, v) * 180) / Math.PI; // direction the wind blows FROM (north = up)
     const dir = DIRS[Math.round((((from % 360) + 360) % 360) / 22.5) % 16];
@@ -2364,7 +2401,7 @@
       // The coastal ring starts from a clear step above the sea so the land / sea boundary reads at a glance.
       if (h <= 0) { TY[i] = 0; HT[i] = st.seaDepth ? Math.max(0.03, 0.36 + h * 0.95) : 0.16; }
       else if (dist[i] <= 2) { TY[i] = 1; HT[i] = 0.68 + Math.min(h, 0.2) * 2.5 + (dist[i] - 1) * 0.14; }
-      else { TY[i] = 2; HT[i] = 1.0 + Math.pow(h, 1.1) * 22; }
+      else { TY[i] = 2; HT[i] = 1.0 + Math.pow(h, 1.05) * 17; } // (H up to ZTOP/ZU = 1.8)
     }
     // major rivers become sunken channels of dark water cells
     const step = GW / cols / 1.5;
@@ -2387,7 +2424,7 @@
       data[o] = px[i] - totW / 2;
       data[o + 1] = pz[i] - totH / 2;
       data[o + 2] = HT[i];
-      let lum = TY[i] === 2 || TY[i] === 1 ? Math.pow(clamp(hv[i] / 0.8, 0, 1), 0.8) : TY[i] === 0 && st.seaDepth ? clamp(-hv[i] / 0.45, 0, 1) : 0;
+      let lum = TY[i] === 2 || TY[i] === 1 ? Math.pow(clamp(hv[i] / 1.3, 0, 1), 0.8) : TY[i] === 0 && st.seaDepth ? clamp(-hv[i] / 0.45, 0, 1) : 0;
       if (TY[i] === 2) {
         // seasonal snow cover lights the prism tops up
         const gx = (px[i] / totW) * GW - 0.5, gy = (pz[i] / totH) * GH - 0.5;
@@ -2404,7 +2441,7 @@
     gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW);
     hexInfo = { cols, rows, totW, totH, HT, TY, S3 };
     tagVer = -1;
-    sysEl.innerHTML = `<b>TERRAIN ANALYSIS OS</b> &nbsp;v8.0<br>SECTOR ${D.seed.toString(16).toUpperCase().padStart(8, '0')} · HEX ${cols}×${rows} · ${D.Lx} KM<br>ELEV MODEL PLATES+HARDNESS+STREAM POWER · LAT ${D.phiC.toFixed(1)}N<br>MONTH ${mi() < 12 ? String(mi() + 1).padStart(2, '0') : 'ANNUAL'} · SNOW CELLS MARKED · SEA ${st.seaDepth ? 'BATHYMETRY' : 'FLAT'}<br>MMB / SHIFT+DRAG: PAN FOCUS`;
+    sysEl.innerHTML = `<b>TERRAIN ANALYSIS OS</b> &nbsp;v9.0<br>SECTOR ${D.seed.toString(16).toUpperCase().padStart(8, '0')} · HEX ${cols}×${rows} · ${D.Lx} KM<br>ELEV MODEL PLATES+ISOSTASY+DINF+DELTARCM · LAT ${D.phiC.toFixed(1)}N<br>MONTH ${mi() < 12 ? String(mi() + 1).padStart(2, '0') : 'ANNUAL'} · SNOW CELLS MARKED · SEA ${st.seaDepth ? 'BATHYMETRY' : 'FLAT'}<br>MMB / SHIFT+DRAG: PAN FOCUS`;
   }
   // floating labels follow the shared place list (rebuilt whenever a name is added / edited / moved)
   function hexTags() {
