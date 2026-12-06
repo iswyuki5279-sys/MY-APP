@@ -41,7 +41,7 @@
     { type: 'range', key: 'dyn', label: 'ダイナミック地形', help: '0.0〜1.0。値が高いほど標高の分散が大きくなり、高峰はより高く、低地はより低く広くなります（起伏のコントラスト）。台地・盆地が現れやすくなります。', value: 0.5, min: 0, max: 1, step: 0.05, commit: true, fmt: (v) => v.toFixed(2) },
     { type: 'range', key: 'lat', label: '緯度', help: '低緯度（熱帯）↔ 中緯度（温帯）↔ 高緯度（亜寒帯）。図の中心緯度を変え、季節風・海流・気温・植生を再計算します。', value: 0.5, min: 0, max: 1, step: 0.05, commit: true, fmt: (v) => latOf(v).toFixed(0) + '°N' },
     { type: 'section', label: '表示設定' },
-    { type: 'select', key: 'overlay', label: 'データ重畳', help: '航空写真に重ねるデータ。海流は選択中の月の流れ・水温偏差・湧昇域を表示します。', value: 'none', when: isAer, options: [['none', 'なし'], ['temp', '気温'], ['precip', '降水量'], ['ai', '乾燥指数'], ['biome', 'バイオーム'], ['wind', '気流'], ['current', '海流'], ['tect', '地殻・火山']] },
+    { type: 'select', key: 'overlay', label: 'データ重畳', help: '航空写真に重ねるデータ。海流は選択中の月の流れ・水温偏差・湧昇域を表示します。', value: 'none', when: isAer, options: [['none', 'なし'], ['elev', '標高・水深'], ['temp', '気温'], ['precip', '降水量'], ['ai', '乾燥指数'], ['biome', 'バイオーム'], ['wind', '気流'], ['current', '海流'], ['tect', '地殻・火山']] },
     { type: 'range', key: 'ovAlpha', label: '不透明度', value: 0.72, min: 0.1, max: 1, step: 0.02, when: () => isAer() && st.overlay !== 'none', fmt: (v) => Math.round(v * 100) + '%' },
     { type: 'range', key: 'abstr', label: '抽象度', help: '精密な測量図 ↔ あいまいな古航海図。高いほど海岸線が単純化され、小島・支流・細かな等高線が省かれます。', value: 0.25, min: 0, max: 1, step: 0.05, commit: true, when: isOld, fmt: (v) => (v < 0.3 ? '精密' : v < 0.65 ? '標準' : 'あいまい') },
     { type: 'button', label: '◇ 高精細再描画', help: '現在の倍率に合わせて線を引き直します', when: isOld, action: () => oldHiRes() },
@@ -59,7 +59,7 @@
 
   const scene = {
     id: 'map', tab: '架空地図', name: '気候・地形・植生シミュレーター',
-    desc: '7段階の物理シミュレーション：①プレート運動（造山帯・海溝・火山弧・地溝帯・断層）と火山、ダイナミック地形による起伏、台地・盆地（図幅の外側25%にも同じシードの地形を延長した広域グリッド） ②12か月の大域季節風 ③12か月の海流（西岸強化の暖流・寒流＋前月の風によるエクマン輸送と沿岸湧昇） ④12か月の局所気温・局所気流 ⑤広域での水蒸気輸送と降水（暖流で多雨、寒流で乾燥・海霧、地形性降雨と雨陰） ⑥河川侵食・扇状地・三角州・リアス・蛇行と三日月湖・海食崖・砂嘴/潟湖・沖積平野、川幅 W∝Q^3/8 S^-3/16、海岸線で厳密に切断した河口（エスチュアリー・デルタ） ⑦乾燥指数と12か月の植生。航空写真のホバーで地形特記（火山・断層・台地・盆地・大河・リアスなど）を自動判定。3Dヘックスは左ドラッグ回転・ホイールズーム・中ボタン（またはShift+左）ドラッグで焦点移動。',
+    desc: '7段階の物理シミュレーション：①プレート運動（造山帯・海溝・火山弧・地溝帯・断層）と火山、ダイナミック地形、岩石硬度Rと多段ドメインワーピング・構造方向の異方性ノイズによる台地・盆地・複雑な海岸線（図幅の外側25%にも同じシードの地形を延長した広域グリッド） ②12か月の大域季節風 ③12か月の海流（西岸強化の暖流・寒流＋前月の風によるエクマン輸送と沿岸湧昇） ④12か月の局所気温・局所気流 ⑤広域での水蒸気輸送と降水（暖流で多雨、寒流で乾燥・海霧、地形性降雨と雨陰） ⑥河川侵食と堆積で源流から河口まで：谷底平野・河岸段丘・扇状地・氾濫平野・自然堤防・後背湿地・旧河道（三日月湖）・三角州・海岸砂丘、リアス・海食崖・砂嘴/潟湖。川幅 W∝Q^3/8 S^-3/16 をメートル実寸で描画（拡大で中州）、川幅に応じた土壌水分の浸透、海岸線で厳密に切断した河口 ⑦乾燥指数と12か月の植生。航空写真のホバーで地形特記（火山・断層・台地・盆地・河岸段丘・自然堤防・海岸砂丘など）。標高・水深の重畳（−4000〜+4000 m）を自動判定。3Dヘックスは左ドラッグ回転・ホイールズーム・中ボタン（またはShift+左）ドラッグで焦点移動。',
     controls,
     _dbg: () => ({ D, view, det, places, rect, runs: (FS) => riverRuns(FS || D, riverZ(FS || D), FS ? FS.x0 : 0, FS ? FS.y0 : 0, FS ? FS.w * FS.cs : GW, FS ? FS.h * FS.cs : GH) }), // inspection hook (tests / console)
     init(stage) {
@@ -340,8 +340,8 @@
     needDraw = true;
   }
   const baseKey = () => (isOld() ? 'old_' + st.abstr : isAer() ? 'aerial' + mi() : 'hex');
-  const ovKey = () => 'ov_' + st.overlay + '_' + mi();
-  const OV_RASTER = { temp: 1, precip: 1, ai: 1, biome: 1, wind: 1, current: 1, tect: 1 };
+  const ovKey = () => 'ov_' + st.overlay + (st.overlay === 'elev' || st.overlay === 'tect' ? '' : '_' + mi()); // static layers: one bake
+  const OV_RASTER = { elev: 1, temp: 1, precip: 1, ai: 1, biome: 1, wind: 1, current: 1, tect: 1 };
   function ensureStyle() {
     if (!D) return;
     const key = baseKey();
@@ -363,6 +363,19 @@
       }
       if (st.overlay !== 'none' && OV_RASTER[st.overlay] && !cache[ovKey()]) cache[ovKey()] = dataImage(D, st.overlay, mi());
     } else if (isHex() && voxDirty) buildHex();
+    trimCache();
+  }
+  // bounded bake cache: keep the most recent bakes (insertion order), never the ones on screen or the fallback
+  const CACHE_MAX = 20;
+  function trimCache() {
+    const keys = Object.keys(cache);
+    let extra = keys.length - CACHE_MAX;
+    if (extra <= 0) return;
+    const keep = new Set([baseKey(), ovKey(), lastAer]);
+    for (const q of keys) {
+      if (extra <= 0) break;
+      if (!keep.has(q)) { delete cache[q]; extra--; }
+    }
   }
 
   /* ======================= sliced jobs + viewport detail re-simulation (aerial) ======================= */
@@ -405,7 +418,6 @@
     return { rx0, ry0, rw: rx1 - rx0, rh: ry1 - ry0, fw, fh, z: view.z };
   }
   const covers = (d, r) => d && d.z >= r.z * 0.85 && d.z <= r.z * 1.6 && d.rx0 <= r.rx0 + 0.5 && d.ry0 <= r.ry0 + 0.5 && d.rx0 + d.rw >= r.rx0 + r.rw - 0.5 && d.ry0 + d.rh >= r.ry0 + r.rh - 0.5;
-  const detKey = () => baseKey() + (st.overlay !== 'none' && OV_RASTER[st.overlay] ? '|' + ovKey() : '');
   function startDetail() {
     if (!D || !isAer()) return;
     if (!cache[baseKey()]) { scheduleDetail(150); return; } // base bake still pending (Lab.busy)
@@ -686,7 +698,8 @@
     const { mid, grain, strata, crack, canopy } = TX;
     const cities = D.cities, ms = mi() < 12 ? MSEASON[mi()] : -1, winter = ms === 3, autumn = ms === 2;
     const LG = FS.lagF, BE = FS.detail ? FS.beach : FS._beB || (FS._beB = S.blur(Float32Array.from(FS.beach, (v) => v * 2.2), FS.w, FS.h, 1, 1)), SD = FS.sand, CL = FS.cliff, FA = FS.fan;
-    const LAG = [34, 64, 62], GRAV = [148, 138, 118], CLIFF = [96, 90, 84];
+    const LAG = [34, 64, 62], GRAV = [148, 138, 118], CLIFF = [96, 90, 84], DUNE = [178, 164, 122], LEVEE = [138, 136, 96], BSW = [46, 60, 44];
+    const DU = FS.dune, LV = FS.levee, TE = FS.terF, BS = FS.bswF;
     // real-size urban fabric: farm plots ≈ 420 × 260 m, city blocks ≈ 120 × 90 m (base-cell units); below ~3 px
     // a pattern would alias into a block grid, so it fades into its average colour instead
     const mPerPx = (rw / MW) * D.km * 1000, cellM = D.km * 1000;
@@ -788,6 +801,17 @@
             }
             const ldv = bl(LDa), sdv = bl(SD), fav = bl(FA), clv = bl(CL);
             if (fav > 0.0006) mc(GRAV[0] * (0.92 + gr * 0.1), GRAV[1] * (0.92 + gr * 0.1), GRAV[2] * (0.92 + gr * 0.1), smooth(0.0006, 0.006, fav) * 0.38 * (1 - Math.min(1, wF) * 0.6) * (1 - wS));
+            // river corridor & coast landforms: natural levees (light, drier, often settled), back swamps (dark,
+            // ponded), terrace benches (cleared flats), coastal dunes (bare sand ridges with wind ripples, marram)
+            const lvv = bl(LV), bsv = bl(BS), tev = bl(TE), duv = bl(DU);
+            if (lvv > 0.05) mc(LEVEE[0] * (0.95 + gr * 0.08), LEVEE[1] * (0.95 + gr * 0.08), LEVEE[2], smooth(0.05, 0.6, lvv) * 0.35 * (1 - wS));
+            if (bsv > 0.05 && !winter) mc(BSW[0], BSW[1] + m1 * 10, BSW[2], smooth(0.05, 0.6, bsv) * (0.35 + 0.3 * smooth(0.3, 0.6, m1 + gr * 0.2)));
+            if (tev > 0.05) { const f = 1.06 + 0.04 * Math.sin(px * 0.9 + py * 0.3); col[0] *= 1 + (f - 1) * tev; col[1] *= 1 + (f - 1) * tev; col[2] *= 1 + (f - 1) * tev * 0.6; }
+            if (duv > 0.04) {
+              const rip = Math.sin(px * 0.8 - py * 0.35 + m1 * 9) * 0.5 + 0.5, veg = smooth(0.45, 0.75, m1 + gr * 0.3) * 0.35;
+              const v = 0.9 + rip * 0.14;
+              mc(DUNE[0] * v * (1 - veg) + 90 * veg, DUNE[1] * v * (1 - veg) + 104 * veg, DUNE[2] * v * (1 - veg) + 66 * veg, smooth(0.04, 0.4, duv) * 0.9 * (1 - wS * 0.7));
+            }
             const beach = Math.max(smooth(0.5, 0.8, sdv), smooth(0.08, 0.4, bl(BE) + m1 * 0.12) * (1 - smooth(0.8 * bw, 1.7 * bw, ldv + m1 * 0.7 * bw))) * (1 - wS * 0.8);
             if (beach > 0) { const v = 1 + gr * 0.05; mc(SAND[0] * v, SAND[1] * v, SAND[2] * v, beach); }
             const clf = smooth(0.15, 0.5, clv) * (1 - smooth(1.2 * bw, 2.6 * bw, ldv));
@@ -839,10 +863,12 @@
     const mpx = pc / (D.km * 1000); // px per metre
     const wide = pc < 2.6; // whole-map scale: generalise
     const maxO = D.maxOrder || 4;
+    // drawn width = W_meter / (metres per px): no upper cap, so wide rivers grow into true-scale ribbons with bars
+    // and islands on zoom; only channels thinner than a pixel keep a hairline (thicker for main stems at wide scale)
     const wpx = (wm, o) => {
       const major = o >= maxO - 1;
-      const floor = wide ? (major ? 0.55 + 0.28 * Math.min(o, 6) : 0.22 + 0.1 * o) : (0.32 + 0.22 * Math.min(o, 6)) * (isDetail ? 1.1 : 0.85);
-      return Math.max(wm * mpx, floor);
+      const hair = wide ? (major ? 0.5 + 0.22 * Math.min(o, 6) : 0.22 + 0.08 * o) : 0.35 + 0.1 * Math.min(o, 6);
+      return Math.max(wm * mpx, hair);
     };
     const WATER = [20, 36, 44], ICE = 'rgb(176,194,206)';
     const rgb = (a, t) => `rgb(${(WATER[0] + (a[0] - WATER[0]) * t) | 0},${(WATER[1] + (a[1] - WATER[1]) * t) | 0},${(WATER[2] + (a[2] - WATER[2]) * t) | 0})`;
@@ -897,7 +923,21 @@
             // sand / gravel bars on alternating sides where wide (point-bar spacing ≈ 6 W)
             if (w < 6 || winter && cold(p[i][0], p[i][1])) continue;
             const L = Math.hypot(bx - ax, by - ay);
-            if (L < 1e-3 || hash2(Math.round(p[i][0] * 7), Math.round(p[i][1] * 7)) > 0.35) continue;
+            if (L < 1e-3) continue;
+            const hb = hash2(Math.round(p[i][0] * 7), Math.round(p[i][1] * 7));
+            if (w >= 14 && hb > 0.82) {
+              // mid-channel island (中州): sand rim around a vegetated core, elongated with the flow
+              c.save();
+              c.translate((ax + bx) / 2, (ay + by) / 2);
+              c.rotate(Math.atan2(by - ay, bx - ax));
+              const lx = Math.min(w * 2.2, L * 0.9 + w * 0.6), ly = w * (0.16 + 0.08 * hb);
+              c.fillStyle = 'rgba(176,164,130,0.92)';
+              c.beginPath(); c.ellipse(0, 0, lx, ly, 0, 0, Math.PI * 2); c.fill();
+              if (!winter) { c.fillStyle = 'rgba(70,92,52,0.85)'; c.beginPath(); c.ellipse(lx * 0.08, 0, lx * 0.62, ly * 0.55, 0, 0, Math.PI * 2); c.fill(); }
+              c.restore();
+              continue;
+            }
+            if (hb > 0.35) continue;
             const nx = -(by - ay) / L, ny = (bx - ax) / L, sd = hash2(i, n) < 0.5 ? -1 : 1;
             c.save();
             c.translate((ax + bx) / 2 + nx * sd * w * 0.24, (ay + by) / 2 + ny * sd * w * 0.24);
@@ -936,7 +976,7 @@
         }
         const wm = r[r.length - 1][2];
         c.strokeStyle = cold(r[0][0], r[0][1]) ? 'rgba(176,194,206,0.8)' : 'rgba(20,36,42,0.82)';
-        c.lineWidth = clamp(wm * mpx, 0.55, 3);
+        c.lineWidth = Math.max(wm * mpx, 0.5);
         c.stroke();
       }
     }
@@ -1611,6 +1651,8 @@
     ai: [[0, [128, 40, 24]], [0.05, [170, 72, 34]], [0.2, [220, 140, 64]], [0.5, [238, 206, 120]], [0.65, [196, 222, 140]], [1, [112, 190, 120]], [1.5, [50, 150, 120]], [3, [20, 96, 110]]],
     wind: [[0, [30, 40, 150]], [2, [40, 120, 220]], [4, [60, 200, 226]], [6, [70, 196, 96]], [8, [236, 222, 64]], [11, [236, 130, 40]], [14, [214, 40, 40]], [18, [150, 30, 170]]],
     sst: [[-5, [24, 60, 170]], [-3, [60, 130, 220]], [-1, [170, 210, 236]], [0, [236, 236, 230]], [1, [246, 206, 160]], [3, [234, 120, 60]], [5, [180, 30, 40]]],
+    // hypsometric tints on land (green lowland → yellow → brown → white summits) and bathymetric blues at sea
+    elev: [[-4000, [10, 18, 66]], [-2500, [18, 42, 112]], [-1200, [30, 78, 156]], [-400, [56, 124, 194]], [-120, [104, 176, 220]], [-1, [170, 220, 236]], [0, [58, 132, 72]], [200, [112, 168, 84]], [600, [206, 204, 112]], [1200, [196, 150, 82]], [2000, [148, 100, 62]], [3000, [176, 166, 156]], [4000, [250, 250, 252]]],
     stress: [[-1.2, [40, 90, 200]], [-0.4, [140, 180, 230]], [0, [208, 204, 196]], [0.5, [236, 160, 110]], [1.4, [170, 30, 30]]],
   };
   function ramp(stops, v, out) {
@@ -1636,7 +1678,8 @@
         const i = y * w + x, land = FS.H[i] > 0, lake = FS.lakeF[i] > 0.5;
         const bx = x0 + (x + 0.5) * cs - 0.5, by = y0 + (y + 0.5) * cs - 0.5;
         let a = 255;
-        if (layer === 'temp') ramp(RAMP.temp, m < 12 ? FS.Ts[m][i] : FS.Tann[i], col);
+        if (layer === 'elev') ramp(RAMP.elev, FS.H[i] * S.ZMAX, col);
+        else if (layer === 'temp') ramp(RAMP.temp, m < 12 ? FS.Ts[m][i] : FS.Tann[i], col);
         else if (layer === 'precip') { if (land || lake) ramp(m < 12 ? RAMP.precipM : RAMP.precip, m < 12 ? FS.Ps[m][i] : FS.Pann[i], col); else { ramp(m < 12 ? RAMP.precipM : RAMP.precip, m < 12 ? FS.Ps[m][i] : FS.Pann[i], col); a = 150; } }
         else if (layer === 'ai') { if (land) ramp(RAMP.ai, monthAI(FS, m, i), col); else { col[0] = 14; col[1] = 28; col[2] = 48; a = 120; } }
         else if (layer === 'biome') { const b = BIOMES[FS.bio[i]].col; col[0] = b[0]; col[1] = b[1]; col[2] = b[2]; if (!land && !lake) a = 90; }
@@ -1652,8 +1695,8 @@
           col[0] += tint[0]; col[1] += tint[1]; col[2] += tint[2];
         }
         let sh = 1;
-        if (land && !lake) sh = clamp(1 - (FS.GX[i] + FS.GY[i]) * 9, 0.7, 1.25);
-        else if (layer !== 'biome' && layer !== 'ai' && layer !== 'current') sh = 0.85;
+        if ((land && !lake) || layer === 'elev') sh = clamp(1 - (FS.GX[i] + FS.GY[i]) * 9, 0.7, 1.25);
+        else if (layer !== 'biome' && layer !== 'ai' && layer !== 'current' && layer !== 'elev') sh = 0.85;
         const o = i * 4;
         d[o] = col[0] * sh; d[o + 1] = col[1] * sh; d[o + 2] = col[2] * sh; d[o + 3] = a;
       }
@@ -1687,6 +1730,14 @@
     c.save();
     c.beginPath(); c.rect(rect.x * dpr, rect.y * dpr, rect.w * dpr, rect.h * dpr); c.clip();
     c.lineJoin = c.lineCap = 'round';
+    if (layer === 'elev') {
+      // shoreline (0 m) and 1000 m contours on land / isobaths at sea
+      const iso = fsLines(FS, 'elev', () => ({ zero: Lab.contours(FS.H, FS.w, FS.h, 0), k: [-3000, -2000, -1000, -200, 1000, 2000, 3000].map((v) => Lab.contours(FS.H, FS.w, FS.h, v / S.ZMAX)) }));
+      c.strokeStyle = 'rgba(20,24,36,0.4)'; c.lineWidth = 0.8 * s;
+      for (const L of iso.k) strokeFsLines(FS, L);
+      c.strokeStyle = 'rgba(255,255,255,0.9)'; c.lineWidth = 1.2 * s;
+      strokeFsLines(FS, iso.zero);
+    }
     if (layer === 'temp') {
       // 0 °C isotherm (freezing / snow line of the month) and 5 °C steps
       const T = m < 12 ? FS.Ts[m] : FS.Tann;
@@ -1774,6 +1825,7 @@
     c.restore();
   }
   const LEG = {
+    elev: { title: '標高・水深（白線＝海岸線 0 m、細線＝1000 m 毎の等高線・等深線、−200 m ≈ 大陸棚外縁）', unit: 'm', stops: RAMP.elev, ticks: [-4000, -2000, -200, 0, 1000, 2000, 4000] },
     temp: { title: '気温（白破線＝0℃線：凍結・雪線）', unit: '°C', stops: RAMP.temp, ticks: [-20, -10, 0, 10, 20, 30] },
     precip: { title: '降水量（茶破線＝雨陰：周辺平均の60%未満）', unit: 'mm', stops: RAMP.precip, ticks: [0, 400, 800, 1300, 2200, 3500] },
     precipM: { title: '降水量（茶破線＝雨陰：周辺平均の60%未満）', unit: 'mm', stops: RAMP.precipM, ticks: [0, 30, 60, 100, 170, 280, 450] },
@@ -2054,7 +2106,9 @@
       for (const L of T.lines) if (L.kind === 'fault') for (const [px, py] of L.pts) fm[clamp(Math.round(py), 0, GH - 1) * GW + clamp(Math.round(px), 0, GW - 1)] = 1;
       const ox = new Uint8Array(N);
       for (const o of D.oxbows) for (const [px, py] of o.pts) ox[clamp(Math.round(py), 0, GH - 1) * GW + clamp(Math.round(px), 0, GW - 1)] = 1;
-      D._nd = { fault: Lab.distField(fm, GW, GH), ria: Lab.distField(D.ria || new Uint8Array(N), GW, GH), ox: Lab.distField(ox, GW, GH) };
+      const hd = new Uint8Array(N);
+      for (const r of D.rivers) if (r[0][3] <= 1) hd[clamp(Math.round(r[0][1]), 0, GH - 1) * GW + clamp(Math.round(r[0][0]), 0, GW - 1)] = 1;
+      D._nd = { fault: Lab.distField(fm, GW, GH), ria: Lab.distField(D.ria || new Uint8Array(N), GW, GH), ox: Lab.distField(ox, GW, GH), head: Lab.distField(hd, GW, GH), bfill: S.blur(D.basinFill, GW, GH, 2, 1) };
     }
     const nd = D._nd, km = D.km;
     // crust & volcanoes
@@ -2071,18 +2125,27 @@
     else if (lake && nd.fault[bi] * km < 6) out.push('構造湖');
     if (land && nd.fault[bi] * km < 4) out.push(bt === 3 ? '横ずれ断層／断層谷' : '断層崖／断層谷');
     if (!land && !lake && T.Ut[bi] < -1500) out.push('海溝');
-    // large landforms
-    if (D.plateau && D.plateau[bi]) out.push(D.plateau[bi] === 2 ? '台地の急崖（エスカープメント）' : '台地／高原');
-    if (D.basin && D.basin[bi]) out.push('盆地');
-    if (land && D.plain && D.plain[bi]) out.push('沖積平野');
+    // large landforms (judged from rock hardness R, slope and the sediment budget — no forced shapes)
+    const slp = D.SL[bi] * D.kz, Rh = D.R[bi];
+    if (land && Rh > 0.6 && D.H[bi] > 0.06 && slp < 0.06) out.push('台地／高原（硬い岩盤の平坦面）');
+    if (land && Rh > 0.55 && slp > 0.14 && D.H[bi] > 0.04) out.push('急崖（侵食に抗する硬岩の崖）');
+    if (land && nd.bfill[bi] > 0.0004 && slp < 0.03) out.push('盆地（堆積で平坦化した底）');
     if (land && D.fan[bi] > 0.002) out.push('扇状地');
-    if (land && D.H[bi] > 0.06 && D.SL[bi] * D.kz > 0.12 && D.acc[bi] > D.Fth * 0.08) out.push('渓谷／V字谷');
-    // water, coast & ocean
+    if (land && D.H[bi] > 0.06 && slp > 0.12 && D.acc[bi] > D.Fth * 0.08) out.push('渓谷／V字谷');
+    // rivers: from the source to the sea
+    if (land && nd.head[bi] * km < 1.5 + km) out.push('源流');
     if (land && D.RV[bi] && D.strahler[bi] >= Math.max(4, (D.maxOrder || 4) - 1)) out.push('大河（本流）');
-    if (land && D.WET[bi] > 0.3 && !D.delta[bi] && D.RV[bi] === 0 && D.H[bi] < 0.05) out.push('氾濫原／河川敷');
-    if (nd.ox[bi] * km < 1.2 + km) out.push('三日月湖');
+    const fpv = land ? D.fp[bi] : 0;
+    if (fpv === 1) out.push('谷底平野');
+    else if (fpv === 2) out.push(D.H[bi] < 0.03 ? '氾濫平野（沖積平野）' : '氾濫平野');
+    else if (fpv === 3) out.push('河岸段丘');
+    else if (fpv === 4) out.push('後背湿地');
+    if (land && D.levee[bi] > 0.1) out.push('自然堤防');
+    if (nd.ox[bi] * km < 1.2 + km) out.push('旧河道（三日月湖／河跡湖）');
     if (D.delta[bi] > 0.3 && (land || D.H[bi] > -0.01)) out.push('三角州（デルタ）');
     if (nd.ria[bi] < 2.5 && (D.ria && D.riaCells > 0)) out.push('入り江（リアス海岸）');
+    if (land && D.dune[bi] > 0.2) out.push('海岸砂丘');
+    if (land && D.backDune[bi]) out.push('砂丘背後の湿地');
     if (D.cliff[bi] > 0.4) out.push('海食崖');
     if (D.sand[bi] > 0.5) out.push('砂嘴／砂州');
     if (D.lagF[bi] > 0.4) out.push('ラグーン（潟湖）');
@@ -2157,10 +2220,9 @@
       uniform vec3 uCam;uniform float uEmis;uniform vec3 uBg;uniform float uT;
       void main(){
         float type=vB.x,occ=vB.y,lum=vI.w;bool top=vAux.y>0.5;
-        bool lnd=type>1.5&&type<2.5,riv=type>2.5;
+        bool lnd=type>0.5&&type<2.5,riv=type>2.5; // coastal rings share the land palette
         vec3 base;
         if(type<0.5)base=mix(vec3(0.17,0.22,0.27),vec3(0.05,0.07,0.11),lum);
-        else if(type<1.5)base=vec3(0.16,0.17,0.19);
         else if(riv)base=vec3(0.1,0.17,0.24);
         else base=mix(vec3(0.56,0.64,0.74),vec3(0.97,0.99,1.0),lum);
         vec3 L=normalize(vec3(-0.45,0.85,0.35));
@@ -2325,7 +2387,7 @@
       data[o] = px[i] - totW / 2;
       data[o + 1] = pz[i] - totH / 2;
       data[o + 2] = HT[i];
-      let lum = TY[i] === 2 ? Math.pow(clamp(hv[i] / 0.8, 0, 1), 0.8) : TY[i] === 0 && st.seaDepth ? clamp(-hv[i] / 0.45, 0, 1) : 0;
+      let lum = TY[i] === 2 || TY[i] === 1 ? Math.pow(clamp(hv[i] / 0.8, 0, 1), 0.8) : TY[i] === 0 && st.seaDepth ? clamp(-hv[i] / 0.45, 0, 1) : 0;
       if (TY[i] === 2) {
         // seasonal snow cover lights the prism tops up
         const gx = (px[i] / totW) * GW - 0.5, gy = (pz[i] / totH) * GH - 0.5;
@@ -2342,7 +2404,7 @@
     gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW);
     hexInfo = { cols, rows, totW, totH, HT, TY, S3 };
     tagVer = -1;
-    sysEl.innerHTML = `<b>TERRAIN ANALYSIS OS</b> &nbsp;v7.0<br>SECTOR ${D.seed.toString(16).toUpperCase().padStart(8, '0')} · HEX ${cols}×${rows} · ${D.Lx} KM<br>ELEV MODEL PLATES+STREAM POWER · LAT ${D.phiC.toFixed(1)}N<br>MONTH ${mi() < 12 ? String(mi() + 1).padStart(2, '0') : 'ANNUAL'} · SNOW CELLS MARKED · SEA ${st.seaDepth ? 'BATHYMETRY' : 'FLAT'}<br>MMB / SHIFT+DRAG: PAN FOCUS`;
+    sysEl.innerHTML = `<b>TERRAIN ANALYSIS OS</b> &nbsp;v8.0<br>SECTOR ${D.seed.toString(16).toUpperCase().padStart(8, '0')} · HEX ${cols}×${rows} · ${D.Lx} KM<br>ELEV MODEL PLATES+HARDNESS+STREAM POWER · LAT ${D.phiC.toFixed(1)}N<br>MONTH ${mi() < 12 ? String(mi() + 1).padStart(2, '0') : 'ANNUAL'} · SNOW CELLS MARKED · SEA ${st.seaDepth ? 'BATHYMETRY' : 'FLAT'}<br>MMB / SHIFT+DRAG: PAN FOCUS`;
   }
   // floating labels follow the shared place list (rebuilt whenever a name is added / edited / moved)
   function hexTags() {
