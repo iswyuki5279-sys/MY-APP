@@ -52,6 +52,7 @@
             seg.querySelectorAll('button').forEach((x) => x.classList.remove('on'));
             b.classList.add('on');
             s.set(c.key, v);
+            if (s._vis) s._vis();
           };
           seg.appendChild(b);
         }
@@ -65,6 +66,7 @@
           c.value = !c.value;
           b.classList.toggle('on', c.value);
           s.set(c.key, c.value);
+          if (s._vis) s._vis();
         };
         row.appendChild(b);
       } else if (c.type === 'range') {
@@ -86,6 +88,9 @@
         if (c.commit) inp.onchange = () => s.set(c.key, c.value);
         wrap.append(inp, out);
         row.appendChild(wrap);
+      } else if (c.type === 'custom') {
+        if (c.label) { const lb = document.createElement('label'); lb.textContent = c.label; row.appendChild(lb); }
+        c.build(row);
       } else if (c.type === 'button') {
         const b = document.createElement('button');
         b.className = 'btn';
@@ -93,8 +98,12 @@
         b.onclick = c.action;
         row.appendChild(b);
       }
+      c._row = row;
       ctrl.appendChild(row);
     }
+    // controls with when() are shown only in the matching mode (e.g. 3D-only sliders)
+    s._vis = () => { for (const c of s.controls) if (c._row && c.when) c._row.style.display = c.when() ? '' : 'none'; };
+    s._vis();
   }
 
   function select(i) {

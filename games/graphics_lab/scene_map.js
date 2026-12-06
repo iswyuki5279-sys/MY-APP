@@ -1,53 +1,62 @@
-/* EXPERIMENT 2 — 架空地図: a climate & vegetation simulator (map_sim.js) shown through four renderers that
-   share one state (terrain, seasonal climate, place names):
-     antique engraved map (Canvas 2D), satellite photo (per-pixel ImageData), SF hex prisms (WebGL instancing + bloom),
-     data mode (temperature / precipitation / aridity / biome maps, animated airflow, place-name editor).
-   Static images are baked into offscreen canvases; zooming in re-simulates the visible window on a finer grid
-   (debounced, sliced across frames). Only the airflow animation and the hex view draw every frame. */
+/* EXPERIMENT 2 — 架空地図: a tectonics → ocean → 12-month climate → landform → vegetation simulator (map_sim.js)
+   shown through three renderers that share one state (terrain, monthly climate, place names):
+     antique engraved map (Canvas 2D, abstraction slider + on-demand hi-res vector redraw),
+     satellite photo (per-pixel ImageData) with switchable data overlays (temperature, precipitation, aridity,
+     biomes, animated airflow, animated ocean currents, plates / faults / volcanoes) and the place-name editor,
+     SF hex prisms (WebGL instancing + bloom).
+   Static images are baked into offscreen canvases; zooming the aerial photo re-resolves the visible window on a
+   finer grid (debounced, sliced across frames). Only the particle overlays and the hex view draw every frame. */
 (function () {
   'use strict';
   const { clamp, smooth, css, bilerp, hash2 } = Lab;
-  const S = Lab.MapSim, { GW, GH, N, STRIDE, B, BIOMES, CELL_KM } = S;
-  const SIX = { spring: 0, summer: 1, autumn: 2, winter: 3, annual: 4 };
-  const SJP = ['春', '夏', '秋', '冬', '年平均'];
+  const S = Lab.MapSim, { GW, GH, N, STRIDE, B, BIOMES, MJP, MSEASON } = S;
+  const SEASON_JP = ['春', '夏', '秋', '冬'];
   const ZMAX = 32;
-  const st = { style: 'aerial', season: 'summer', layer: 'temp', terrain: 'random', zoom: 0, relief: 1, mount: 0.45, wet: 0.5, temp: 0.5, vres: 'mid' };
-  const si = () => SIX[st.season];
+  const st = { style: 'aerial', month: 6, overlay: 'none', ovAlpha: 0.72, edit: false, terrain: 'random', zoom: 0, relief: 1, mount: 0.45, lat: 0.5, vres: 'mid', abstr: 0.25 };
+  const mi = () => st.month; // 0..11 = Jan..Dec, 12 = annual mean
+  const latOf = (v) => (v < 0.5 ? 8 + 68 * v : 42 + 48 * (v - 0.5));
 
   let host, cv2, c2, glcv, gl = null, W = 0, H = 0, dpr = 1;
   let rect = { x: 0, y: 0, w: 1, h: 1 }, k = 1; // device px per base cell for the base bakes
-  let D = null; // simulation result (base field set)
+  let D = null; // simulation result (seed-fixed field set)
   const cache = {};
   let seedNow = 0, needDraw = true, voxDirty = true;
   let places = [], placesVer = 0, selPlace = null;
-  let editEl = null, infoEl = null, hintEl = null;
+  let editEl = null, infoEl = null, hintEl = null, ring = null;
+  let oldHi = null; // on-demand hi-res redraw of the antique map for one view
 
   const fmtScale = () => {
-    const den = (GW * CELL_KM * 1000) / view.z / (Math.max(rect.w, 1) * 0.000264);
+    const kmw = D ? D.Lx : 400;
+    const den = (kmw * 1000) / view.z / (Math.max(rect.w, 1) * 0.000264);
     const p = Math.pow(10, Math.floor(Math.log10(den)) - 1);
     return '1:' + (Math.round(den / p) * p).toLocaleString('en-US');
   };
+  const isAer = () => st.style === 'aerial', isOld = () => st.style === 'old', isHex = () => st.style === 'hex';
   const controls = [
-    { type: 'select', key: 'style', label: 'スタイル', value: 'aerial', options: [['old', '古い西洋の地図'], ['aerial', '航空写真'], ['hex', '3Dヘックス'], ['data', 'データ']] },
-    { type: 'select', key: 'season', label: '季節（気温・雪線・風・降水・植生が連動）', value: 'summer', options: [['spring', '春'], ['summer', '夏'], ['autumn', '秋'], ['winter', '冬'], ['annual', '年平均']] },
-    { type: 'select', key: 'layer', label: 'データモードの表示', value: 'temp', options: [['temp', '気温'], ['precip', '降水量'], ['ai', '乾燥指数'], ['biome', 'バイオーム'], ['wind', '気流']] },
-    { type: 'select', key: 'terrain', label: '地形タイプ', value: 'random', options: [['random', 'ランダム'], ['island', '孤島'], ['coast', '大陸沿岸'], ['bay', '半島・湾'], ['archi', '群島'], ['strait', '海峡']] },
-    { type: 'range', key: 'zoom', label: '縮尺（ホイールでも変更・拡大で細密再計算）', value: 0, min: 0, max: Math.log2(ZMAX), step: 0.05, fmt: (v) => `×${Math.pow(2, v).toFixed(1)} ${fmtScale()}` },
-    { type: 'button', label: '⤢ 表示リセット（全図）', action: () => resetView() },
+    { type: 'select', key: 'style', label: 'スタイル', value: 'aerial', options: [['old', '古地図'], ['aerial', '航空写真'], ['hex', '3Dヘックス']] },
+    { type: 'custom', key: 'month', label: '季節（円環をクリック／ドラッグで1〜12月・中央で年平均）', build: (row) => buildRing(row) },
+    { type: 'select', key: 'overlay', label: '航空写真のデータ重畳', value: 'none', when: isAer, options: [['none', 'なし'], ['temp', '気温'], ['precip', '降水量'], ['ai', '乾燥指数'], ['biome', 'バイオーム'], ['wind', '気流'], ['current', '海流'], ['tect', '地殻・断層・火山']] },
+    { type: 'range', key: 'ovAlpha', label: '重畳の不透明度', value: 0.72, min: 0.1, max: 1, step: 0.02, when: () => isAer() && st.overlay !== 'none', fmt: (v) => Math.round(v * 100) + '%' },
+    { type: 'toggle', key: 'edit', label: '地名配置・編集（クリックで追加／ラベルで編集・移動）', value: false, when: () => !isHex() },
+    { type: 'range', key: 'abstr', label: '抽象度（精密な測量図 ↔ あいまいな古航海図）', value: 0.25, min: 0, max: 1, step: 0.05, commit: true, when: isOld, fmt: (v) => (v < 0.3 ? '精密' : v < 0.65 ? '標準' : 'あいまい') },
+    { type: 'button', label: '◇ 高精細再描画（現在の倍率で線を引き直す）', when: isOld, action: () => oldHiRes() },
+    { type: 'select', key: 'terrain', label: '地形タイプ（実寸：孤島≈100km／群島・半島≈300〜500km／大陸沿岸・海峡≈1200〜1800km）', value: 'random', options: [['random', 'ランダム'], ['island', '孤島'], ['coast', '大陸沿岸'], ['bay', '半島・湾'], ['archi', '群島'], ['strait', '海峡']] },
+    { type: 'range', key: 'zoom', label: '縮尺（ホイールでも変更・航空写真は拡大で細密再計算）', value: 0, min: 0, max: Math.log2(ZMAX), step: 0.05, when: () => !isHex(), fmt: (v) => `×${Math.pow(2, v).toFixed(1)} ${fmtScale()}` },
+    { type: 'button', label: '⤢ 表示リセット（全図）', when: () => !isHex(), action: () => resetView() },
     { type: 'range', key: 'mount', label: '山岳率（平坦 ↔ 険しい）', value: 0.45, min: 0, max: 1, step: 0.05, commit: true, fmt: (v) => (v < 0.3 ? '平坦' : v < 0.65 ? '標準' : '険しい') },
-    { type: 'range', key: 'wet', label: '湿潤度（海からの水蒸気供給）', value: 0.5, min: 0, max: 1, step: 0.05, commit: true, fmt: (v) => (v < 0.3 ? '乾燥' : v < 0.7 ? '標準' : '多雨') },
-    { type: 'range', key: 'temp', label: '気温（緯度：亜寒帯 ↔ 熱帯）', value: 0.5, min: 0, max: 1, step: 0.05, commit: true, fmt: (v) => (v < 0.5 ? 66 - 48 * v : 42 - 68 * (v - 0.5)).toFixed(0) + '°N' },
-    { type: 'range', key: 'relief', label: '3D 起伏の強さ', value: 1, min: 0.2, max: 2.5, step: 0.05, fmt: (v) => '×' + v.toFixed(2) },
-    { type: 'select', key: 'vres', label: '3D解像度', value: 'mid', options: [['lo', '粗'], ['mid', '中'], ['hi', '細']] },
-    { type: 'button', label: '◎ 3D視点・焦点リセット', action: () => resetCam() },
+    { type: 'range', key: 'lat', label: '緯度（低緯度・熱帯 ↔ 中緯度・温帯 ↔ 高緯度・亜寒帯）', value: 0.5, min: 0, max: 1, step: 0.05, commit: true, fmt: (v) => latOf(v).toFixed(0) + '°N' },
+    { type: 'range', key: 'relief', label: '3D 起伏の強さ', value: 1, min: 0.2, max: 2.5, step: 0.05, when: isHex, fmt: (v) => '×' + v.toFixed(2) },
+    { type: 'select', key: 'vres', label: '3D解像度', value: 'mid', when: isHex, options: [['lo', '粗'], ['mid', '中'], ['hi', '細']] },
+    { type: 'button', label: '◎ 3D視点・焦点リセット', when: isHex, action: () => resetCam() },
     { type: 'button', label: '✎ 地名を初期配置に戻す', action: () => { resetPlaces(); } },
   ];
   const ctl = (key) => controls.find((c) => c.key === key);
 
   const scene = {
-    id: 'map', tab: '架空地図', name: '気候・植生シミュレーター',
-    desc: '隆起＋粒子侵食で谷・尾根・扇状地を作り、緯度・標高減率(6.5℃/km)・斜面日射・内陸度から季節ごとの気温を、卓越風・季節風・気圧の渦が地形を迂回する風速場と水蒸気輸送から地形性降雨と雨陰を計算。降水を水源に河川・湖・デルタを流し、ホールドリッジPETと乾燥指数AI=(P+S)/PETで12バイオームを連続的に塗り分けます。季節を切り替えると気温・雪線・風・降水・植生の色（新緑・深緑・紅葉・積雪）が連動。航空写真/古地図はホイールで縮尺変更、拡大して手を止めると表示範囲だけを細かいグリッドで再計算（支流・微起伏・局所気候）。3Dヘックスは左ドラッグ回転・ホイールズーム・中ボタン（またはShift+左）ドラッグで焦点移動。データモードは気温・降水量・乾燥指数・バイオーム・気流アニメ。データモードでは地図クリックで地名を追加、ラベルのクリックで名前の編集・削除、ドラッグで移動（全スタイルに反映）。',
+    id: 'map', tab: '架空地図', name: '気候・地形・植生シミュレーター',
+    desc: '7段階の物理シミュレーション：①プレート運動（収束＝造山帯・海溝・火山弧／発散＝地溝帯・断層崖・構造湖／横ずれ断層）と火山 ②エクマン輸送・西岸強化による海流と海面水温偏差 ③緯度・太陽赤緯・気温減率6.5℃/km・斜面日射・内陸度・海流による12か月の気温と風 ④水蒸気輸送（暖流で多雨、寒流で乾燥・海霧、地形性降雨と雨陰） ⑤河川侵食 E=KA^mS^n・扇状地/三角州（エクスナー則）・リアス・蛇行と三日月湖・海食崖・砂嘴/潟湖 ⑥ホールドリッジPETと乾燥指数AI=(P+S)/PET・火山灰土壌による12か月の植生 ⑦航空写真の拡大時に表示範囲だけを細密化（双三次補間＋固定流域面積の支流）。季節は円環UIで1〜12月を選択。航空写真には気温・降水・乾燥指数・バイオーム・気流・海流・地殻のデータを重畳でき、地名はクリックで追加・編集（全スタイルに反映）。古地図は抽象度スライダーと高精細再描画、3Dヘックスは左ドラッグ回転・ホイールズーム・中ボタン（またはShift+左）ドラッグで焦点移動。',
     controls,
+    _dbg: () => ({ D, view, det, places, rect }), // inspection hook (tests / console)
     init(stage) {
       host = stage;
       cv2 = document.createElement('canvas');
@@ -77,7 +86,7 @@
       const aw = W - side * 2, ah = H - top - bottom;
       const s = Math.min(aw / GW, ah / GH);
       rect = { w: GW * s, h: GH * s, x: (W - GW * s) / 2, y: top + (ah - GH * s) / 2 };
-      if (W >= 720 && rect.x + rect.w > W - 280) rect.x = Math.max(side, W - 280 - rect.w);
+      if (W >= 720 && rect.x + rect.w > W - 300) rect.x = Math.max(side, W - 300 - rect.w);
       k = Math.min((rect.w * dpr * 1.15) / GW, 1900 / GW);
       trail = null;
       return !!D;
@@ -96,25 +105,29 @@
     set(key, v) {
       st[key] = v;
       if (key === 'relief') return;
+      if (key === 'ovAlpha') { needDraw = true; return; }
       if (key === 'zoom') { zoomAt(rect.x + rect.w / 2, rect.y + rect.h / 2, Math.pow(2, v) / view.z, true); return; }
-      if (key === 'terrain' || key === 'mount' || key === 'wet' || key === 'temp') {
+      if (key === 'terrain' || key === 'mount' || key === 'lat') {
         Lab.busy(() => { regenerate(true); needDraw = true; });
         return;
       }
+      if (key === 'edit') { showStyle(); if (!v) closeEditor(); return; }
+      if (key === 'abstr') { oldHi = null; }
       if (key === 'style') { closeEditor(); showStyle(); }
       if (key === 'vres') voxDirty = true;
-      if (key === 'season' && st.style === 'hex') voxDirty = true;
+      if (key === 'month') voxDirty = true;
       if (st.style === 'old' || st.style === 'aerial') {
-        if (!cache[baseKey()]) Lab.busy(() => { ensureStyle(); needDraw = true; });
+        const quick = isAer() && Object.keys(cache).some((q) => q.startsWith('aerial')); // sliced bake, no blocking overlay
+        if (!quick && (!cache[baseKey()] || (isAer() && st.overlay !== 'none' && !cache[ovKey()]))) Lab.busy(() => { ensureStyle(); needDraw = true; });
+        else ensureStyle();
       } else if (st.style === 'hex' && voxDirty) Lab.busy(ensureStyle);
-      else ensureStyle();
-      if (key === 'season' || key === 'layer' || key === 'style') { trailClear = true; scheduleDetail(0); }
+      if (key === 'month' || key === 'overlay' || key === 'style') { trailClear = true; particles = null; scheduleDetail(0); }
       needDraw = true;
     },
     frame(t, dt) {
       if (st.style === 'hex') return drawHex(t, dt);
-      runJob(9);
-      if (st.style === 'data' && st.layer === 'wind') return drawWind(dt);
+      if (!runBase(10)) runJob(9);
+      if (isAer() && (st.overlay === 'wind' || st.overlay === 'current')) return drawAnim(dt);
       if (needDraw) draw2D();
     },
   };
@@ -123,18 +136,20 @@
   // full regeneration (seed / terrain sliders); place names restart from the simulated settlements
   function regenerate(keepView) {
     cancelDetail();
-    D = S.generate(seedNow, { terrain: st.terrain, mount: st.mount, wet: st.wet, temp: st.temp });
+    D = S.generate(seedNow, { terrain: st.terrain, mount: st.mount, lat: st.lat });
     if (!keepView) { view.z = 1; view.x = view.y = 0; }
     TX = null;
+    oldHi = null;
     resetPlaces(true);
     voxDirty = true;
     dropBakes();
     ensureStyle();
     scheduleDetail(0);
     particles = null;
-    console.info('[map] generated', D.type, D.timing);
+    if (ring) ring.upd();
+    console.info('[map] generated', D.type, D.Lx + ' km', D.tect.style, D.timing);
   }
-  function dropBakes() { for (const key in cache) delete cache[key]; }
+  function dropBakes() { for (const key in cache) delete cache[key]; bjob = null; lastAer = null; }
   function resetPlaces(silent) {
     places = D ? D.places0.map((p, i) => ({ ...p, id: i + 1 })) : [];
     selPlace = null;
@@ -143,6 +158,77 @@
     if (!silent) closeEditor();
   }
 
+  /* ---- month ring (SVG): 12 sectors coloured by season, drag around it, centre = annual mean ---- */
+  function buildRing(row) {
+    const NS = 'http://www.w3.org/2000/svg', C = 90, R0 = 52, R1 = 84;
+    const SCOL = ['#e9a3c4', '#ffcf5a', '#ef8a3c', '#7fb2f0']; // 春 夏 秋 冬
+    const wrap = document.createElement('div');
+    wrap.className = 'mring';
+    const svg = document.createElementNS(NS, 'svg');
+    svg.setAttribute('viewBox', '0 0 180 180');
+    const el = (tag, at) => { const e = document.createElementNS(NS, tag); for (const k2 in at) e.setAttribute(k2, at[k2]); svg.appendChild(e); return e; };
+    const pt = (r, a) => [C + r * Math.cos(a), C + r * Math.sin(a)];
+    const angOf = (m) => ((m * 30 - 90) * Math.PI) / 180;
+    const segs = [];
+    for (let m = 0; m < 12; m++) {
+      const a0 = angOf(m) - (14 * Math.PI) / 180, a1 = angOf(m) + (14 * Math.PI) / 180;
+      const [x0, y0] = pt(R1, a0), [x1, y1] = pt(R1, a1), [x2, y2] = pt(R0, a1), [x3, y3] = pt(R0, a0);
+      const p = el('path', { d: `M${x0},${y0} A${R1},${R1} 0 0 1 ${x1},${y1} L${x2},${y2} A${R0},${R0} 0 0 0 ${x3},${y3} Z`, fill: SCOL[MSEASON[m]], 'fill-opacity': 0.28, stroke: 'rgba(255,255,255,0.15)' });
+      const [tx, ty] = pt((R0 + R1) / 2, angOf(m));
+      const t = el('text', { x: tx, y: ty + 4, 'text-anchor': 'middle', 'font-size': 12, fill: '#dfe8f0' });
+      t.textContent = m + 1;
+      segs.push({ p, t });
+    }
+    const hand = el('line', { x1: C, y1: C, x2: C, y2: C - R0 + 6, stroke: '#5ff0ff', 'stroke-width': 2, 'stroke-linecap': 'round' });
+    const knob = el('circle', { cx: C, cy: C - (R0 + R1) / 2, r: 15, fill: 'none', stroke: '#5ff0ff', 'stroke-width': 2.5 });
+    const ctr = el('circle', { cx: C, cy: C, r: R0 - 10, fill: 'rgba(10,16,24,0.92)', stroke: 'rgba(255,255,255,0.25)' });
+    const t1 = el('text', { x: C, y: C - 2, 'text-anchor': 'middle', 'font-size': 18, 'font-weight': 600, fill: '#f2f6fa' });
+    const t2 = el('text', { x: C, y: C + 16, 'text-anchor': 'middle', 'font-size': 10.5, fill: '#9fb3c4' });
+    let shown = st.month, last = st.month === 12 ? 6 : st.month, timer = 0;
+    const upd = () => {
+      const m = shown;
+      segs.forEach((s, j) => { s.p.setAttribute('fill-opacity', j === m ? 0.95 : 0.28); s.t.setAttribute('fill', j === m ? '#081018' : '#dfe8f0'); s.t.setAttribute('font-weight', j === m ? 700 : 400); });
+      const vis = m < 12;
+      hand.style.display = knob.style.display = vis ? '' : 'none';
+      if (vis) {
+        const [kx, ky] = pt((R0 + R1) / 2, angOf(m)), [hx, hy] = pt(R0 - 8, angOf(m));
+        knob.setAttribute('cx', kx); knob.setAttribute('cy', ky);
+        hand.setAttribute('x2', hx); hand.setAttribute('y2', hy);
+      }
+      ctr.setAttribute('stroke', vis ? 'rgba(255,255,255,0.25)' : '#5ff0ff');
+      t1.textContent = vis ? MJP[m] : '年平均';
+      t2.textContent = vis ? SEASON_JP[MSEASON[m]] + (D ? ` ${S.latAt(D, GH / 2).toFixed(0)}°N` : '') : '（中央をクリックで月へ）';
+    };
+    const commit = (m, now) => {
+      shown = m; if (m < 12) last = m;
+      upd();
+      clearTimeout(timer);
+      const go = () => { if (st.month !== m) { scene.set('month', m); if (scene._vis) scene._vis(); } };
+      if (now) go(); else timer = setTimeout(go, 140);
+    };
+    let drag = false;
+    const pick = (e, now) => {
+      const r = svg.getBoundingClientRect(), x = ((e.clientX - r.left) / r.width) * 180 - C, y = ((e.clientY - r.top) / r.height) * 180 - C;
+      const d = Math.hypot(x, y);
+      if (d < R0 - 8 && !drag) { commit(st.month === 12 && shown === 12 ? last : 12, true); return; }
+      let a = (Math.atan2(y, x) * 180) / Math.PI + 90;
+      a = ((a % 360) + 360) % 360;
+      commit(Math.round(a / 30) % 12, now);
+    };
+    svg.addEventListener('pointerdown', (e) => {
+      const r = svg.getBoundingClientRect(), x = ((e.clientX - r.left) / r.width) * 180 - C, y = ((e.clientY - r.top) / r.height) * 180 - C;
+      if (Math.hypot(x, y) >= R0 - 8) { drag = true; svg.setPointerCapture(e.pointerId); }
+      pick(e, !drag);
+    });
+    svg.addEventListener('pointermove', (e) => { if (drag) pick(e, false); });
+    const end = (e) => { if (drag) { drag = false; pick(e, true); } };
+    svg.addEventListener('pointerup', end);
+    svg.addEventListener('pointercancel', () => { drag = false; });
+    wrap.appendChild(svg);
+    row.appendChild(wrap);
+    ring = { upd: () => { shown = st.month; upd(); } };
+    upd();
+  }
   /* ======================= view: scale (zoom) & pan ======================= */
   const view = { z: 1, x: 0, y: 0 };
   function clampView() {
@@ -182,7 +268,7 @@
       downAt = [e.clientX, e.clientY];
       moved = 0;
       drag = null;
-      if (ptrs.size === 1 && st.style === 'data') {
+      if (ptrs.size === 1 && editOn()) {
         const hit = hitPlace(e.clientX, e.clientY);
         if (hit) { drag = { p: hit, ox: e.clientX, oy: e.clientY, px: hit.x, py: hit.y }; selPlace = hit; needDraw = true; }
       }
@@ -217,8 +303,8 @@
       if (!ptrs.has(e.pointerId)) return;
       ptrs.delete(e.pointerId);
       pinch = 0;
-      if (!ptrs.size) cv2.style.cursor = st.style === 'data' ? 'crosshair' : 'grab';
-      if (e.type !== 'pointerup' || st.style !== 'data' || moved >= 4) { drag = null; return; }
+      if (!ptrs.size) cv2.style.cursor = editOn() ? 'crosshair' : 'grab';
+      if (e.type !== 'pointerup' || !editOn() || moved >= 4) { drag = null; return; }
       if (drag) openEditor(drag.p, e.clientX, e.clientY); // click on a label → rename / delete
       else if (inRect(e.clientX, e.clientY)) { // click on the map → add a new place name here
         const [x, y] = toCell(e.clientX, e.clientY);
@@ -234,36 +320,58 @@
       closeEditor();
       zoomAt(e.clientX, e.clientY, Math.exp(-e.deltaY * (e.deltaMode === 1 ? 0.05 : 0.0016)));
     }, { passive: false });
-    cv2.addEventListener('dblclick', (e) => { if (st.style !== 'data') resetView(); e.preventDefault(); });
+    cv2.addEventListener('dblclick', (e) => { if (!editOn()) resetView(); e.preventDefault(); });
   }
 
+  const editOn = () => st.edit && !isHex();
   function showStyle() {
     const vox = st.style === 'hex';
     cv2.style.display = vox ? 'none' : 'block';
     glcv.style.display = vox ? 'block' : 'none';
     if (hud) hud.style.display = vox ? '' : 'none';
-    cv2.style.cursor = st.style === 'data' ? 'crosshair' : 'grab';
-    hintEl.style.display = st.style === 'data' ? '' : 'none';
-    if (st.style !== 'data') infoEl.style.display = 'none';
+    cv2.style.cursor = editOn() ? 'crosshair' : 'grab';
+    hintEl.style.display = editOn() ? '' : 'none';
+    if (!isAer()) infoEl.style.display = 'none';
     needDraw = true;
   }
-  const baseKey = () => (st.style === 'old' ? 'old' : st.style === 'aerial' ? 'aerial' + si() : 'data_' + st.layer + '_' + si());
+  const baseKey = () => (isOld() ? 'old_' + st.abstr : isAer() ? 'aerial' + mi() : 'hex');
+  const ovKey = () => 'ov_' + st.overlay + '_' + mi();
+  const OV_RASTER = { temp: 1, precip: 1, ai: 1, biome: 1, wind: 1, current: 1, tect: 1 };
   function ensureStyle() {
     if (!D) return;
     const key = baseKey();
-    if (st.style === 'old' && !cache.old) cache.old = bakeOld();
-    else if (st.style === 'aerial' && !cache[key]) {
-      if (!TX) TX = makeTextures(D.seed);
-      const cv = Lab.canvas(Math.round(GW * k), Math.round(GH * k));
-      const g = renderAerialGen(D, S.appearance(D, si()), cv, 0, 0, GW, GH, false);
-      while (!g.next().done);
-      cache[key] = cv;
-    } else if (st.style === 'data' && !cache[key]) cache[key] = dataImage(D, st.layer, si());
-    else if (st.style === 'hex' && voxDirty) buildHex();
+    if (isOld() && !cache[key]) cache[key] = bakeOld(null);
+    else if (isAer()) {
+      if (!cache[key]) {
+        if (!TX) TX = makeTextures(D.seed);
+        const cv = Lab.canvas(Math.round(GW * k), Math.round(GH * k));
+        const shown = Object.keys(cache).some((q) => q.startsWith('aerial'));
+        if (!shown) {
+          const g = renderAerialGen(D, S.appearance(D, mi()), cv, 0, 0, GW, GH, false);
+          while (!g.next().done);
+          cache[key] = cv;
+        } else if (!bjob || bjob.key !== key) {
+          // another month is already on screen: bake this one in slices across frames (UI stays live)
+          const g = (function* () { const app = S.appearance(D, mi()); yield; yield* renderAerialGen(D, app, cv, 0, 0, GW, GH, false, true); cache[key] = cv; })();
+          bjob = { key, g };
+        }
+      }
+      if (st.overlay !== 'none' && OV_RASTER[st.overlay] && !cache[ovKey()]) cache[ovKey()] = dataImage(D, st.overlay, mi());
+    } else if (isHex() && voxDirty) buildHex();
   }
 
-  /* ======================= sliced jobs + viewport detail re-simulation ======================= */
-  let job = null, detTimer = 0, det = null, detStatus = '';
+  /* ======================= sliced jobs + viewport detail re-simulation (aerial) ======================= */
+  let job = null, detTimer = 0, det = null, detStatus = '', bjob = null, lastAer = null;
+  function runBase(budget) {
+    if (!bjob) return false;
+    const t0 = performance.now();
+    try {
+      while (performance.now() - t0 < budget) {
+        if (bjob.g.next().done) { bjob = null; needDraw = true; scheduleDetail(0); if (st.overlay !== 'none') ensureStyle(); break; }
+      }
+    } catch (err) { console.error(err); bjob = null; }
+    return true;
+  }
   function runJob(budget) {
     if (!job) return;
     const t0 = performance.now();
@@ -272,13 +380,13 @@
         const r = job.next();
         if (r.done) { job = null; break; }
       }
-    } catch (err) { console.error(err); job = null; }
+    } catch (err) { console.error(err); job = null; detStatus = ''; }
     needDraw = true;
   }
   function cancelDetail() { clearTimeout(detTimer); job = null; det = null; detStatus = ''; }
   function scheduleDetail(delay) {
     clearTimeout(detTimer);
-    if (st.style === 'hex') return;
+    if (!isAer()) return;
     detTimer = setTimeout(startDetail, delay === undefined ? 260 : delay);
   }
   // the region the screen shows, with a margin, on a fine grid of roughly constant size (cost ∝ screen, not zoom)
@@ -287,19 +395,20 @@
     const vw = GW / view.z, vh = GH / view.z, mx = vw * 0.12, my = vh * 0.12;
     const rx0 = clamp(view.x * GW - mx, 0, GW), ry0 = clamp(view.y * GH - my, 0, GH);
     const rx1 = clamp(view.x * GW + vw + mx, 0, GW), ry1 = clamp(view.y * GH + vh + my, 0, GH);
-    const fw = Math.round(clamp((rx1 - rx0) * view.z * 1.15, 64, 470));
+    const fw = Math.round(clamp((rx1 - rx0) * view.z * 1.15, 64, 460));
     const fh = Math.max(8, Math.round((fw * (ry1 - ry0)) / (rx1 - rx0)));
     return { rx0, ry0, rw: rx1 - rx0, rh: ry1 - ry0, fw, fh, z: view.z };
   }
   const covers = (d, r) => d && d.z >= r.z * 0.85 && d.z <= r.z * 1.6 && d.rx0 <= r.rx0 + 0.5 && d.ry0 <= r.ry0 + 0.5 && d.rx0 + d.rw >= r.rx0 + r.rw - 0.5 && d.ry0 + d.rh >= r.ry0 + r.rh - 0.5;
+  const detKey = () => baseKey() + (st.overlay !== 'none' && OV_RASTER[st.overlay] ? '|' + ovKey() : '');
   function startDetail() {
-    if (!D || st.style === 'hex') return;
+    if (!D || !isAer()) return;
     if (!cache[baseKey()]) { scheduleDetail(150); return; } // base bake still pending (Lab.busy)
     const r = wantedRegion();
     if (!r) { if (det) { det = null; needDraw = true; } job = null; detStatus = ''; return; }
     const reuse = det && covers(det, { ...r, rx0: view.x * GW, ry0: view.y * GH, rw: GW / view.z, rh: GH / view.z });
-    const key = baseKey();
-    if (reuse && det.imgs[key] && det.imgs[key].done) return;
+    const key = baseKey(), okey = st.overlay !== 'none' && OV_RASTER[st.overlay] ? ovKey() : null;
+    if (reuse && det.imgs[key] && det.imgs[key].done && (!okey || det.imgs[okey])) return;
     job = (function* () {
       if (!reuse) {
         const nd = { ...r, FS: null, imgs: {}, app: {} };
@@ -307,17 +416,14 @@
         nd.FS = yield* S.detailGen(D, r.rx0, r.ry0, r.rw, r.rh, r.fw, r.fh);
         det = nd;
       }
-      yield* bakeDetail(det, key);
+      if (!det.imgs[key] || !det.imgs[key].done) yield* bakeDetail(det, key);
+      if (okey && !det.imgs[okey]) { yield; det.imgs[okey] = { cv: dataImage(det.FS, st.overlay, mi()), done: true }; }
       detStatus = '';
     })();
   }
   function* bakeDetail(d, key) {
     const FS = d.FS;
     detStatus = 'BAKING';
-    if (key.startsWith('data_')) {
-      d.imgs[key] = { cv: dataImage(FS, st.layer, si()), done: true };
-      return;
-    }
     // output covers the region at about screen resolution (capped)
     const pxPerCell = (rect.w * dpr * view.z) / GW;
     const q = Math.min(1, 1700 / (rect.w * dpr));
@@ -325,50 +431,51 @@
     const cv = Lab.canvas(ow, oh);
     const rec = { cv, done: false };
     d.imgs[key] = rec;
-    if (key === 'old') {
-      yield* oldDetail(d, cv);
-    } else {
-      if (!d.app[si()]) d.app[si()] = S.appearance(FS, si());
-      yield;
-      if (!TX) TX = makeTextures(D.seed);
-      yield* renderAerialGen(FS, d.app[si()], cv, d.rx0, d.ry0, d.rw, d.rh, true);
-    }
+    if (!d.app[mi()]) d.app[mi()] = S.appearance(FS, mi());
+    yield;
+    if (!TX) TX = makeTextures(D.seed);
+    yield* renderAerialGen(FS, d.app[mi()], cv, d.rx0, d.ry0, d.rw, d.rh, true);
     rec.done = true;
   }
   // draw a baked image covering base region (rx0, ry0, rw, rh) through the current view
-  function blitRegion(img, rx0, ry0, rw, rh) {
+  function blitRegion(img, rx0, ry0, rw, rh, alpha) {
     const sx = rect.x + (rx0 / GW - view.x) * view.z * rect.w, sy = rect.y + (ry0 / GH - view.y) * view.z * rect.h;
     const sw = (rw / GW) * view.z * rect.w, sh = (rh / GH) * view.z * rect.h;
     c2.save();
     c2.beginPath();
     c2.rect(rect.x * dpr, rect.y * dpr, rect.w * dpr, rect.h * dpr);
     c2.clip();
+    if (alpha !== undefined) c2.globalAlpha = alpha;
     c2.drawImage(img, sx * dpr, sy * dpr, sw * dpr, sh * dpr);
     c2.restore();
   }
-  function blitView(img) {
+  function blitView(img, alpha) {
     const sw = img.width / view.z, sh = img.height / view.z;
+    if (alpha !== undefined) c2.globalAlpha = alpha;
     c2.drawImage(img, view.x * img.width, view.y * img.height, sw, sh, rect.x * dpr, rect.y * dpr, rect.w * dpr, rect.h * dpr);
+    c2.globalAlpha = 1;
   }
 
   /* ======================= 2D frame composition ======================= */
-  function draw2D(target) {
-    const key = baseKey();
-    const base = cache[key];
+  function draw2D(target, noTop) {
+    let key = baseKey();
+    let base = cache[key];
+    if (!base && isAer() && lastAer && cache[lastAer]) { key = lastAer; base = cache[key]; } // previous month while the new one bakes
     if (!base) return;
+    if (isAer()) lastAer = key;
     needDraw = false;
     const c = target || c2;
     const prev = c2;
     c2 = c;
     c.setTransform(1, 0, 0, 1, 0, 0);
-    if (st.style === 'old') {
+    if (isOld()) {
       const g = c.createRadialGradient(cv2.width / 2, cv2.height / 2, 0, cv2.width / 2, cv2.height / 2, Math.hypot(cv2.width, cv2.height) / 2);
       g.addColorStop(0, '#2a1d14');
       g.addColorStop(1, '#0d0906');
       c.fillStyle = g;
-    } else c.fillStyle = st.style === 'data' ? '#0a0e14' : '#07090c';
+    } else c.fillStyle = '#07090c';
     c.fillRect(0, 0, cv2.width, cv2.height);
-    if (st.style === 'old') {
+    if (isOld()) {
       c.shadowColor = 'rgba(0,0,0,0.6)'; c.shadowBlur = 24 * dpr; c.shadowOffsetY = 6 * dpr;
       c.fillStyle = '#000';
       c.fillRect(rect.x * dpr, rect.y * dpr, rect.w * dpr, rect.h * dpr);
@@ -377,15 +484,26 @@
     c.imageSmoothingEnabled = true;
     c.imageSmoothingQuality = 'high';
     blitView(base);
-    const dimg = det && det.imgs[key];
-    if (dimg) blitRegion(dimg.cv, det.rx0, det.ry0, det.rw, det.rh);
-    const FS = det && det.FS && dimg ? det.FS : D;
-    if (st.style === 'data') dataOverlay(FS);
-    if (st.style === 'aerial') tacticalHud();
-    if (!target) drawPlaces();
-    if (st.style === 'data' && !target) drawLegend();
-    if (!target) scaleBadge();
-    c.strokeStyle = st.style === 'old' ? 'rgba(0,0,0,0)' : 'rgba(240,236,224,0.25)';
+    let FS = D;
+    if (isAer()) {
+      const dimg = det && det.imgs[key];
+      if (dimg) blitRegion(dimg.cv, det.rx0, det.ry0, det.rw, det.rh);
+      if (det && det.FS && dimg) FS = det.FS;
+      if (st.overlay !== 'none') {
+        const ov = cache[ovKey()];
+        if (ov) blitView(ov, st.ovAlpha);
+        const dov = det && det.imgs[ovKey()];
+        if (dov) blitRegion(dov.cv, det.rx0, det.ry0, det.rw, det.rh, st.ovAlpha);
+        overlayVectors(FS);
+      }
+      tacticalHud();
+    } else if (isOld() && oldHi && oldHi.key === key && oldHi.z > view.z * 0.7 && oldHi.z < view.z * 1.5) blitRegion(oldHi.cv, oldHi.rx0, oldHi.ry0, oldHi.rw, oldHi.rh);
+    if (!noTop) {
+      drawPlaces();
+      if (isAer() && st.overlay !== 'none') drawLegend();
+      scaleBadge();
+    }
+    c.strokeStyle = isOld() ? 'rgba(0,0,0,0)' : 'rgba(240,236,224,0.25)';
     c.lineWidth = 1;
     c.strokeRect(rect.x * dpr + 0.5, rect.y * dpr + 0.5, rect.w * dpr - 1, rect.h * dpr - 1);
     c2 = prev;
@@ -393,8 +511,12 @@
   function scaleBadge() {
     const c = c2, f = 11 * dpr;
     c.font = `${f}px ui-monospace,Menlo,monospace`;
-    const status = job ? (detStatus === 'SIMULATING' ? ' · 細密グリッド再計算中…' : ' · 再ベイク中…') : det && view.z >= 1.5 ? ` · 細密 ${(det.FS ? det.FS.cs * CELL_KM * 1000 : 0).toFixed(0)} m/格子` : '';
-    const t = `縮尺 ${fmtScale()} · ×${view.z.toFixed(1)} · ${SJP[si()]}${status}`;
+    let status = '';
+    if (bjob) status = ' · 季節を再ベイク中…';
+    else if (job) status = detStatus === 'SIMULATING' ? ' · 細密グリッド再計算中…' : detStatus === 'OLDHI' ? ' · 高精細再描画中…' : ' · 再ベイク中…';
+    else if (isAer() && det && view.z >= 1.5 && det.FS) status = ` · 細密 ${(det.FS.cs * D.km * 1000).toFixed(0)} m/格子`;
+    else if (isOld() && oldHi && oldHi.z > view.z * 0.7 && oldHi.z < view.z * 1.5) status = ' · 高精細';
+    const t = `縮尺 ${fmtScale()} · ×${view.z.toFixed(1)} · ${MJP[mi()]} · 図幅 ${D.Lx} km${status}`;
     const tw = c.measureText(t).width;
     c.fillStyle = 'rgba(0,0,0,0.55)';
     c.fillRect((rect.x + 8) * dpr, (rect.y + 8) * dpr, tw + 12 * dpr, 18 * dpr);
@@ -442,7 +564,7 @@
   }
   // Renders field set FS (base or detail) into cv. Colours come from the seasonal appearance channels
   // (biome mix × phenology × snow), detail from tiling noise textures, light from the relief gradient.
-  function* renderAerialGen(FS, app, cv, rx0, ry0, rw, rh, isDetail) {
+  function* renderAerialGen(FS, app, cv, rx0, ry0, rw, rh, isDetail, sliced) {
     const c = cv.getContext('2d'), MW = cv.width, MH = cv.height;
     const fw = FS.w, fh = FS.h, sxF = fw / MW, syF = fh / MH;
     const Ll = Math.hypot(-0.5, -0.62, 0.6), lx = -0.5 / Ll, ly = -0.62 / Ll, lz = 0.6 / Ll;
@@ -454,7 +576,15 @@
     const FIELD = [[92, 100, 62], [132, 120, 82], [108, 94, 70], [86, 98, 60], [142, 132, 94]];
     const FIELDW = [[150, 146, 128], [140, 128, 104], [128, 118, 98]];
     const { mid, grain, strata, crack, canopy } = TX;
-    const cities = D.cities, winter = si() === 3, autumn = si() === 2;
+    const cities = D.cities, ms = mi() < 12 ? MSEASON[mi()] : -1, winter = ms === 3, autumn = ms === 2;
+    const LG = FS.lagF, BE = FS.detail ? FS.beach : FS._beB || (FS._beB = S.blur(Float32Array.from(FS.beach, (v) => v * 2.2), FS.w, FS.h, 1, 1)), SD = FS.sand, CL = FS.cliff, FA = FS.fan;
+    const LAG = [34, 64, 62], GRAV = [148, 138, 118], CLIFF = [96, 90, 84];
+    // real-size urban fabric: farm plots ≈ 420 × 260 m, city blocks ≈ 120 × 90 m (base-cell units); below ~3 px
+    // a pattern would alias into a block grid, so it fades into its average colour instead
+    const mPerPx = (rw / MW) * D.km * 1000, cellM = D.km * 1000;
+    const FLx = 420 / cellM, FLy = 260 / cellM, BKx = 120 / cellM, BKy = 90 / cellM;
+    const farmLod = smooth(2.5, 5, 260 / mPerPx), urbLod = smooth(2.5, 5, 90 / mPerPx);
+    const FAVG = (winter || autumn ? FIELDW : FIELD).reduce((a, c) => [a[0] + c[0], a[1] + c[1], a[2] + c[2]], [0, 0, 0]).map((v) => v / (winter || autumn ? FIELDW : FIELD).length);
     const Hh = FS.H, GXa = FS.GX, GYa = FS.GY, LK = FS.lakeF, SA = FS.saltF, Ua = FS.U, LDa = FS.LD, WDa = FS.WD;
     const csB = rw / fw; // base cells per FS cell
     const bw = isDetail ? Math.max(0.07, csB * 1.6) : 1; // beach width (base cells)
@@ -522,14 +652,15 @@
               const rx = (gxB - ct.x) * ca + (gyBase - ct.y) * sa, ry = -(gxB - ct.x) * sa + (gyBase - ct.y) * ca;
               const farm = smooth(0.05, 0.12, u) * (1 - smooth(0.3, 0.42, u)) * (1 - Math.min(1, wF)) * (1 - wS);
               if (farm > 0.01) {
-                const fxp = Math.floor(rx / 2.4), fyp = Math.floor(ry / 1.6);
+                const fxp = Math.floor(rx / FLx), fyp = Math.floor(ry / FLy);
                 const fc = winter || autumn ? FIELDW[(hash2(fxp, fyp) * FIELDW.length) | 0] : FIELD[(hash2(fxp, fyp) * FIELD.length) | 0];
-                const edge = Math.min(rx / 2.4 - fxp, ry / 1.6 - fyp) < 0.07 ? 0.78 : 1 + gr * 0.06;
-                mc(fc[0] * edge, fc[1] * edge, fc[2] * edge, farm * 0.9);
+                const edge = Math.min(rx / FLx - fxp, ry / FLy - fyp) < 0.07 ? 0.78 : 1 + gr * 0.06;
+                const e2 = 1 + (edge - 1) * farmLod;
+                mc((FAVG[0] + (fc[0] - FAVG[0]) * farmLod) * e2, (FAVG[1] + (fc[1] - FAVG[1]) * farmLod) * e2, (FAVG[2] + (fc[2] - FAVG[2]) * farmLod) * e2, farm * 0.9);
               }
               const urb = smooth(0.3, 0.48, u);
               if (urb > 0.01) {
-                const bx = rx / 0.8, by = ry / 1.08, fbx = bx - Math.floor(bx), fby = by - Math.floor(by);
+                const bx = rx / BKx, by = ry / BKy, fbx = bx - Math.floor(bx), fby = by - Math.floor(by);
                 const hb = hash2(Math.floor(bx), Math.floor(by));
                 let u0, u1, u2;
                 if (fbx < 0.15 || fby < 0.13) { u0 = 146; u1 = 142; u2 = 134; }
@@ -538,7 +669,7 @@
                   const rf = ROOF[((hb * 97) | 0) % ROOF.length], sub = 0.8 + 0.32 * hash2(Math.floor(bx * 3), Math.floor(by * 3) + 7);
                   u0 = rf[0] * sub; u1 = rf[1] * sub; u2 = rf[2] * sub;
                 }
-                mc(u0, u1, u2, urb);
+                mc(128 + (u0 - 128) * urbLod, 122 + (u1 - 122) * urbLod, 114 + (u2 - 114) * urbLod, urb);
               }
             }
             // snow cover (seasonal snow line + perennial snow); conifer crowns poke through
@@ -547,10 +678,14 @@
               const v = 0.93 + gr * 0.06;
               mc(SNOW[0] * v, SNOW[1] * v, SNOW[2] * v, sn);
             }
-            const beach = (1 - smooth(0.8 * bw, 1.7 * bw, bl(LDa) + m1 * 0.7 * bw)) * (1 - smooth(0.02, 0.06, h)) * (1 - wS);
+            const ldv = bl(LDa), sdv = bl(SD), fav = bl(FA), clv = bl(CL);
+            if (fav > 0.0006) mc(GRAV[0] * (0.92 + gr * 0.1), GRAV[1] * (0.92 + gr * 0.1), GRAV[2] * (0.92 + gr * 0.1), smooth(0.0006, 0.006, fav) * 0.38 * (1 - Math.min(1, wF) * 0.6) * (1 - wS));
+            const beach = Math.max(smooth(0.5, 0.8, sdv), smooth(0.08, 0.4, bl(BE) + m1 * 0.12) * (1 - smooth(0.8 * bw, 1.7 * bw, ldv + m1 * 0.7 * bw))) * (1 - wS * 0.8);
             if (beach > 0) { const v = 1 + gr * 0.05; mc(SAND[0] * v, SAND[1] * v, SAND[2] * v, beach); }
+            const clf = smooth(0.15, 0.5, clv) * (1 - smooth(1.2 * bw, 2.6 * bw, ldv));
+            if (clf > 0.01) { const v = 0.8 + (strata[ti] * 0.5 + 0.5) * 0.35; mc(CLIFF[0] * v, CLIFF[1] * v, CLIFF[2] * v, clf * 0.85); }
             // relief shading: macro gradient + micro bump from the detail textures
-            const bump = 0.8 + wR * 3.2;
+            const bump = 0.8 + wR * 3.2 + clf * 3;
             const ddx = (mid[rb | ((px + 1) & 255)] - mid[rb | ((px - 1) & 255)]) * bump + (strata[rb | ((px + 1) & 255)] - strata[rb | ((px - 1) & 255)]) * wR * 0.12;
             const ddy = (mid[rD | (px & 255)] - mid[rU | (px & 255)]) * bump + (strata[rD | (px & 255)] - strata[rU | (px & 255)]) * wR * 0.12;
             const nx = -gxv * Z - ddx, ny = -gyv * Z - ddy;
@@ -563,6 +698,8 @@
             // lakes (salt pans in arid basins), frozen in cold seasons
             const fr = ap(9), sa = bl(SA);
             col[0] = LAKE[0]; col[1] = LAKE[1]; col[2] = LAKE[2];
+            const lgv = bl(LG);
+            if (lgv > 0.2) mc(LAG[0], LAG[1], LAG[2], smooth(0.2, 0.6, lgv));
             if (sa > 0.3) mc(SALT[0] * (0.94 + gr * 0.08), SALT[1] * (0.94 + gr * 0.08), SALT[2] * (0.94 + gr * 0.08), smooth(0.3, 0.7, sa) * (0.75 + 0.25 * m1));
             mc(ICEW[0], ICEW[1], ICEW[2], fr * 0.9);
             const tone = 1 + gr * 0.04 + m1 * 0.05;
@@ -582,21 +719,56 @@
         }
       }
       c.putImageData(img, 0, 0, 0, py0, MW, py1 - py0);
-      if (isDetail) yield;
+      if (isDetail || sliced) yield;
     }
-    // water courses: main rivers (base), plus tributaries resolved on the detail grid; roads
+    // water courses: seed-fixed vector rivers (width W = 5√Q m drawn at true scale, with a legibility floor by
+    // Strahler order), oxbow lakes, banks & sand bars once the channel is several pixels wide; on detail grids
+    // the tributaries above the fixed drainage area. Ice-covered when the month is below −2 °C.
     const pc = MW / rw, X = (x) => (x + 0.5 - rx0) * pc, Y = (y) => (y + 0.5 - ry0) * pc;
     c.lineCap = c.lineJoin = 'round';
-    const Tw = D.Ts[3], cold = (x, y) => si() === 3 && S.samp(Tw, GW, GH, x, y) < -2;
-    const lw = (f) => (0.2 + Math.sqrt(Math.min(f, 40)) * 0.17) * Math.min(pc, 7) * 0.5 + (isDetail ? 0.4 : 0);
-    for (const pass of [0, 1]) {
+    const Tm = mi() < 12 ? D.Ts[mi()] : null, cold = (x, y) => Tm && S.samp(Tm, GW, GH, x, y) < -2;
+    const mpx = pc / (D.km * 1000); // px per metre
+    const wpx = (wm, o) => Math.max(wm * mpx, (0.32 + 0.22 * Math.min(o, 6)) * (isDetail ? 1.1 : 0.85));
+    const off = (ax, ay, bx, by) => Math.max(ax, bx) < -30 || Math.min(ax, bx) > MW + 30 || Math.max(ay, by) < -30 || Math.min(ay, by) > MH + 30;
+    const WATER = 'rgb(20,36,44)', ICE = 'rgb(176,194,206)';
+    for (const o of D.oxbows) {
+      const w = Math.max(0.5, o.w * mpx);
+      c.beginPath();
+      o.pts.forEach(([x, y], i) => (i ? c.lineTo(X(x), Y(y)) : c.moveTo(X(x), Y(y))));
+      if (w > 2.5) { c.strokeStyle = 'rgba(70,86,52,0.55)'; c.lineWidth = w + 2.2; c.stroke(); }
+      c.strokeStyle = cold(o.pts[0][0], o.pts[0][1]) ? ICE : 'rgb(30,48,46)';
+      c.lineWidth = w;
+      c.stroke();
+    }
+    for (const pass of [0, 1, 2]) {
       for (const r of D.rivers) {
         for (let i = 1; i < r.length; i++) {
           const ax = X(r[i - 1][0]), ay = Y(r[i - 1][1]), bx = X(r[i][0]), by = Y(r[i][1]);
-          if (isDetail && (Math.max(ax, bx) < -20 || Math.min(ax, bx) > MW + 20 || Math.max(ay, by) < -20 || Math.min(ay, by) > MH + 20)) continue;
-          const w = lw(r[i][2]);
-          c.strokeStyle = pass ? (cold(r[i][0], r[i][1]) ? 'rgb(170,190,202)' : 'rgb(14,26,32)') : 'rgba(24,28,18,0.6)';
-          c.lineWidth = pass ? w : w * 2.6;
+          if (off(ax, ay, bx, by)) continue;
+          const w = wpx(r[i][2], r[i][3]);
+          if (pass === 0) {
+            // riparian strip / natural levee: a darker green-brown band, then a sandy bank once wide
+            c.strokeStyle = w > 3 ? 'rgba(150,140,110,0.75)' : 'rgba(24,30,18,0.5)';
+            c.lineWidth = w > 3 ? w + Math.min(10, 1.5 + w * 0.22) : w * 2.4;
+          } else if (pass === 1) {
+            c.strokeStyle = cold(r[i][0], r[i][1]) ? ICE : WATER;
+            c.lineWidth = w;
+          } else {
+            // sand bars: deposited on alternating sides where the channel is wide (point-bar spacing ≈ 6 W)
+            if (w < 6 || winter && cold(r[i][0], r[i][1])) continue;
+            const L = Math.hypot(bx - ax, by - ay);
+            if (L < 1e-3 || hash2(Math.round(r[i][0] * 7), Math.round(r[i][1] * 7)) > 0.35) continue;
+            const nx = -(by - ay) / L, ny = (bx - ax) / L, sd = hash2(i, r.length) < 0.5 ? -1 : 1;
+            c.save();
+            c.translate((ax + bx) / 2 + nx * sd * w * 0.24, (ay + by) / 2 + ny * sd * w * 0.24);
+            c.rotate(Math.atan2(by - ay, bx - ax));
+            c.fillStyle = 'rgba(176,164,130,0.85)';
+            c.beginPath();
+            c.ellipse(0, 0, Math.min(w * 1.4, L * 0.8 + w * 0.5), w * 0.17, 0, 0, Math.PI * 2);
+            c.fill();
+            c.restore();
+            continue;
+          }
           c.beginPath(); c.moveTo(ax, ay); c.lineTo(bx, by); c.stroke();
         }
       }
@@ -605,9 +777,9 @@
       for (const r of FS.streams) {
         c.beginPath();
         for (let i = 0; i < r.length; i++) i ? c.lineTo(X(r[i][0]), Y(r[i][1])) : c.moveTo(X(r[i][0]), Y(r[i][1]));
-        const f = r[r.length - 1][2];
-        c.strokeStyle = cold(r[0][0], r[0][1]) ? 'rgba(170,190,202,0.8)' : 'rgba(16,30,36,0.85)';
-        c.lineWidth = 0.6 + Math.min(2.2, Math.log(1 + f) * 0.55);
+        const wm = r[r.length - 1][2];
+        c.strokeStyle = cold(r[0][0], r[0][1]) ? 'rgba(176,194,206,0.8)' : 'rgba(20,36,42,0.82)';
+        c.lineWidth = clamp(wm * mpx, 0.55, 3);
         c.stroke();
       }
     }
@@ -617,6 +789,30 @@
       c.beginPath();
       r.forEach(([x, y], i) => (i ? c.lineTo(X(x), Y(y)) : c.moveTo(X(x), Y(y))));
       c.stroke();
+    }
+    // advection fog over cold upwelling water (coarse field, smoothed when scaled up)
+    const fog = mi() < 12 ? D.fog[mi()] : D.fogAnn;
+    let fmax = 0;
+    for (let j = 0; j < fog.length; j++) fmax = Math.max(fmax, fog[j]);
+    if (fmax > 0.05) {
+      // fog banks: the coarse field modulated by billowy noise (4 px per climate cell, smoothed on upscaling)
+      const FW = S.CW * 4, FH = S.CH * 4, fc = Lab.canvas(FW, FH), fx = fc.getContext('2d'), fi = fx.createImageData(FW, FH);
+      const fn = Lab.Noise(D.seed + 61 + mi());
+      for (let y = 0; y < FH; y++)
+        for (let x = 0; x < FW; x++) {
+          const f = S.samp(fog, S.CW, S.CH, (x + 0.5) / 4 - 0.5, (y + 0.5) / 4 - 0.5);
+          if (f < 0.04) continue;
+          const nv = fn.n2(x / 11, y / 11) * 0.6 + fn.n2(x / 4.3, y / 4.3) * 0.3;
+          const o = (y * FW + x) * 4;
+          fi.data[o] = 230; fi.data[o + 1] = 234; fi.data[o + 2] = 238;
+          fi.data[o + 3] = 185 * smooth(0.08, 0.75, f) * clamp(0.5 + nv * 1.3, 0, 1);
+        }
+      fx.putImageData(fi, 0, 0);
+      c.save();
+      c.imageSmoothingEnabled = true;
+      c.imageSmoothingQuality = 'high';
+      c.drawImage(fc, (0 - rx0) * pc, (0 - ry0) * pc, GW * pc, GH * pc);
+      c.restore();
     }
   }
 
@@ -631,12 +827,12 @@
     vg.addColorStop(1, 'rgba(0,0,0,0.32)');
     c.fillStyle = vg;
     c.fillRect(X, Y, Wd, Hd);
-    const kmPx = (rect.w * view.z) / (GW * CELL_KM); // CSS px per km
+    const KMW = GW * D.km, KMH = GH * D.km, kmPx = (rect.w * view.z) / KMW; // CSS px per km
     let step = 1;
-    for (const v of [0.5, 1, 2, 5, 10, 20, 50, 100]) { step = v; if (v * kmPx >= 70) break; }
-    const x0 = Math.ceil((view.x * GW * CELL_KM) / step) * step, y0 = Math.ceil((view.y * GH * CELL_KM) / step) * step;
-    const sx = (km) => (rect.x + (km / (GW * CELL_KM) - view.x) * view.z * rect.w) * dpr;
-    const sy = (km) => (rect.y + (km / (GH * CELL_KM) - view.y) * view.z * rect.h) * dpr;
+    for (const v of [0.5, 1, 2, 5, 10, 20, 50, 100, 200, 500]) { step = v; if (v * kmPx >= 70) break; }
+    const x0 = Math.ceil((view.x * KMW) / step) * step, y0 = Math.ceil((view.y * KMH) / step) * step;
+    const sx = (km) => (rect.x + (km / KMW - view.x) * view.z * rect.w) * dpr;
+    const sy = (km) => (rect.y + (km / KMH - view.y) * view.z * rect.h) * dpr;
     c.lineWidth = Math.max(0.6, 0.6 * s);
     c.strokeStyle = 'rgba(232,228,214,0.12)';
     c.beginPath();
@@ -652,10 +848,10 @@
     c.fillStyle = 'rgba(232,228,214,0.6)';
     c.font = `${9 * s}px ${mono}`;
     c.textBaseline = 'top';
-    for (let km = x0; sx(km) < X + Wd; km += step) c.fillText(`${km}`, sx(km) + 3 * s, Y + 30 * s);
-    for (let km = y0; sy(km) < Y + Hd; km += step) c.fillText(`${km}`, X + 4 * s, sy(km) + 3 * s);
+    for (let km = x0; sx(km) < X + Wd; km += step) c.fillText(`${+km.toFixed(1)}`, sx(km) + 3 * s, Y + 30 * s);
+    for (let km = y0; sy(km) < Y + Hd; km += step) c.fillText(`${+km.toFixed(1)}`, X + 4 * s, sy(km) + 3 * s);
     c.textBaseline = 'alphabetic';
-    c.fillText(`SAT-TAC // ORTHO // SEASON ${['SPRING', 'SUMMER', 'AUTUMN', 'WINTER', 'ANNUAL MEAN'][si()]} // LAT ${D.phiC.toFixed(1)}N // GRID ${step} KM // ${D.seed.toString(16).toUpperCase().padStart(8, '0')}`, X + 12 * s, Y + Hd - 10 * s);
+    c.fillText(`SAT-TAC // ORTHO // MONTH ${mi() < 12 ? String(mi() + 1).padStart(2, '0') : 'ANNUAL MEAN'} // LAT ${D.phiC.toFixed(1)}N // GRID ${step} KM // ${D.seed.toString(16).toUpperCase().padStart(8, '0')}`, X + 12 * s, Y + Hd - 10 * s);
     const bar = step * kmPx * dpr, bx = X + Wd - bar - 22 * s, by = Y + Hd - 14 * s;
     c.fillRect(bx, by, bar, 1.4 * s);
     c.fillRect(bx, by - 4 * s, 1.2 * s, 5 * s);
@@ -671,25 +867,100 @@
     c.stroke();
     c.restore();
   }
-
   /* ======================= OLD WESTERN MAP ======================= */
-  function bakeOld() {
-    const MW = Math.round(GW * k), MH = Math.round(GH * k);
-    const s = k / 3; // line scale relative to a "3px per cell" reference
-    const pc = Lab.paper(MW, MH, D.seed, 'map', Math.max(1, s));
+  // Abstraction (st.abstr 0..1) generalises every line the way a period chart would: Douglas–Peucker with a tolerance
+  // growing as a^1.5, then Chaikin smoothing; small islands, minor rivers and fine contours drop out, the hand
+  // wobble grows. bakeOld(null) bakes the full sheet at k px/cell (zoom only scales this image); bakeOld(reg) redraws
+  // the vectors of one region at the current zoom (the "高精細再描画" button) with line weights re-chosen for it.
+  function dpSimplify(pl, eps) {
+    const n = pl.length >> 1;
+    if (n < 3 || eps <= 0) return pl;
+    // closed loop (start = end): the chord is degenerate, so split at the vertex farthest from the start
+    if (Math.hypot(pl[0] - pl[n * 2 - 2], pl[1] - pl[n * 2 - 1]) < 1e-6) {
+      if (n < 5) return pl;
+      let f = 1, fd = -1;
+      for (let i = 1; i < n - 1; i++) { const d = Math.hypot(pl[i * 2] - pl[0], pl[i * 2 + 1] - pl[1]); if (d > fd) { fd = d; f = i; } }
+      const A = dpSimplify(pl.slice(0, f * 2 + 2), eps), Bq = dpSimplify(pl.slice(f * 2), eps);
+      return A.concat(Bq.slice(2));
+    }
+    const keep = new Uint8Array(n);
+    keep[0] = keep[n - 1] = 1;
+    const stack = [0, n - 1];
+    while (stack.length) {
+      const b = stack.pop(), a = stack.pop();
+      const ax = pl[a * 2], ay = pl[a * 2 + 1], bx = pl[b * 2], by = pl[b * 2 + 1];
+      const dx = bx - ax, dy = by - ay, L = Math.hypot(dx, dy) || 1e-9;
+      let md = -1, mi2 = -1;
+      for (let i = a + 1; i < b; i++) {
+        const d = Math.abs((pl[i * 2] - ax) * dy - (pl[i * 2 + 1] - ay) * dx) / L;
+        if (d > md) { md = d; mi2 = i; }
+      }
+      if (md > eps) { keep[mi2] = 1; stack.push(a, mi2, mi2, b); }
+    }
+    const out = [];
+    for (let i = 0; i < n; i++) if (keep[i]) out.push(pl[i * 2], pl[i * 2 + 1]);
+    return out;
+  }
+  function chaikinFlat(pl, it) {
+    for (let r = 0; r < it; r++) {
+      const n = pl.length >> 1;
+      if (n < 3) return pl;
+      const closed = Math.hypot(pl[0] - pl[n * 2 - 2], pl[1] - pl[n * 2 - 1]) < 1e-6;
+      const o = closed ? [] : [pl[0], pl[1]];
+      for (let i = 0; i < n - 1; i++) {
+        const x0 = pl[i * 2], y0 = pl[i * 2 + 1], x1 = pl[i * 2 + 2], y1 = pl[i * 2 + 3];
+        o.push(x0 * 0.75 + x1 * 0.25, y0 * 0.75 + y1 * 0.25, x0 * 0.25 + x1 * 0.75, y0 * 0.25 + y1 * 0.75);
+      }
+      if (closed) o.push(o[0], o[1]);
+      else o.push(pl[n * 2 - 2], pl[n * 2 - 1]);
+      pl = o;
+    }
+    return pl;
+  }
+  const plLen = (pl) => { let L = 0; for (let i = 2; i < pl.length; i += 2) L += Math.hypot(pl[i] - pl[i - 2], pl[i + 1] - pl[i - 1]); return L; };
+  // contour cache per field & level (seed-fixed geometry, reused by every abstraction and redraw)
+  let contourCache = null;
+  function contoursOf(name, field, lv) {
+    if (!contourCache || contourCache.D !== D) contourCache = { D, m: new Map() };
+    const key = name + lv.toFixed(4);
+    let r = contourCache.m.get(key);
+    if (!r) { r = Lab.contours(field, GW, GH, lv); contourCache.m.set(key, r); }
+    return r;
+  }
+
+  function bakeOld(reg) {
+    const a = st.abstr;
+    const kk = reg ? reg.kk : k;
+    const ox = reg ? reg.rx0 : 0, oy = reg ? reg.ry0 : 0;
+    const MW = reg ? Math.max(8, Math.round(reg.rw * kk)) : Math.round(GW * k), MH = reg ? Math.max(8, Math.round(reg.rh * kk)) : Math.round(GH * k);
+    const zf = kk / k; // magnification of this redraw relative to the base sheet
+    const s = (k / 3) * Math.sqrt(zf); // line weight: grows only with √zoom → finer, crisper lines when redrawn zoomed
+    const g = (k / 3) * zf; // glyph scale (icons keep their map size)
+    const pc = Lab.paper(MW, MH, D.seed + (reg ? 7 : 0), 'map', Math.max(1, s));
     const c = pc.getContext('2d');
     const nz = Lab.Noise(D.seed + 5);
     const rng = Lab.RNG(D.seed + 9);
-    const P = (gx, gy) => [(gx + 0.5) * k, (gy + 0.5) * k];
-    const wob = (x, y, a) => [x + nz.n2(x * 0.04, y * 0.04) * a, y + nz.n2(y * 0.04 + 9, x * 0.04) * a];
+    const P = (gx, gy) => [(gx + 0.5 - ox) * kk, (gy + 0.5 - oy) * kk];
+    const inReg = (gx, gy, m) => !reg || (gx > ox - m && gy > oy - m && gx < ox + reg.rw + m && gy < oy + reg.rh + m);
+    // hand wobble in map units (cells), so the redraw is the same drawing, only sharper
+    const wobA = 0.25 + 1.1 * a;
+    const wob = (gx, gy, amp) => [gx + nz.n2(gx * 0.11, gy * 0.11) * amp, gy + nz.n2(gy * 0.11 + 9, gx * 0.11) * amp];
     const INK = [58, 38, 24], RED = [150, 52, 32];
-    const pathPoly = (pts, closed, a) => {
+    const eps = 0.06 + 2.4 * Math.pow(a, 1.5), sm = a < 0.15 ? 2 : a < 0.6 ? 2 : 3;
+    const gen = (pl) => chaikinFlat(dpSimplify(pl, eps), sm);
+    const plBox = (pl) => {
+      if (!reg) return true;
+      let x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9;
+      for (let i = 0; i < pl.length; i += 2) { const x = pl[i], y = pl[i + 1]; if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; }
+      return x1 > ox - 2 && y1 > oy - 2 && x0 < ox + reg.rw + 2 && y0 < oy + reg.rh + 2;
+    };
+    const pathPoly = (pl, amp) => {
       c.beginPath();
-      for (let i = 0; i < pts.length; i += 2) {
-        const [x, y] = wob((pts[i] + 0.5) * k, (pts[i + 1] + 0.5) * k, a);
+      for (let i = 0; i < pl.length; i += 2) {
+        const [gx, gy] = wob(pl[i], pl[i + 1], amp);
+        const [x, y] = P(gx, gy);
         i ? c.lineTo(x, y) : c.moveTo(x, y);
       }
-      if (closed) c.closePath();
     };
     // --- watercolour washes from small field canvases (upscaled = soft)
     const wash = (fn) => {
@@ -703,7 +974,8 @@
       c.save();
       c.globalCompositeOperation = 'multiply';
       c.imageSmoothingQuality = 'high';
-      c.drawImage(f, 0, 0, MW, MH);
+      c.filter = a > 0.3 ? `blur(${((a - 0.3) * 3 * kk).toFixed(1)}px)` : 'none';
+      c.drawImage(f, -ox * kk, -oy * kk, GW * kk, GH * kk);
       c.restore();
     };
     wash((i) => (D.land[i] ? null : [176, 196, 186, 255 * (0.25 + 0.5 * Math.exp(-D.WD[i] / 5))]));
@@ -723,19 +995,20 @@
       const lc = Lab.canvas(MW, MH), l = lc.getContext('2d');
       const [rx, ry] = P(rose.x, rose.y);
       for (let i = 0; i < 32; i++) {
-        const a = (i / 32) * Math.PI * 2, L = Math.hypot(MW, MH);
+        const an = (i / 32) * Math.PI * 2, L = Math.hypot(GW, GH) * kk * 1.2;
         l.strokeStyle = css(i % 4 === 0 ? INK : i % 2 ? [70, 110, 80] : RED, i % 4 === 0 ? 0.32 : 0.22);
         l.lineWidth = (i % 4 === 0 ? 0.9 : 0.6) * s;
         l.beginPath();
         l.moveTo(rx, ry);
-        l.lineTo(rx + Math.cos(a) * L, ry + Math.sin(a) * L);
+        l.lineTo(rx + Math.cos(an) * L, ry + Math.sin(an) * L);
         l.stroke();
       }
-      const m = Lab.canvas(GW, GH), mc = m.getContext('2d'), mi = mc.createImageData(GW, GH);
-      for (let i = 0; i < N; i++) mi.data[i * 4 + 3] = D.H[i] > -0.02 ? 255 : 0;
-      mc.putImageData(mi, 0, 0);
+      const m = Lab.canvas(GW, GH), mc = m.getContext('2d'), md = mc.createImageData(GW, GH);
+      for (let i = 0; i < N; i++) md.data[i * 4 + 3] = D.H[i] > -0.02 ? 255 : 0;
+      mc.putImageData(md, 0, 0);
       l.globalCompositeOperation = 'destination-out';
-      l.drawImage(m, 0, 0, MW, MH);
+      l.imageSmoothingQuality = 'high';
+      l.drawImage(m, -ox * kk, -oy * kk, GW * kk, GH * kk);
       c.save();
       c.globalCompositeOperation = 'multiply';
       c.drawImage(lc, 0, 0);
@@ -744,46 +1017,57 @@
 
     c.lineCap = c.lineJoin = 'round';
     c.globalCompositeOperation = 'multiply';
-    // --- coastal ripple lines (multiple offsets via water distance field)
-    const levels = [1.4, 2.8, 4.4, 6.4, 9];
+    // --- coastal ripple lines (offsets of the water distance field); fewer & looser when abstract
+    const levels = [1.4, 2.8, 4.4, 6.4, 9].slice(0, a > 0.7 ? 3 : 5);
+    const minLen = 3 + 26 * a * a; // drop tiny islands / pools as the chart becomes vaguer
     levels.forEach((lv, li) => {
       c.strokeStyle = css(INK, 0.55 - li * 0.09);
       c.lineWidth = (0.8 - li * 0.08) * s;
-      for (const pl of Lab.contours(D.WD, GW, GH, lv)) {
-        if (pl.length < 8) continue;
-        pathPoly(pl, false, 1.2 * s);
+      for (const pl0 of contoursOf('WD', D.WD, lv)) {
+        if (pl0.length < 8 || !plBox(pl0)) continue;
+        const pl = gen(pl0);
+        if (plLen(pl) < minLen) continue;
+        pathPoly(pl, wobA * 0.8);
         c.stroke();
       }
     });
-    // --- land contour lines (faint)
+    // --- land contour lines (faint); interval tightens on a zoomed redraw, coarsens when abstract
+    const cstep = (0.15 * (1 + a)) / (reg ? Math.min(3, Math.sqrt(zf)) : 1);
     c.strokeStyle = css([120, 80, 40], 0.28);
     c.lineWidth = 0.5 * s;
-    for (let lv = 0.15; lv < 1; lv += 0.15)
-      for (const pl of Lab.contours(D.H, GW, GH, lv)) {
-        if (pl.length < 6) continue;
-        pathPoly(pl, false, 0.8 * s);
-        c.stroke();
-      }
+    if (a < 0.9)
+      for (let lv = cstep; lv < 1; lv += cstep)
+        for (const pl0 of contoursOf('H', D.H, Math.round(lv * 1000) / 1000)) {
+          if (pl0.length < 6 || !plBox(pl0)) continue;
+          const pl = gen(pl0);
+          if (plLen(pl) < minLen * 0.6) continue;
+          pathPoly(pl, wobA * 0.6);
+          c.stroke();
+        }
     // --- hachures: short downhill strokes walked along many contour levels; shadow side heavier (light from NW)
     const hl = new Path2D(), hd = new Path2D();
-    for (let lv = 0.04; lv < 0.95; lv += 0.032) {
-      for (const pl of Lab.contours(D.H, GW, GH, lv)) {
+    const hstep = 0.032 * (1 + a * 1.5), hsp = 0.85 * (1 + a);
+    for (let lv = 0.04; lv < 0.95; lv += hstep) {
+      for (const pl of contoursOf('H', D.H, Math.round(lv * 10000) / 10000)) {
+        if (!plBox(pl)) continue;
         let acc = 0;
         for (let i = 2; i < pl.length; i += 2) {
           const dx = pl[i] - pl[i - 2], dy = pl[i + 1] - pl[i - 1];
           acc += Math.hypot(dx, dy);
-          if (acc < 0.85) continue;
+          if (acc < hsp) continue;
           acc = 0;
           const x = pl[i], y = pl[i + 1];
+          if (!inReg(x, y, 3)) continue;
           const gx = bilerp(D.GX, GW, GH, x, y), gy = bilerp(D.GY, GW, GH, x, y), m = Math.hypot(gx, gy);
           if (m < 0.006) continue;
           const len = Math.min(0.032 / m, 2.4) * 0.92;
           const ux = -gx / m, uy = -gy / m;
           const shadow = ux * 0.707 + uy * 0.707 > 0;
           const p = shadow ? hd : hl;
-          const [ax, ay] = wob((x + 0.5) * k, (y + 0.5) * k, 0.4 * s);
+          const [wx, wy] = wob(x, y, wobA * 0.3);
+          const [ax, ay] = P(wx, wy);
           p.moveTo(ax, ay);
-          p.lineTo(ax + ux * len * k, ay + uy * len * k);
+          p.lineTo(ax + ux * len * kk, ay + uy * len * kk);
         }
       }
     }
@@ -793,19 +1077,21 @@
     c.strokeStyle = css(INK, 0.62);
     c.lineWidth = 0.8 * s;
     c.stroke(hd);
-    // --- forests: small tree marks
+    // --- forests: small tree marks (same rng sequence for full sheet & region → identical placement)
     c.globalCompositeOperation = 'source-over';
     const trees = [];
-    for (let y = 2; y < GH - 2; y += 3.2)
-      for (let x = 2; x < GW - 2; x += 3.2) {
+    const tsp = 3.2 * (1 + a * 0.6);
+    for (let y = 2; y < GH - 2; y += tsp)
+      for (let x = 2; x < GW - 2; x += tsp) {
         const jx = x + rng.range(-1.2, 1.2), jy = y + rng.range(-1.2, 1.2);
         const i = (jy | 0) * GW + (jx | 0);
-        if (!D.land[i] || D.H[i] < 0.03 || D.H[i] > 0.42 || !(D.bio[i] === B.TAIGA || D.bio[i] === B.TEMPERATE || D.bio[i] === B.RAINFOREST) || D.U[i] > 0.1 || D.SL[i] > 0.02 || rng() < 0.35) continue;
-        trees.push([jx, jy]);
+        const skip = rng() < 0.35;
+        if (!D.land[i] || D.H[i] < 0.03 || D.H[i] > 0.42 || !(D.bio[i] === B.TAIGA || D.bio[i] === B.TEMPERATE || D.bio[i] === B.RAINFOREST) || D.U[i] > 0.1 || D.SL[i] > 0.02 || skip) continue;
+        if (inReg(jx, jy, 3)) trees.push([jx, jy]);
       }
-    trees.sort((a, b) => a[1] - b[1]);
+    trees.sort((p, q) => p[1] - q[1]);
     for (const [x, y] of trees) {
-      const [px, py] = P(x, y), r = 1.15 * k * 0.55;
+      const [px, py] = P(x, y), r = 1.15 * kk * 0.55;
       c.fillStyle = 'rgba(214,206,160,0.9)';
       c.strokeStyle = css(INK, 0.75);
       c.lineWidth = 0.55 * s;
@@ -822,43 +1108,59 @@
       c.lineTo(px + r * 0.6, py + r * 0.2);
       c.stroke();
     }
-    // --- molehill mountain icons at high ground
+    // --- molehill mountain icons at high ground; volcanoes as smoking cones
     const peaks = [];
     for (let y = 4; y < GH - 4; y += 7)
       for (let x = 4; x < GW - 4; x += 7) {
         const jx = x + rng.range(-2.5, 2.5), jy = y + rng.range(-2.5, 2.5);
         const h = bilerp(D.H, GW, GH, jx, jy);
-        if (h > 0.5 && rng() < 0.85) peaks.push([jx, jy, h]);
+        const ok = rng() < 0.85;
+        if (h > 0.5 && ok && D.tect.volc.every((v) => Math.hypot(v.x - jx, v.y - jy) > 6) && inReg(jx, jy, 10)) peaks.push([jx, jy, h, 0]);
       }
-    peaks.sort((a, b) => a[1] - b[1]);
-    for (const [x, y, h] of peaks) {
+    for (const v of D.tect.volc) if (D.H[Math.round(v.y) * GW + Math.round(v.x)] > 0 && inReg(v.x, v.y, 10)) peaks.push([v.x, v.y - 1, Math.max(0.5, bilerp(D.H, GW, GH, v.x, v.y)), 1 + v.act]);
+    peaks.sort((p, q) => p[1] - q[1]);
+    for (const [x, y, h, vk] of peaks) {
       const [px, py] = P(x, y + 2);
-      const sz = (3 + h * 5) * k * 0.55, pk = px + rng.range(-0.25, 0.25) * sz;
-      c.beginPath();
-      c.moveTo(px - sz, py);
-      c.quadraticCurveTo(px - sz * 0.35, py - sz * 0.55, pk, py - sz * 1.15);
-      c.quadraticCurveTo(px + sz * 0.4, py - sz * 0.5, px + sz, py);
+      const sz = (3 + h * 5) * kk * 0.55, pk = px + (vk ? 0 : rng.range(-0.25, 0.25) * sz);
+      const top = vk ? sz * 0.22 : 0;
+      const outline = () => {
+        c.beginPath();
+        c.moveTo(px - sz, py);
+        c.quadraticCurveTo(px - sz * 0.35, py - sz * 0.55, pk - top, py - sz * 1.15);
+        if (vk) c.lineTo(pk + top, py - sz * 1.15);
+        c.quadraticCurveTo(px + sz * 0.4, py - sz * 0.5, px + sz, py);
+      };
+      outline();
       c.closePath();
-      c.fillStyle = 'rgba(226,206,164,0.94)';
+      c.fillStyle = vk ? 'rgba(214,180,150,0.95)' : 'rgba(226,206,164,0.94)';
       c.fill();
       c.globalCompositeOperation = 'multiply';
       c.strokeStyle = css(INK, 0.85);
       c.lineWidth = 0.9 * s;
-      c.beginPath();
-      c.moveTo(px - sz, py);
-      c.quadraticCurveTo(px - sz * 0.35, py - sz * 0.55, pk, py - sz * 1.15);
-      c.quadraticCurveTo(px + sz * 0.4, py - sz * 0.5, px + sz, py);
+      outline();
       c.stroke();
       c.lineWidth = 0.55 * s;
       c.beginPath();
-      const nH = Math.max(3, Math.round(sz / (1.6 * s)));
+      const nH = Math.max(3, Math.round(sz / (1.6 * g)));
       for (let i = 1; i < nH; i++) {
         const t = i / nH;
-        const tx = pk + (px + sz - pk) * t, ty = py - sz * 1.15 + (sz * 1.15) * t * t * 0.9 + sz * 0.06;
+        const tx = pk + (px + sz - pk) * t, ty = py - sz * 1.15 + sz * 1.15 * t * t * 0.9 + sz * 0.06;
         c.moveTo(tx, ty);
         c.lineTo(tx - sz * 0.22 * (1 - t * 0.4), Math.min(py, ty + sz * 0.5));
       }
       c.stroke();
+      if (vk > 1.3) {
+        // smoke plume of an active volcano
+        c.strokeStyle = css(INK, 0.55);
+        c.lineWidth = 0.7 * s;
+        c.beginPath();
+        for (let q = 0; q < 3; q++) {
+          const cy = py - sz * 1.3 - q * sz * 0.38, cx = pk + Math.sin(q * 1.7) * sz * 0.2 + q * sz * 0.12;
+          c.moveTo(cx + sz * 0.22, cy);
+          c.arc(cx, cy, sz * (0.18 + q * 0.05), 0, Math.PI * 2);
+        }
+        c.stroke();
+      }
       c.globalCompositeOperation = 'source-over';
     }
     c.globalCompositeOperation = 'multiply';
@@ -869,8 +1171,9 @@
     for (let y = 1; y < GH - 1; y += 2.2)
       for (let x = 1 + ((y * 1.7) % 2.2); x < GW - 1; x += 2.6) {
         const i = (y | 0) * GW + (x | 0);
-        if (D.WET[i] < 0.35 || D.H[i] <= 0 || rng() > D.WET[i]) continue;
-        const [px, py] = P(x, y), w = 1.6 * s;
+        const rr = rng();
+        if (D.WET[i] < 0.35 || D.H[i] <= 0 || rr > D.WET[i] || !inReg(x, y, 2)) continue;
+        const [px, py] = P(x, y), w = 1.6 * g;
         c.moveTo(px - w, py); c.lineTo(px + w, py);
         for (const dx of [-0.6, 0, 0.6]) { c.moveTo(px + dx * w, py); c.lineTo(px + dx * w * 1.5, py - w * (dx ? 0.9 : 1.3)); }
       }
@@ -880,18 +1183,44 @@
     for (let y = 1; y < GH - 1; y += 1.6)
       for (let x = 1 + ((y * 1.3) % 1.6); x < GW - 1; x += 1.9) {
         const i = (y | 0) * GW + (x | 0);
-        if (D.bio[i] !== B.DESERT || rng() > 0.55) continue;
-        const [px, py] = P(x + rng.range(-0.5, 0.5), y + rng.range(-0.5, 0.5));
+        if (D.bio[i] !== B.DESERT) continue;
+        const r1 = rng(), jx = rng.range(-0.5, 0.5), jy = rng.range(-0.5, 0.5);
+        if (r1 > 0.55 || !inReg(x, y, 1)) continue;
+        const [px, py] = P(x + jx, y + jy);
         c.fillRect(px, py, 0.9 * s, 0.9 * s);
       }
-    // --- rivers (thicken downstream)
+    // --- lakes: tinted & outlined
+    c.globalCompositeOperation = 'source-over';
+    for (const pl0 of contoursOf('LK', D.lakeF, 0.5)) {
+      if (pl0.length < 6 || !plBox(pl0)) continue;
+      const pl = gen(pl0);
+      pathPoly(pl, wobA * 0.5);
+      c.fillStyle = 'rgba(150,176,170,0.55)';
+      c.fill();
+      c.strokeStyle = css(INK, 0.8);
+      c.lineWidth = 0.8 * s;
+      c.stroke();
+    }
+    c.globalCompositeOperation = 'multiply';
+    // --- rivers (Strahler order sets the weight; minor streams vanish as the chart gets vaguer)
+    const minOrd = 1 + Math.round(a * 2.2);
     c.lineCap = 'round';
     for (const pts of D.rivers) {
-      for (let i = 1; i < pts.length; i++) {
-        c.strokeStyle = css([60, 70, 90], 0.75);
-        c.lineWidth = (0.35 + Math.sqrt(Math.min(pts[i][2], 40)) * 0.34) * s;
-        const [ax, ay] = wob((pts[i - 1][0] + 0.5) * k, (pts[i - 1][1] + 0.5) * k, 1.2 * s);
-        const [bx, by] = wob((pts[i][0] + 0.5) * k, (pts[i][1] + 0.5) * k, 1.2 * s);
+      let mo = 0;
+      for (const p of pts) mo = Math.max(mo, p[3]);
+      if (mo < minOrd && pts.length < 60) continue;
+      const flat = [];
+      for (const p of pts) flat.push(p[0], p[1]);
+      if (!plBox(flat)) continue;
+      const pl = chaikinFlat(dpSimplify(flat, eps * 0.6), 2);
+      // per-vertex order (nearest original vertex index by proportion)
+      const n = pl.length >> 1;
+      for (let i = 1; i < n; i++) {
+        const o = pts[Math.min(pts.length - 1, Math.round((i / (n - 1)) * (pts.length - 1)))][3];
+        c.strokeStyle = css([60, 70, 90], 0.78);
+        c.lineWidth = (0.35 + 0.3 * Math.min(o, 6)) * s;
+        const [ax, ay] = P(...wob(pl[i * 2 - 2], pl[i * 2 - 1], wobA * 0.5));
+        const [bx, by] = P(...wob(pl[i * 2], pl[i * 2 + 1], wobA * 0.5));
         c.beginPath();
         c.moveTo(ax, ay);
         c.lineTo(bx, by);
@@ -901,8 +1230,11 @@
     // --- coastline (bold)
     c.strokeStyle = css([40, 26, 16], 0.95);
     c.lineWidth = 1.5 * s;
-    for (const pl of Lab.contours(D.H, GW, GH, 0)) {
-      pathPoly(pl, false, 1.1 * s);
+    for (const pl0 of contoursOf('H', D.H, 0)) {
+      if (!plBox(pl0)) continue;
+      const pl = gen(pl0);
+      if (plLen(pl) < minLen * 0.5) continue;
+      pathPoly(pl, wobA * 0.7);
       c.stroke();
     }
     // --- sea routes (dashed) with small ships
@@ -917,14 +1249,36 @@
     c.setLineDash([]);
     for (const r of D.routes) {
       const m = r[(r.length * 0.55) | 0], m2 = r[Math.min(r.length - 1, ((r.length * 0.55) | 0) + 2)];
-      drawShip(c, ...P(m[0], m[1] - 2.2), Math.sign(m2[0] - m[0]) || 1, 3.2 * k * 0.6, INK, s);
+      drawShip(c, ...P(m[0], m[1] - 2.2), Math.sign(m2[0] - m[0]) || 1, 3.2 * kk * 0.6, INK, g);
     }
-    const serif = '"Palatino Linotype","Book Antiqua",Palatino,Georgia,"Times New Roman",serif';
     c.globalCompositeOperation = 'source-over';
-    drawRose(c, ...P(rose.x, rose.y), rose.r * k, INK, RED, s, serif);
-    drawCartouche(c, MW, MH, s, INK, RED, serif, rng, rose);
-    drawFrame(c, MW, MH, s, INK);
+    // decorations are laid out on the full sheet; a region redraw shifts the sheet under its window
+    c.save();
+    c.translate(-ox * kk, -oy * kk);
+    const FW = GW * kk, FH = GH * kk;
+    drawRose(c, ...P(rose.x, rose.y).map((v, i) => v + (i ? oy : ox) * kk), rose.r * kk, INK, RED, g, serif);
+    drawCartouche(c, FW, FH, g, INK, RED, serif, Lab.RNG(D.seed + 11), rose);
+    drawFrame(c, FW, FH, g, INK);
+    c.restore();
     return pc;
+  }
+  // on-demand crisp redraw of the visible window at the current zoom (sliced so the UI stays responsive)
+  function oldHiRes() {
+    if (!D || !isOld()) return;
+    if (view.z < 1.2) { oldHi = null; needDraw = true; return; }
+    const vw = GW / view.z, vh = GH / view.z;
+    const rx0 = clamp(view.x * GW - vw * 0.06, 0, GW), ry0 = clamp(view.y * GH - vh * 0.06, 0, GH);
+    const rw = Math.min(GW - rx0, vw * 1.12), rh = Math.min(GH - ry0, vh * 1.12);
+    const kk = Math.min((rect.w * dpr * view.z) / GW, 4200 / rw);
+    const key = baseKey(), z = view.z;
+    detStatus = 'OLDHI';
+    job = (function* () {
+      yield;
+      const cv = bakeOld({ rx0, ry0, rw, rh, kk });
+      oldHi = { cv, rx0, ry0, rw, rh, z, key };
+      detStatus = '';
+    })();
+    needDraw = true;
   }
 
   function drawShip(c, x, y, dir, z, INK, s) {
@@ -1091,56 +1445,15 @@
     c.restore();
   }
 
-
-  // zoomed antique map: the base engraving enlarged, then re-inked with contours and streams of the fine grid
-  function* oldDetail(d, cv) {
-    const c = cv.getContext('2d'), FS = d.FS, MW = cv.width, MH = cv.height;
-    const base = cache.old;
-    c.imageSmoothingQuality = 'high';
-    c.drawImage(base, (d.rx0 / GW) * base.width, (d.ry0 / GH) * base.height, (d.rw / GW) * base.width, (d.rh / GH) * base.height, 0, 0, MW, MH);
-    yield;
-    const pc = MW / FS.w, s = Math.max(1, dpr * 0.8);
-    const P = (x, y) => [(x + 0.5) * pc, (y + 0.5) * pc];
-    c.lineCap = c.lineJoin = 'round';
-    c.globalCompositeOperation = 'multiply';
-    const step = view.z >= 8 ? 0.005 : view.z >= 3 ? 0.0125 : 0.025; // 20 / 50 / 100 m
-    let n = 0;
-    for (let lv = step; lv < 1; lv += step, n++) {
-      const major = Math.round(lv / step) % 5 === 0;
-      c.strokeStyle = css([110, 70, 36], major ? 0.42 : 0.2);
-      c.lineWidth = (major ? 0.9 : 0.5) * s;
-      c.beginPath();
-      for (const pl of Lab.contours(FS.H, FS.w, FS.h, lv)) {
-        if (pl.length < 8) continue;
-        for (let i = 0; i < pl.length; i += 2) { const [x, y] = P(pl[i], pl[i + 1]); i ? c.lineTo(x, y) : c.moveTo(x, y); }
-      }
-      c.stroke();
-      if (n % 6 === 5) yield;
-    }
-    // fine coastline
-    c.strokeStyle = css([40, 26, 16], 0.7);
-    c.lineWidth = 1.1 * s;
-    c.beginPath();
-    for (const pl of Lab.contours(FS.H, FS.w, FS.h, 0)) for (let i = 0; i < pl.length; i += 2) { const [x, y] = P(pl[i], pl[i + 1]); i ? c.lineTo(x, y) : c.moveTo(x, y); }
-    c.stroke();
-    // tributaries in ink
-    const X = (x) => (x + 0.5 - d.rx0) * (MW / d.rw), Y = (y) => (y + 0.5 - d.ry0) * (MW / d.rw);
-    c.strokeStyle = css([60, 70, 90], 0.7);
-    for (const r of FS.streams) {
-      c.lineWidth = (0.4 + Math.min(1.6, Math.log(1 + r[r.length - 1][2]) * 0.4)) * s;
-      c.beginPath();
-      r.forEach(([x, y], i) => (i ? c.lineTo(X(x), Y(y)) : c.moveTo(X(x), Y(y))));
-      c.stroke();
-    }
-    c.globalCompositeOperation = 'source-over';
-  }
-
-  /* ======================= DATA MODE — climate maps, airflow, place-name editor ======================= */
+  /* ======================= AERIAL DATA OVERLAYS — climate / hydrology / tectonics ======================= */
   const RAMP = {
     temp: [[-30, [58, 20, 120]], [-15, [44, 84, 190]], [-5, [70, 150, 220]], [0, [150, 210, 236]], [6, [226, 240, 220]], [12, [250, 226, 140]], [18, [248, 170, 80]], [24, [228, 96, 52]], [32, [176, 30, 40]], [40, [110, 10, 40]]],
     precip: [[0, [120, 70, 22]], [150, [168, 116, 54]], [400, [214, 186, 124]], [800, [214, 230, 196]], [1300, [132, 196, 222]], [2200, [56, 128, 204]], [3500, [28, 58, 150]], [5000, [30, 20, 96]]],
+    precipM: [[0, [120, 70, 22]], [10, [168, 116, 54]], [30, [214, 186, 124]], [60, [214, 230, 196]], [100, [132, 196, 222]], [170, [56, 128, 204]], [280, [28, 58, 150]], [450, [30, 20, 96]]],
     ai: [[0, [128, 40, 24]], [0.05, [170, 72, 34]], [0.2, [220, 140, 64]], [0.5, [238, 206, 120]], [0.65, [196, 222, 140]], [1, [112, 190, 120]], [1.5, [50, 150, 120]], [3, [20, 96, 110]]],
     wind: [[0, [30, 40, 150]], [2, [40, 120, 220]], [4, [60, 200, 226]], [6, [70, 196, 96]], [8, [236, 222, 64]], [11, [236, 130, 40]], [14, [214, 40, 40]], [18, [150, 30, 170]]],
+    sst: [[-5, [24, 60, 170]], [-3, [60, 130, 220]], [-1, [170, 210, 236]], [0, [236, 236, 230]], [1, [246, 206, 160]], [3, [234, 120, 60]], [5, [180, 30, 40]]],
+    stress: [[-1.2, [40, 90, 200]], [-0.4, [140, 180, 230]], [0, [208, 204, 196]], [0.5, [236, 160, 110]], [1.4, [170, 30, 30]]],
   };
   function ramp(stops, v, out) {
     if (v <= stops[0][0]) { const c = stops[0][1]; out[0] = c[0]; out[1] = c[1]; out[2] = c[2]; return out; }
@@ -1154,106 +1467,174 @@
     const c = stops[stops.length - 1][1]; out[0] = c[0]; out[1] = c[1]; out[2] = c[2];
     return out;
   }
-  const seasonAI = (FS, s, i) => (s < 4 ? (FS.Ps[s][i] + FS.S[i] / 4) / Math.max(S.petS(FS.Ts[s][i]), 0.5) : FS.AI[i]);
+  // monthly aridity: AI_m = (P_m + S/12) / PET_m (Holdridge PET); annual = the simulated AI
+  const monthAI = (FS, m, i) => (m < 12 ? (FS.Ps[m][i] + FS.S[i] / 12) / Math.max(S.petM(FS.Ts[m][i]), 0.4) : FS.AI[i]);
   // one pixel per field-set cell; hill-shaded so relief stays readable under the colour map
-  function dataImage(FS, layer, s) {
+  function dataImage(FS, layer, m) {
     const w = FS.w, h = FS.h, cv = Lab.canvas(w, h), c = cv.getContext('2d'), img = c.createImageData(w, h), d = img.data;
-    const col = [0, 0, 0], cs = FS.cs || 1, pScale = s < 4 ? 0.25 : 1;
+    const col = [0, 0, 0], cs = FS.cs || 1, x0 = FS.x0 || 0, y0 = FS.y0 || 0;
     for (let y = 0; y < h; y++)
       for (let x = 0; x < w; x++) {
         const i = y * w + x, land = FS.H[i] > 0, lake = FS.lakeF[i] > 0.5;
-        if (layer === 'temp') ramp(RAMP.temp, s < 4 ? FS.Ts[s][i] : FS.Tann[i], col);
-        else if (layer === 'precip') ramp(RAMP.precip, (s < 4 ? FS.Ps[s][i] : FS.Pann[i]) / pScale, col);
-        else if (layer === 'ai') { if (land) ramp(RAMP.ai, seasonAI(FS, s, i), col); else { col[0] = 14; col[1] = 28; col[2] = 48; } }
-        else if (layer === 'biome') { const b = BIOMES[FS.bio[i]].col; col[0] = b[0]; col[1] = b[1]; col[2] = b[2]; }
-        else {
-          const [u, v] = S.windAt(D, s, FS.x0 + (x + 0.5) * cs - 0.5, FS.y0 + (y + 0.5) * cs - 0.5);
-          ramp(RAMP.wind, Math.hypot(u, v), col);
+        const bx = x0 + (x + 0.5) * cs - 0.5, by = y0 + (y + 0.5) * cs - 0.5;
+        let a = 255;
+        if (layer === 'temp') ramp(RAMP.temp, m < 12 ? FS.Ts[m][i] : FS.Tann[i], col);
+        else if (layer === 'precip') { if (land || lake) ramp(m < 12 ? RAMP.precipM : RAMP.precip, m < 12 ? FS.Ps[m][i] : FS.Pann[i], col); else { ramp(m < 12 ? RAMP.precipM : RAMP.precip, m < 12 ? FS.Ps[m][i] : FS.Pann[i], col); a = 150; } }
+        else if (layer === 'ai') { if (land) ramp(RAMP.ai, monthAI(FS, m, i), col); else { col[0] = 14; col[1] = 28; col[2] = 48; a = 120; } }
+        else if (layer === 'biome') { const b = BIOMES[FS.bio[i]].col; col[0] = b[0]; col[1] = b[1]; col[2] = b[2]; if (!land && !lake) a = 90; }
+        else if (layer === 'wind') { const [u, v] = S.windAt(D, m, bx, by); ramp(RAMP.wind, Math.hypot(u, v), col); }
+        else if (layer === 'current') {
+          if (land || lake) { col[0] = col[1] = col[2] = 120; a = 0; }
+          else ramp(RAMP.sst, S.currentAt(D, bx, by)[2], col);
+        } else {
+          // tectonics: stress (compression + / extension −) with a faint per-plate tint
+          ramp(RAMP.stress, S.samp(D.stress, GW, GH, bx, by), col);
+          const pl = D.tect.plate[clamp(Math.round(by), 0, GH - 1) * GW + clamp(Math.round(bx), 0, GW - 1)];
+          const tint = [[0, 0, 0], [16, -6, -10], [-10, 8, 14], [6, 12, -12]][pl % 4];
+          col[0] += tint[0]; col[1] += tint[1]; col[2] += tint[2];
         }
         let sh = 1;
         if (land && !lake) sh = clamp(1 - (FS.GX[i] + FS.GY[i]) * 9, 0.7, 1.25);
-        else if (layer !== 'biome' && layer !== 'ai') sh = 0.82;
+        else if (layer !== 'biome' && layer !== 'ai' && layer !== 'current') sh = 0.85;
         const o = i * 4;
-        d[o] = col[0] * sh; d[o + 1] = col[1] * sh; d[o + 2] = col[2] * sh; d[o + 3] = 255;
+        d[o] = col[0] * sh; d[o + 1] = col[1] * sh; d[o + 2] = col[2] * sh; d[o + 3] = a;
       }
     c.putImageData(img, 0, 0);
     return cv;
   }
-  // vector overlays in screen space: coastline, rivers, aridity-class isolines
+  // vector overlays in screen space
   function fsLines(FS, key, fn) {
     if (!FS._lines) FS._lines = {};
     if (!FS._lines[key]) FS._lines[key] = fn();
     return FS._lines[key];
   }
   function strokeFsLines(FS, lines) {
-    const cs = FS.cs || 1;
+    const cs = FS.cs || 1, x0 = FS.x0 || 0, y0 = FS.y0 || 0;
     c2.beginPath();
     for (const pl of lines) {
       for (let i = 0; i < pl.length; i += 2) {
-        const [x, y] = toScr(FS.x0 + (pl[i] + 0.5) * cs - 0.5, FS.y0 + (pl[i + 1] + 0.5) * cs - 0.5);
+        const [x, y] = toScr(x0 + (pl[i] + 0.5) * cs - 0.5, y0 + (pl[i + 1] + 0.5) * cs - 0.5);
         i ? c2.lineTo(x * dpr, y * dpr) : c2.moveTo(x * dpr, y * dpr);
       }
     }
     c2.stroke();
   }
-  function dataOverlay(FS) {
-    const c = c2;
+  const strokePts = (pts) => {
+    c2.beginPath();
+    pts.forEach((p, i) => { const [sx, sy] = toScr(p[0], p[1]); i ? c2.lineTo(sx * dpr, sy * dpr) : c2.moveTo(sx * dpr, sy * dpr); });
+    c2.stroke();
+  };
+  function overlayVectors(FS) {
+    const c = c2, layer = st.overlay, m = mi(), s = dpr;
     c.save();
     c.beginPath(); c.rect(rect.x * dpr, rect.y * dpr, rect.w * dpr, rect.h * dpr); c.clip();
     c.lineJoin = c.lineCap = 'round';
-    const layer = st.layer;
+    if (layer === 'temp') {
+      // 0 °C isotherm (freezing / snow line of the month) and 5 °C steps
+      const T = m < 12 ? FS.Ts[m] : FS.Tann;
+      const iso = fsLines(FS, 'iso' + m, () => ({ zero: Lab.contours(T, FS.w, FS.h, 0), five: [-20, -15, -10, -5, 5, 10, 15, 20, 25, 30].map((v) => Lab.contours(T, FS.w, FS.h, v)) }));
+      c.strokeStyle = 'rgba(20,20,30,0.35)'; c.lineWidth = 0.8 * s;
+      for (const L of iso.five) strokeFsLines(FS, L);
+      c.strokeStyle = 'rgba(255,255,255,0.95)'; c.lineWidth = 1.8 * s; c.setLineDash([7 * s, 4 * s]);
+      strokeFsLines(FS, iso.zero);
+      c.setLineDash([]);
+    }
+    if (layer === 'precip') {
+      // rain shadow: land getting < 60 % of its regional (≈ 40 km) mean precipitation
+      const sh = fsLines(FS, 'shadow' + m, () => {
+        const P = m < 12 ? FS.Ps[m] : FS.Pann, r = clamp(Math.round(40 / ((FS.cs || 1) * D.km)), 3, 40);
+        const Pb = S.blur(P, FS.w, FS.h, r, 2), Ps = S.blur(P, FS.w, FS.h, Math.max(1, r >> 3), 1);
+        const ratio = Float32Array.from(Ps, (p, i) => (FS.H[i] > 0 ? p / Math.max(1e-3, Pb[i]) : 1));
+        return Lab.contours(ratio, FS.w, FS.h, 0.6).filter((pl) => pl.length > 40);
+      });
+      c.strokeStyle = 'rgba(110,50,10,0.9)'; c.lineWidth = 1.5 * s; c.setLineDash([3 * s, 3 * s]);
+      strokeFsLines(FS, sh);
+      c.setLineDash([]);
+    }
     if (layer === 'ai' || layer === 'biome') {
       const lines = fsLines(FS, 'ai', () => {
         const a = Float32Array.from(FS.AI, (v, i) => (FS.H[i] > 0 ? Math.min(v, 5) : 5));
         return { arid: Lab.contours(a, FS.w, FS.h, 0.2), semi: Lab.contours(a, FS.w, FS.h, 0.5), humid: Lab.contours(a, FS.w, FS.h, 0.65) };
       });
-      c.lineWidth = 1.2 * dpr;
-      c.setLineDash([5 * dpr, 4 * dpr]);
+      c.lineWidth = 1.2 * s;
+      c.setLineDash([5 * s, 4 * s]);
       c.strokeStyle = 'rgba(80,30,10,0.7)'; strokeFsLines(FS, lines.arid);
       c.strokeStyle = 'rgba(120,80,20,0.55)'; strokeFsLines(FS, lines.semi);
-      c.setLineDash([2 * dpr, 4 * dpr]);
+      c.setLineDash([2 * s, 4 * s]);
       c.strokeStyle = 'rgba(20,80,60,0.6)'; strokeFsLines(FS, lines.humid);
       c.setLineDash([]);
     }
-    if (layer !== 'wind' && layer !== 'temp') {
+    if (layer === 'precip' || layer === 'ai' || layer === 'biome') {
       c.strokeStyle = layer === 'precip' ? 'rgba(10,30,90,0.75)' : 'rgba(30,90,170,0.85)';
       for (const r of D.rivers) {
-        c.lineWidth = (0.5 + Math.sqrt(Math.min(r[r.length - 1][2], 40)) * 0.25) * dpr * Math.min(2, Math.sqrt(view.z));
-        c.beginPath();
-        r.forEach(([x, y], i) => { const [sx, sy] = toScr(x, y); i ? c.lineTo(sx * dpr, sy * dpr) : c.moveTo(sx * dpr, sy * dpr); });
-        c.stroke();
+        c.lineWidth = (0.4 + 0.25 * Math.min(r[r.length - 1][3], 6)) * s * Math.min(2, Math.sqrt(view.z));
+        strokePts(r);
       }
-      if (FS.streams) {
-        c.lineWidth = 0.8 * dpr;
-        for (const r of FS.streams) {
+      if (FS.streams) { c.lineWidth = 0.8 * s; for (const r of FS.streams) strokePts(r); }
+    }
+    if (layer === 'tect') {
+      const T = D.tect;
+      const COL = { 1: 'rgba(214,40,40,0.95)', 2: 'rgba(40,110,230,0.95)', 3: 'rgba(40,170,90,0.95)', 4: 'rgba(150,20,60,0.95)' };
+      for (const L of T.lines) {
+        if (L.kind === 'fault') { c.strokeStyle = 'rgba(20,20,20,0.85)'; c.lineWidth = 1.3 * s; c.setLineDash([6 * s, 3 * s]); strokePts(L.pts); c.setLineDash([]); continue; }
+        c.strokeStyle = COL[L.type] || 'rgba(240,240,240,0.9)';
+        c.lineWidth = 2.6 * s;
+        strokePts(L.pts);
+        // boundary symbols: teeth (convergent), ticks (divergent), half-arrows (transform)
+        let acc = 0;
+        const spacing = 28 / ((rect.w / GW) * view.z);
+        c.fillStyle = c.strokeStyle;
+        for (let i = 1; i < L.pts.length; i++) {
+          const [ax, ay] = L.pts[i - 1], [bx, by] = L.pts[i];
+          acc += Math.hypot(bx - ax, by - ay);
+          if (acc < spacing) continue;
+          acc = 0;
+          const [sx, sy] = toScr(bx, by), dx = bx - ax, dy = by - ay, dl = Math.hypot(dx, dy) || 1;
+          const tx = dx / dl, ty = dy / dl, nx = -ty, ny = tx, z = 6 * s, X = sx * s, Y = sy * s;
           c.beginPath();
-          r.forEach(([x, y], i) => { const [sx, sy] = toScr(x, y); i ? c.lineTo(sx * dpr, sy * dpr) : c.moveTo(sx * dpr, sy * dpr); });
-          c.stroke();
+          if (L.type === 1 || L.type === 4) { c.moveTo(X - tx * z * 0.6, Y - ty * z * 0.6); c.lineTo(X + nx * z, Y + ny * z); c.lineTo(X + tx * z * 0.6, Y + ty * z * 0.6); c.closePath(); c.fill(); }
+          else if (L.type === 2) { c.moveTo(X - nx * z, Y - ny * z); c.lineTo(X + nx * z, Y + ny * z); c.lineWidth = 1.6 * s; c.stroke(); }
+          else if (L.type === 3) { c.moveTo(X + nx * z * 0.5 - tx * z, Y + ny * z * 0.5 - ty * z); c.lineTo(X + nx * z * 0.5 + tx * z, Y + ny * z * 0.5 + ty * z); c.lineTo(X + nx * z * 0.5 + tx * z * 0.4 + nx * z * 0.5, Y + ny * z * 0.5 + ty * z * 0.4 + ny * z * 0.5); c.lineWidth = 1.4 * s; c.stroke(); }
         }
       }
+      // volcanoes: ▲ stratovolcano, ◆ shield, ◎ caldera; red = active
+      for (const v of T.volc) {
+        const [sx, sy] = toScr(v.x, v.y), X = sx * s, Y = sy * s, z = (5 + 4 * v.act) * s;
+        if (sx < rect.x - 20 || sy < rect.y - 20 || sx > rect.x + rect.w + 20 || sy > rect.y + rect.h + 20) continue;
+        c.fillStyle = v.act > 0.55 ? 'rgba(255,70,30,0.95)' : v.act > 0.2 ? 'rgba(255,170,60,0.95)' : 'rgba(150,150,150,0.95)';
+        c.strokeStyle = 'rgba(0,0,0,0.85)';
+        c.lineWidth = 1.2 * s;
+        c.beginPath();
+        if (v.kind === 'caldera') { c.arc(X, Y, z, 0, Math.PI * 2); c.fill(); c.stroke(); c.beginPath(); c.arc(X, Y, z * 0.5, 0, Math.PI * 2); c.stroke(); }
+        else if (v.kind === 'shield') { c.moveTo(X, Y - z); c.lineTo(X + z * 1.2, Y); c.lineTo(X, Y + z * 0.6); c.lineTo(X - z * 1.2, Y); c.closePath(); c.fill(); c.stroke(); }
+        else { c.moveTo(X, Y - z * 1.1); c.lineTo(X + z, Y + z * 0.7); c.lineTo(X - z, Y + z * 0.7); c.closePath(); c.fill(); c.stroke(); }
+      }
     }
-    c.strokeStyle = layer === 'wind' ? 'rgba(255,255,255,0.55)' : 'rgba(10,14,20,0.7)';
-    c.lineWidth = 1.1 * dpr;
+    c.strokeStyle = layer === 'wind' || layer === 'current' ? 'rgba(255,255,255,0.6)' : 'rgba(10,14,20,0.7)';
+    c.lineWidth = 1.1 * s;
     strokeFsLines(FS, fsLines(FS, 'coast', () => Lab.contours(FS.H, FS.w, FS.h, 0)));
     c.restore();
   }
   const LEG = {
-    temp: { title: '気温', unit: '°C', ticks: [-20, -10, 0, 10, 20, 30] },
-    precip: { title: '降水量', unit: 'mm', ticks: [0, 400, 800, 1300, 2200, 3500] },
-    ai: { title: '乾燥指数 AI = (P+S)/PET', unit: '', ticks: [0.05, 0.2, 0.5, 0.65, 1, 1.5, 3] },
-    wind: { title: '風速（白線＝気流の流線）', unit: 'm/s', ticks: [0, 4, 8, 12, 16] },
+    temp: { title: '気温（白破線＝0℃線：凍結・雪線）', unit: '°C', stops: RAMP.temp, ticks: [-20, -10, 0, 10, 20, 30] },
+    precip: { title: '降水量（茶破線＝雨陰：周辺平均の60%未満）', unit: 'mm', stops: RAMP.precip, ticks: [0, 400, 800, 1300, 2200, 3500] },
+    precipM: { title: '降水量（茶破線＝雨陰：周辺平均の60%未満）', unit: 'mm', stops: RAMP.precipM, ticks: [0, 30, 60, 100, 170, 280, 450] },
+    ai: { title: '乾燥指数 AI = (P+S)/PET', unit: '', stops: RAMP.ai, ticks: [0.05, 0.2, 0.5, 0.65, 1, 1.5, 3] },
+    wind: { title: '風速（白線＝気流の流線）', unit: 'm/s', stops: RAMP.wind, ticks: [0, 4, 8, 12, 16] },
+    current: { title: '海面水温偏差 ΔT（暖流＝赤系・寒流＝青系の流線）', unit: '°C', stops: RAMP.sst, ticks: [-5, -3, -1, 0, 1, 3, 5] },
+    tect: { title: '応力（赤＝圧縮・青＝引張）／境界：赤▲収束・青｜発散・緑⇀横ずれ／黒破線＝断層／▲◆◎火山', unit: '', stops: RAMP.stress, ticks: [-1, -0.5, 0, 0.5, 1] },
   };
   function drawLegend() {
-    const c = c2, s = dpr, layer = st.layer, sx = (rect.x + 12) * s;
+    const c = c2, s = dpr, layer = st.overlay, sx = (rect.x + 12) * s, m = mi();
     c.save();
     c.font = `${11 * s}px system-ui,"Hiragino Sans","Noto Sans JP",sans-serif`;
     if (layer === 'biome') {
-      const items = BIOMES.slice(0, 12), colW = 168 * s, rowH = 15 * s, rows = Math.ceil(items.length / 2);
+      const items = BIOMES.slice(1), colW = 176 * s, rowH = 15 * s, rows = Math.ceil(items.length / 2);
       const bw = colW * 2 + 16 * s, bh = rows * rowH + 46 * s, by = (rect.y + rect.h - 12) * s - bh;
       c.fillStyle = 'rgba(8,12,18,0.78)';
       c.fillRect(sx, by, bw, bh);
       c.fillStyle = '#e8eef4';
-      c.fillText('バイオーム区分（T・AI・ΔT・傾斜から連続判定）', sx + 8 * s, by + 16 * s);
+      c.fillText('バイオーム区分（T・AI・ΔT・傾斜・火山から連続判定）', sx + 8 * s, by + 16 * s);
       items.forEach((b, n) => {
         const x = sx + 8 * s + (n % 2) * colW, y = by + 24 * s + ((n / 2) | 0) * rowH;
         c.fillStyle = css(b.col);
@@ -1267,16 +1648,16 @@
       c.restore();
       return;
     }
-    const L = LEG[layer], stops = RAMP[layer], seasonal = st.season !== 'annual';
-    const bw = 300 * s, bh = 58 * s, by = (rect.y + rect.h - 12) * s - bh, gx = sx + 10 * s, gw = bw - 20 * s, gy = by + 24 * s;
+    const L = LEG[layer === 'precip' && m < 12 ? 'precipM' : layer], stops = L.stops;
+    const bw = Math.min(440, rect.w - 24) * s, bh = 58 * s, by = (rect.y + rect.h - 12) * s - bh, gx = sx + 10 * s, gw = bw - 20 * s, gy = by + 26 * s;
     c.fillStyle = 'rgba(8,12,18,0.78)';
     c.fillRect(sx, by, bw, bh);
     let unit = L.unit;
-    if (layer === 'precip') unit = seasonal ? 'mm / 季（3か月）' : 'mm / 年';
+    if (layer === 'precip') unit = m < 12 ? 'mm / 月' : 'mm / 年';
     c.fillStyle = '#e8eef4';
-    c.fillText(`${L.title}　${SJP[si()]}${unit ? '　[' + unit + ']' : ''}`, sx + 8 * s, by + 16 * s);
+    c.font = `${10.5 * s}px system-ui,"Hiragino Sans","Noto Sans JP",sans-serif`;
+    c.fillText(`${L.title}　${MJP[m]}${unit ? '　[' + unit + ']' : ''}`, sx + 8 * s, by + 16 * s, bw - 16 * s);
     const vmin = stops[0][0], vmax = stops[stops.length - 1][0];
-    // ai uses a log-like axis so the UNEP classes are readable
     const pos = layer === 'ai' ? (v) => Math.log(1 + v * 12) / Math.log(1 + vmax * 12) : (v) => (v - vmin) / (vmax - vmin);
     const g = c.createLinearGradient(gx, 0, gx + gw, 0);
     for (const [v, col] of stops) g.addColorStop(clamp(pos(v), 0, 1), css(col));
@@ -1285,22 +1666,17 @@
     c.fillStyle = 'rgba(232,238,244,0.85)';
     c.font = `${10 * s}px ui-monospace,Menlo,monospace`;
     c.textAlign = 'center';
-    const sc = layer === 'precip' && seasonal ? 0.25 : 1;
     for (const t of L.ticks) {
       const x = gx + pos(t) * gw;
       c.fillRect(x - 0.5 * s, gy + 10 * s, 1 * s, 4 * s);
-      c.fillText(String(Math.round(t * sc * 100) / 100), x, gy + 24 * s);
-    }
-    if (layer === 'ai') {
-      c.textAlign = 'left';
-      c.fillStyle = 'rgba(232,238,244,0.6)';
+      c.fillText(String(Math.round(t * 100) / 100), x, gy + 24 * s);
     }
     c.restore();
   }
 
-  // ---- airflow: white streak particles advected through the seasonal wind field (only animated layer)
-  let particles = null, trail = null, trailCtx = null, scr = null, trailClear = true;
-  function drawWind(dt) {
+  // ---- animated layers: white wind streaks over the speed heat map; warm / cold current streamlines at sea
+  let particles = null, trail = null, trailCtx = null, scr = null, trailClear = true, curMax = 0, curMaxD = null;
+  function drawAnim(dt) {
     if (!cache[baseKey()]) return;
     if (!scr || scr.width !== cv2.width || scr.height !== cv2.height) {
       scr = Lab.canvas(cv2.width, cv2.height);
@@ -1309,49 +1685,71 @@
       needDraw = true;
       trailClear = true;
     }
-    if (needDraw) draw2D(scr.getContext('2d'));
+    if (needDraw) draw2D(scr.getContext('2d'), true);
     if (trailClear) { trailCtx.clearRect(0, 0, trail.width, trail.height); trailClear = false; }
-    const n = Math.round(clamp((rect.w * rect.h) / 210, 900, 3600)), s = si();
+    dt = Math.min(dt, 0.05);
+    const isCur = st.overlay === 'current', m = mi();
+    if (isCur && curMaxD !== D) {
+      const sp = [];
+      for (let j = 0; j < D.cur.u.length; j++) sp.push(Math.hypot(D.cur.u[j], D.cur.v[j]));
+      sp.sort((a, b) => a - b);
+      curMax = Math.max(1e-4, sp[Math.floor(sp.length * 0.97)]);
+      curMaxD = D;
+    }
+    const n = Math.round(clamp((rect.w * rect.h) / (isCur ? 150 : 210), 900, isCur ? 4200 : 3600));
+    const x0 = view.x * GW - 0.5, y0 = view.y * GH - 0.5, vw = GW / view.z, vh = GH / view.z;
+    const sea = (x, y) => S.samp(D.H, GW, GH, x, y) <= 0;
     const spawn = (p) => {
-      p.x = (view.x + Math.random() / view.z) * GW - 0.5;
-      p.y = (view.y + Math.random() / view.z) * GH - 0.5;
+      for (let tries = 0; tries < 8; tries++) {
+        p.x = x0 + Math.random() * vw;
+        p.y = y0 + Math.random() * vh;
+        if (!isCur || sea(p.x, p.y)) break;
+      }
       p.age = 0;
       p.life = 1.2 + Math.random() * 2.6;
     };
-    if (!particles || particles.length !== n) {
+    if (!particles || particles.length !== n || particles.kind !== st.overlay) {
       particles = [];
+      particles.kind = st.overlay;
       for (let i = 0; i < n; i++) { const p = {}; spawn(p); p.age = Math.random() * p.life; particles.push(p); }
     }
     const t = trailCtx;
     t.globalCompositeOperation = 'destination-in';
-    t.fillStyle = `rgba(0,0,0,${Math.pow(0.9, dt * 60).toFixed(3)})`;
+    t.fillStyle = `rgba(0,0,0,${Math.pow(isCur ? 0.93 : 0.9, dt * 60).toFixed(3)})`;
     t.fillRect(0, 0, trail.width, trail.height);
     t.globalCompositeOperation = 'source-over';
-    t.strokeStyle = 'rgba(255,255,255,0.88)';
-    t.lineWidth = 1.15 * dpr;
+    t.lineWidth = (isCur ? 1.5 : 1.15) * dpr;
     t.lineCap = 'round';
-    t.beginPath();
-    const sp = 2.6 / Math.pow(view.z, 0.75), x0 = view.x * GW - 0.5, y0 = view.y * GH - 0.5, vw = GW / view.z, vh = GH / view.z;
+    const paths = isCur ? [new Path2D(), new Path2D(), new Path2D()] : [new Path2D()];
+    const sp = (isCur ? 3.2 / curMax : 2.6) / Math.pow(view.z, 0.75);
     for (const p of particles) {
-      const [u, v] = S.windAt(D, s, p.x, p.y);
+      let u, v, bucket = 0;
+      if (isCur) {
+        const r = S.currentAt(D, p.x, p.y);
+        u = r[0]; v = r[1];
+        bucket = r[2] > 0.6 ? 1 : r[2] < -0.6 ? 2 : 0;
+      } else [u, v] = S.windAt(D, m, p.x, p.y);
       const nx = p.x + u * sp * dt, ny = p.y + v * sp * dt;
       p.age += dt;
-      if (p.age > p.life || nx < x0 || ny < y0 || nx > x0 + vw || ny > y0 + vh) { spawn(p); continue; }
+      if (p.age > p.life || nx < x0 || ny < y0 || nx > x0 + vw || ny > y0 + vh || (isCur && !sea(nx, ny))) { spawn(p); continue; }
       const [ax, ay] = toScr(p.x, p.y), [bx, by] = toScr(nx, ny);
-      t.moveTo(ax * dpr, ay * dpr);
-      t.lineTo(bx * dpr, by * dpr);
+      paths[bucket].moveTo(ax * dpr, ay * dpr);
+      paths[bucket].lineTo(bx * dpr, by * dpr);
       p.x = nx; p.y = ny;
     }
-    t.stroke();
+    const CC = isCur ? ['rgba(236,240,244,0.85)', 'rgba(255,120,60,0.95)', 'rgba(90,200,255,0.95)'] : ['rgba(255,255,255,0.88)'];
+    paths.forEach((pa, j) => { t.strokeStyle = CC[j]; t.stroke(pa); });
     c2.setTransform(1, 0, 0, 1, 0, 0);
     c2.drawImage(scr, 0, 0);
+    c2.save();
+    c2.beginPath(); c2.rect(rect.x * dpr, rect.y * dpr, rect.w * dpr, rect.h * dpr); c2.clip();
     c2.drawImage(trail, 0, 0);
+    c2.restore();
     drawPlaces();
     drawLegend();
     scaleBadge();
   }
 
-  // ---- place names: one shared list drawn by every style (2D overlays + hex floating tags)
   const serif = '"Palatino Linotype","Book Antiqua",Palatino,Georgia,"Times New Roman",serif';
   const sans = 'system-ui,-apple-system,"Hiragino Sans","Noto Sans JP",sans-serif';
   const elevOf = (p) => Math.round(Math.max(0, S.samp(D.H, GW, GH, p.x, p.y)) * S.ZMAX);
@@ -1367,8 +1765,8 @@
       const X = x * s, Y = y * s, big = p.kind === 'region' || p.kind === 'sea';
       let fs = p.kind === 'region' ? 17 : p.kind === 'sea' ? 13 : p.kind === 'capital' ? 13 : 11;
       let text = p.name;
-      if (sty === 'aerial' && p.kind === 'peak') text = `${p.name}  ${elevOf(p)}m`;
-      if (sty === 'data' && p.kind === 'peak') text = `▲ ${p.name} ${elevOf(p)}m`;
+      const mtn = p.kind === 'peak' || p.kind === 'volcano';
+      if (sty === 'aerial' && mtn) text = `${p.name}  ${elevOf(p)}m`;
       if (sty === 'aerial' && !big) text = text.toUpperCase();
       const font = sty === 'old' ? `${big && p.kind === 'region' ? '' : 'italic '}${fs * s}px ${serif}` : sty === 'aerial' ? `${p.kind === 'capital' ? '600 ' : ''}${fs * s}px ${sans}` : `${fs * s}px ${sans}`;
       c.font = font;
@@ -1378,14 +1776,14 @@
       if (!big) {
         if (sty === 'old') {
           c.strokeStyle = 'rgba(58,38,24,0.95)'; c.lineWidth = 0.9 * s;
-          if (p.kind === 'peak') { c.beginPath(); c.moveTo(X, Y - 5 * s); c.lineTo(X + 4 * s, Y + 2 * s); c.lineTo(X - 4 * s, Y + 2 * s); c.closePath(); c.fillStyle = 'rgba(226,206,164,0.95)'; c.fill(); c.stroke(); }
+          if (mtn) { c.beginPath(); c.moveTo(X, Y - 5 * s); c.lineTo(X + 4 * s, Y + 2 * s); c.lineTo(X - 4 * s, Y + 2 * s); c.closePath(); c.fillStyle = p.kind === 'volcano' ? 'rgba(190,80,50,0.95)' : 'rgba(226,206,164,0.95)'; c.fill(); c.stroke(); }
           else {
             c.beginPath(); c.arc(X, Y, (p.kind === 'capital' ? 3.4 : 2.2) * s, 0, 6.2832); c.fillStyle = p.kind === 'capital' ? 'rgba(150,52,32,0.95)' : 'rgba(236,222,186,0.9)'; c.fill(); c.stroke();
             c.beginPath(); c.arc(X, Y, 0.8 * s, 0, 6.2832); c.fillStyle = 'rgba(58,38,24,1)'; c.fill();
           }
         } else if (sty === 'aerial') {
           c.strokeStyle = 'rgba(244,238,222,0.9)'; c.lineWidth = 0.9 * s;
-          if (p.kind === 'peak') { c.beginPath(); c.moveTo(X, Y - 3.5 * s); c.lineTo(X + 3.2 * s, Y + 2 * s); c.lineTo(X - 3.2 * s, Y + 2 * s); c.closePath(); c.stroke(); }
+          if (mtn) { c.beginPath(); c.moveTo(X, Y - 3.5 * s); c.lineTo(X + 3.2 * s, Y + 2 * s); c.lineTo(X - 3.2 * s, Y + 2 * s); c.closePath(); if (p.kind === 'volcano') { c.fillStyle = 'rgba(255,110,60,0.9)'; c.fill(); } c.stroke(); }
           else {
             const z = (p.kind === 'capital' ? 4.5 : 3.2) * s;
             c.beginPath();
@@ -1393,20 +1791,16 @@
             c.stroke();
             c.fillStyle = 'rgba(244,238,222,0.95)'; c.fillRect(X - 0.8 * s, Y - 0.8 * s, 1.6 * s, 1.6 * s);
           }
-        } else {
-          c.fillStyle = p === selPlace ? '#5ff0ff' : '#ffffff';
-          c.beginPath(); c.arc(X, Y, 3 * s, 0, 6.2832); c.fill();
-          c.strokeStyle = 'rgba(0,0,0,0.7)'; c.lineWidth = 1 * s; c.stroke();
         }
       }
       const tx = big ? X - tw / 2 : X + 7 * s, ty = big ? Y + fs * 0.35 * s : Y + 4 * s;
-      if (sty === 'data') {
+      if (editOn()) {
         c.fillStyle = p === selPlace ? 'rgba(10,40,50,0.88)' : 'rgba(6,10,16,0.72)';
         c.fillRect(tx - 4 * s, ty - fs * s, tw + 8 * s, fs * s * 1.35);
         if (p === selPlace) { c.strokeStyle = '#5ff0ff'; c.lineWidth = 1 * s; c.strokeRect(tx - 4 * s, ty - fs * s, tw + 8 * s, fs * s * 1.35); }
       }
-      const fill = sty === 'old' ? (big ? 'rgba(58,38,24,0.72)' : 'rgba(58,38,24,0.96)') : sty === 'aerial' ? (big ? 'rgba(222,214,190,0.62)' : 'rgba(240,234,218,0.94)') : '#f2f6fa';
-      const halo = sty === 'old' ? 'rgba(236,220,182,0.78)' : null;
+      const fill = editOn() ? '#f2f6fa' : sty === 'old' ? (big ? 'rgba(58,38,24,0.72)' : 'rgba(58,38,24,0.96)') : big ? 'rgba(222,214,190,0.62)' : 'rgba(240,234,218,0.94)';
+      const halo = sty === 'old' && !editOn() ? 'rgba(236,220,182,0.78)' : null;
       if (sty === 'aerial') { c.shadowColor = 'rgba(0,0,0,0.8)'; c.shadowBlur = 3 * s; }
       let cx = tx;
       for (const ch of sp ? [...text] : [text]) {
@@ -1435,7 +1829,7 @@
     editEl.className = 'mapedit';
     editEl.style.display = 'none';
     editEl.innerHTML = `<div class="et"></div><input type="text" maxlength="40" placeholder="地名を入力"><select>
-      <option value="town">町・都市</option><option value="capital">首都</option><option value="peak">山・峰</option><option value="region">地方・島</option><option value="sea">海・湾</option></select>
+      <option value="town">町・都市</option><option value="capital">首都</option><option value="peak">山・峰</option><option value="volcano">火山</option><option value="region">地方・島</option><option value="sea">海・湾</option></select>
       <div class="eb"><button data-a="ok" class="primary">保存</button><button data-a="del" class="btn">削除</button><button data-a="x" class="btn">閉じる</button></div>`;
     host.appendChild(editEl);
     const inp = editEl.querySelector('input'), sel = editEl.querySelector('select');
@@ -1467,7 +1861,7 @@
     hintEl = document.createElement('div');
     hintEl.className = 'maphint';
     hintEl.style.display = 'none';
-    hintEl.textContent = 'データモード：地図をクリック＝地名を追加／ラベルをクリック＝名称の編集・削除／ラベルをドラッグ＝位置調整（全スタイルに反映）';
+    hintEl.textContent = '地名編集：地図をクリック＝地名を追加／ラベルをクリック＝名称の編集・削除／ラベルをドラッグ＝位置調整（全スタイルに反映）';
     host.appendChild(hintEl);
   }
   function openEditor(p, sx, sy, gx, gy) {
@@ -1494,26 +1888,38 @@
   // hover read-out of the simulated variables (data mode)
   const DIRS = ['北', '北北東', '北東', '東北東', '東', '東南東', '南東', '南南東', '南', '南南西', '南西', '西南西', '西', '西北西', '北西', '北北西'];
   function hover(e) {
-    if (st.style !== 'data' || !D || !inRect(e.clientX, e.clientY) || edit) { infoEl.style.display = 'none'; return; }
-    cv2.style.cursor = hitPlace(e.clientX, e.clientY) ? 'move' : 'crosshair';
+    if (isHex() || !D || !inRect(e.clientX, e.clientY) || edit || (isOld() && !editOn())) { infoEl.style.display = 'none'; return; }
+    if (editOn()) cv2.style.cursor = hitPlace(e.clientX, e.clientY) ? 'move' : 'crosshair';
+    if (!isAer()) { infoEl.style.display = 'none'; return; }
     const [x, y] = toCell(e.clientX, e.clientY);
     let FS = D, fx = x, fy = y;
-    if (det && det.FS) {
+    if (det && det.FS && view.z >= 1.5) {
       const F = det.FS, ux = (x + 0.5 - F.x0) / F.cs - 0.5, uy = (y + 0.5 - F.y0) / F.cs - 0.5;
       if (ux >= 0 && uy >= 0 && ux <= F.w - 1 && uy <= F.h - 1) { FS = F; fx = ux; fy = uy; }
     }
-    const s = si(), sp = (a) => S.samp(a, FS.w, FS.h, fx, fy);
+    const m = mi(), sp = (a) => S.samp(a, FS.w, FS.h, fx, fy);
     const i = clamp(Math.round(fy), 0, FS.h - 1) * FS.w + clamp(Math.round(fx), 0, FS.w - 1);
-    const z = Math.max(0, sp(FS.H)) * S.ZMAX, T = s < 4 ? sp(FS.Ts[s]) : sp(FS.Tann), P = s < 4 ? sp(FS.Ps[s]) : sp(FS.Pann);
-    const [u, v] = S.windAt(D, s, x, y), wsp = Math.hypot(u, v);
+    const z = sp(FS.H) * S.ZMAX, T = m < 12 ? sp(FS.Ts[m]) : sp(FS.Tann), P = m < 12 ? sp(FS.Ps[m]) : sp(FS.Pann);
+    const [u, v] = S.windAt(D, m, x, y), wsp = Math.hypot(u, v);
     const from = (Math.atan2(-u, v) * 180) / Math.PI; // direction the wind blows FROM (north = up)
     const dir = DIRS[Math.round((((from % 360) + 360) % 360) / 22.5) % 16];
-    const land = FS.H[i] > 0;
-    infoEl.innerHTML = `<b>${land ? BIOMES[FS.bio[i]].name : FS.lakeF[i] > 0.5 ? '湖' : '海'}</b><br>標高 ${z.toFixed(0)} m・傾斜 ${S.slopeDeg(sp(FS.GX), sp(FS.GY)).toFixed(1)}°<br>気温 ${T.toFixed(1)} °C（${SJP[s]}）<br>降水量 ${P.toFixed(0)} mm/${s < 4 ? '季' : '年'}<br>${land ? `乾燥指数 AI ${seasonAI(FS, s, i).toFixed(2)}・土壌水分 S ${FS.S[i].toFixed(0)}<br>` : ''}風 ${dir}の風 ${wsp.toFixed(1)} m/s`;
+    const land = FS.H[i] > 0, lake = FS.lakeF[i] > 0.5;
+    const bi = clamp(Math.round(y), 0, GH - 1) * GW + clamp(Math.round(x), 0, GW - 1);
+    const [cu, cv, dts] = S.currentAt(D, x, y);
+    const T_ = D.tect, pl = T_.plate[bi], btxt = T_.BT_JP[T_.btype[bi]] || '—', stv = D.stress[bi];
+    let html = `<b>${land ? BIOMES[FS.bio[i]].name : lake ? (FS.lagF[i] > 0.4 ? '潟湖' : FS.saltF[i] > 0.4 ? '塩湖' : '湖') : '海'}</b><br>`;
+    html += land ? `標高 ${Math.max(0, z).toFixed(0)} m・傾斜 ${S.slopeDeg(sp(FS.GX), sp(FS.GY), FS.kz).toFixed(1)}°<br>` : `水深 ${Math.max(0, -z).toFixed(0)} m<br>`;
+    html += `気温 ${T.toFixed(1)} °C・降水量 ${P.toFixed(0)} mm/${m < 12 ? '月' : '年'}（${MJP[m]}）<br>`;
+    if (land) html += `乾燥指数 AI ${monthAI(FS, m, i).toFixed(2)}・土壌水分 S ${FS.S[i].toFixed(0)}<br>`;
+    html += `風 ${dir}の風 ${wsp.toFixed(1)} m/s<br>`;
+    if (!land && !lake) html += `海流 ${(Math.hypot(cu, cv) * 100).toFixed(0)} cm/s・海面水温偏差 ${dts >= 0 ? '+' : ''}${dts.toFixed(1)} °C<br>`;
+    html += `<span style="opacity:.75">プレート${'ABCD'[pl % 4]}・${btxt}・応力 ${stv >= 0 ? '圧縮' : '引張'} ${Math.abs(stv).toFixed(2)}</span>`;
+    infoEl.innerHTML = html;
     infoEl.style.display = '';
-    infoEl.style.left = Math.min(e.clientX + 16, innerWidth - 230) + 'px';
-    infoEl.style.top = Math.min(e.clientY + 16, innerHeight - 140) + 'px';
+    infoEl.style.left = Math.min(e.clientX + 16, innerWidth - 250) + 'px';
+    infoEl.style.top = Math.min(e.clientY + 16, innerHeight - 170) + 'px';
   }
+
   /* ======================= HEX TERRAIN — instanced WebGL ======================= */
   let inst = null, PG = {}, prismBuf, prismCount = 0, instBuf, instCount = 0, triBuf, hexR = 1, hud = null, sysEl = null, tags = [], fb = null;
   const cam = { yaw: 0.6, pitch: 0.82, dist: 170, tYaw: 0.6, tPitch: 0.82, tDist: 170, idle: 0, fx: 0, fz: 0, tfx: 0, tfz: 0 };
@@ -1711,8 +2117,9 @@
       if (TY[i] === 2) {
         // seasonal snow cover lights the prism tops up
         const gx = (px[i] / totW) * GW - 0.5, gy = (pz[i] / totH) * GH - 0.5;
-        const T = si() < 4 ? S.samp(D.Ts[si()], GW, GH, gx, gy) : Math.max(D.Ts[1][clamp(Math.round(gy), 0, GH - 1) * GW + clamp(Math.round(gx), 0, GW - 1)] - 3, -99);
-        if (T < -1) lum = Math.max(lum, 0.98);
+        const bi = clamp(Math.round(gy), 0, GH - 1) * GW + clamp(Math.round(gx), 0, GW - 1);
+        const snow = mi() < 12 ? D.snow[mi()][bi] : D.perm[bi];
+        if (snow > 110) lum = Math.max(lum, 0.98);
       }
       data[o + 3] = lum;
       data[o + 4] = TY[i];
@@ -1723,7 +2130,7 @@
     gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW);
     hexInfo = { cols, rows, totW, totH, HT, TY, S3 };
     tagVer = -1;
-    sysEl.innerHTML = `<b>TERRAIN ANALYSIS OS</b> &nbsp;v5.0<br>SECTOR ${D.seed.toString(16).toUpperCase().padStart(8, '0')} · HEX ${cols}×${rows}<br>ELEV MODEL UPLIFT+EROSION · LAT ${D.phiC.toFixed(1)}N<br>SEASON ${['SPRING', 'SUMMER', 'AUTUMN', 'WINTER', 'ANNUAL'][si()]} · SNOW CELLS MARKED<br>MMB / SHIFT+DRAG: PAN FOCUS`;
+    sysEl.innerHTML = `<b>TERRAIN ANALYSIS OS</b> &nbsp;v6.0<br>SECTOR ${D.seed.toString(16).toUpperCase().padStart(8, '0')} · HEX ${cols}×${rows} · ${D.Lx} KM<br>ELEV MODEL PLATES+STREAM POWER · LAT ${D.phiC.toFixed(1)}N<br>MONTH ${mi() < 12 ? String(mi() + 1).padStart(2, '0') : 'ANNUAL'} · SNOW CELLS MARKED<br>MMB / SHIFT+DRAG: PAN FOCUS`;
   }
   // floating labels follow the shared place list (rebuilt whenever a name is added / edited / moved)
   function hexTags() {
