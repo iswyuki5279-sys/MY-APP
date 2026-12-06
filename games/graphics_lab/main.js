@@ -56,6 +56,7 @@
           seg.appendChild(b);
         }
         row.appendChild(seg);
+        c._set = (v) => { c.value = v; seg.querySelectorAll('button').forEach((x, k) => x.classList.toggle('on', c.options[k][0] === v)); };
       } else if (c.type === 'toggle') {
         const b = document.createElement('button');
         b.className = 'tog' + (c.value ? ' on' : '');
@@ -78,6 +79,8 @@
         const out = document.createElement('output');
         const fmt = () => (out.textContent = (c.fmt ? c.fmt(c.value) : c.value));
         fmt();
+        // scenes can push a value back into the control (e.g. wheel zoom → 縮尺 slider)
+        c._set = (v) => { c.value = v; inp.value = v; fmt(); };
         // commit:true → heavy re-bakes only when the thumb is released
         inp.oninput = () => { c.value = +inp.value; fmt(); if (!c.commit) s.set(c.key, c.value); };
         if (c.commit) inp.onchange = () => s.set(c.key, c.value);
