@@ -168,6 +168,10 @@
     }
     active = s;
     s._tab.classList.add('on');
+    // scenes with their own UI (ownUI) hide the shared panel / FPS read-out and skip the generic controls
+    panel.style.display = fpsEl.style.display = s.ownUI ? 'none' : '';
+    const ctlFor = (sc) => { if (!sc.ownUI) buildControls(sc); };
+    Lab.wake();
     if (!s._init) {
       s.init(stage);
       s._init = true;
@@ -175,11 +179,11 @@
       s.layout();
       s._dirty = false;
       s.show();
-      buildControls(s);
+      ctlFor(s);
       rebuild(s, 'init');
     } else {
       s.show();
-      buildControls(s);
+      ctlFor(s);
       if (s._dirty) {
         s._dirty = false;
         if (s.layout()) rebuild(s, 'resize');
@@ -215,6 +219,7 @@
     }, 180);
   });
   window.addEventListener('keydown', (e) => {
+    if (active && active.onKey && active.onKey(e)) return;
     if (e.target.tagName === 'INPUT' && e.target.type !== 'range') return;
     const n = parseInt(e.key, 10);
     if (n >= 1 && n <= Lab.scenes.length) select(n - 1);
@@ -222,8 +227,17 @@
   });
 
   // single loop — only the active scene's frame() is called
-  let last = performance.now(), frames = 0, acc = 0, worst = 0;
+  let last = performance.now(), frames = 0, acc = 0, worst = 0, running = true;
+  Lab.wake = () => {
+    if (running) return;
+    running = true;
+    last = performance.now();
+    requestAnimationFrame(loop);
+  };
+  // scenes call this to apply a seed chosen in their own UI
+  Lab.setSeed = (s, seed) => { s._seed = seed >>> 0; seedEl.textContent = 'seed ' + s._seed.toString(16).padStart(8, '0'); };
   function loop(now) {
+    if (active && active._ready && active.sleeping && active.sleeping()) { running = false; return; }
     requestAnimationFrame(loop);
     const dt = Math.min(0.1, (now - last) / 1000);
     last = now;

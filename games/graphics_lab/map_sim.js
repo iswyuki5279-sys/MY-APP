@@ -1,3110 +1,1937 @@
-/* GRAPHICS LAB — climate, landform & vegetation simulator behind the 架空地図 scene.
-   Pure data (TypedArrays only, no DOM), shared by every map style. Seven dependent steps:
-     Step 1  plate tectonics (plates, velocities, stress, uplift U, orogens / rifts / transform faults,
-             volcanic arcs, hotspots, calderas) on a map of real size L_map + macro landform + droplet erosion
-     Step 2  ocean currents (Ekman transport, coastal upwelling, Stommel western intensification) → ΔT_sea
-     Step 3  12-month heat budget (latitude, solar declination, ICAO lapse rate, slope insolation,
-             continentality, ΔT_sea, geothermal heat) and 12-month wind field (planetary belts, monsoon,
-             pressure systems, routed around relief by a Helmholtz projection)
-     Step 4  semi-Lagrangian moisture transport per month: evaporation (warm / cold currents), orographic rain,
-             rain shadow, sea fog → P_m
-     Step 5  hydrology & landforms: stream-power incision E = K A^m S^n (implicit, Braun & Willett 2013),
-             Exner deposition (alluvial fans, deltas), drowned valleys (rias), Strahler order, sine-generated
-             meanders with ox-bow cut-offs, wave erosion (sea cliffs), longshore drift (spits, barriers, lagoons),
-             Catmull-Rom vector rivers with W ∝ A^0.5
-     Step 6  Holdridge PET, aridity index AI = (P + S) / PET, degree-day snow pack, volcanic soils / lava,
-             continuous biome memberships and 12-month appearance (phenology)
-     (Step 7 is the renderer's job: viewport detail grids re-resolved on zoom, see detailGen)
-   See SIMULATION_RULES.md for the rules and references. */
+/* GRAPHICS LAB — 01 架空地図 / simulation core ver 2.0 (pure data, no DOM).
+   Spec (single source of truth): games/graphics_lab/SIMULATION_SPEC_V2.md
+   One-way data flow (DAG):
+     Layer 0  grid, geodesy   → gridMeta, lat_y, coriolis_y, beta_y, solarDecl_m
+     Layer 1  tectonics       → z_base, z_base_pad, rock_hard, uplift_U, stress, plateId, btype, faultLines, volcanoes, geothermal
+     Layer 2  atmosphere/ocean→ wind_m, curr_m (Stommel ψ + Ekman), sst_anom_m, upwelling_m, temp_m, precip_m, humidity_m, pet_m
+     Layer 3  hydrology       → z_topo, z_water, water_type, slope, aspect, sediment_depth, soil_moisture, flow_acc, flow_dir,
+                                riverGraph, coastal_feats, temp_m (lapse-corrected), ash, lava
+     Layer 4  surface         → soil_comp, soil_fert, soil_whc, aridity_AI, pft_cover, phenology_m, snow_swe_m, ice_cover_m, biome_id
+   Each layer reads the outputs of the layers above it and never writes into them.
+   Units: metres, km, °C, mm/month (mm/year), m/s. Only dimensionless quantities are normalised to 0…1. */
 (function () {
   'use strict';
   const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
-  const smooth = (e0, e1, x) => {
-    const t = clamp((x - e0) / (e1 - e0), 0, 1);
-    return t * t * (3 - 2 * t);
-  };
-  const GW = 384, GH = 288, N = GW * GH;
-  const ZU = 4000; // elevation unit: H = 1 ↔ 4000 m (all thresholds in H are fixed metres); D.km is the cell size
-  const ZTOP = 7200; // elevation ceiling (m): peaks approach it through a tanh soft knee, never a hard cap
-  const HTOP = ZTOP / ZU;
-  // soft clamp: identity below the knee k, then k + (top − k)·tanh((h − k)/(top − k)) → summits stay sharp
-  const softTop = (h, k, top) => (h <= k ? h : k + (top - k) * Math.tanh((h - k) / (top - k)));
-  const CF = 3, CW = GW / CF, CH = GH / CF, CN = CW * CH; // climate grid (3 base cells)
-  const MONTHS = 12, ANNUAL = 12;
-  const MJP = ['1月', '2月', '3月', '4月', '5月', '6月', '7月', '8月', '9月', '10月', '11月', '12月', '年平均'];
-  // season of each month (0 spring, 1 summer, 2 autumn, 3 winter) — only used for labels / colours
-  const MSEASON = [3, 3, 0, 0, 0, 1, 1, 1, 2, 2, 2, 3];
-  const ph = (m) => (2 * Math.PI * (m + 0.5)) / 12; // phase of mid-month
-  // solar declination at mid-month (Cooper 1969): δ = 23.44° · sin(2π (284 + d) / 365)
-  const declM = (m) => 23.44 * Math.sin((2 * Math.PI * (284 + 15 + 30.44 * m)) / 365);
-  // annual cycle of the general circulation (belts follow the sun with ~1 month lag): +1 ≈ late July, −1 ≈ late January
-  const beltM = (m) => Math.cos(ph(m) - (2 * Math.PI * 6.9) / 12);
-  const B = { OCEAN: 0, LAKE: 1, ICE: 2, TUNDRA: 3, TAIGA: 4, TEMPERATE: 5, RAINFOREST: 6, GRASS: 7, SAVANNA: 8, DESERT: 9, WETLAND: 10, ROCK: 11, VOLCANIC: 12 };
-  const BIOMES = [
-    { id: 0, name: '海洋', col: [28, 52, 84] },
-    { id: 1, name: '湖沼・潟湖（塩湖）', col: [60, 110, 160] },
-    { id: 2, name: '氷雪・氷河', col: [236, 242, 248] },
-    { id: 3, name: 'ツンドラ・高山帯', col: [150, 160, 132] },
-    { id: 4, name: 'タイガ（針葉樹林）', col: [38, 92, 74] },
-    { id: 5, name: '温帯落葉広葉樹林・混交林', col: [92, 160, 64] },
-    { id: 6, name: '熱帯雨林', col: [16, 110, 46] },
-    { id: 7, name: '草原・ステップ', col: [196, 204, 102] },
-    { id: 8, name: 'サバンナ', col: [214, 172, 84] },
-    { id: 9, name: '砂漠・荒野', col: [236, 214, 156] },
-    { id: 10, name: '湿地・氾濫原', col: [64, 150, 150] },
-    { id: 11, name: '岩肌・断崖', col: [132, 112, 104] },
-    { id: 12, name: '火山荒原（溶岩・火山礫）', col: [74, 62, 64] },
-  ];
-  const NB = BIOMES.length;
+  const smooth = (e0, e1, x) => { const t = clamp((x - e0) / (e1 - e0), 0, 1); return t * t * (3 - 2 * t); };
+  const lerp = (a, b, t) => a + (b - a) * t;
+  const DEG = Math.PI / 180;
 
-  /* ---------- small numeric helpers ---------- */
-  /* ---------- small numeric helpers ---------- */
-  const esat = (T) => 6.112 * Math.exp((17.67 * T) / (T + 243.5)); // Magnus (hPa)
+  /* ---------- grid constants ---------- */
+  const GW = 384, GH = 288, N = GW * GH;
+  const CF = 3, Wc = GW / CF, Hc = GH / CF, NC = Wc * Hc;              // climate grid over the map
+  const Px = Wc / 4, Py = Hc / 4, Wpad = Wc + 2 * Px, Hpad = Hc + 2 * Py, NP = Wpad * Hpad; // +25 % padding each side
+  const MONTHS = 12;
+  const MDAY = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+  const NDOY = [15, 46, 74, 105, 135, 166, 196, 227, 258, 288, 319, 349]; // day of year of the 15th
+  const OMEGA = 7.2921e-5, R_E = 6.371e6, RHO_A = 1.225, RHO_0 = 1025, CD = 1.3e-3;
+  const Z_KNEE = 4000, Z_TOP = 7200;
+  const softTop = (z) => (z <= Z_KNEE ? z : Z_KNEE + (Z_TOP - Z_KNEE) * Math.tanh((z - Z_KNEE) / (Z_TOP - Z_KNEE)));
+  const MJP = ['1月', '2月', '3月', '4月', '5月', '6月', '7月', '8月', '9月', '10月', '11月', '12月', '年平均'];
+
+  /* water_type codes (Layer 3 contract) */
+  const WT = { LAND: 0, SEA: 1, LAKE: 2, SALT: 3, LAGOON: 4, RIVER: 5 };
+  const WT_JP = ['陸', '海', '淡水湖', '塩湖', '潟湖', '河道・河口'];
+  /* PFT codes (Layer 4 contract) */
+  const PFT_JP = ['常緑広葉樹', '落葉広葉樹', '針葉樹', '草原・ステップ', '湿地植生', 'ツンドラ・低木'];
+  const SOIL_JP = ['肥沃土', '砂礫', '裸岩', '火山性'];
+
+  /* ---------- numeric helpers ---------- */
+  // bilinear sample, cell-centre coordinates (x = column index), clamped
   function samp(a, w, h, x, y) {
-    x = x < 0 ? 0 : x > w - 1.001 ? w - 1.001 : x;
-    y = y < 0 ? 0 : y > h - 1.001 ? h - 1.001 : y;
+    x = clamp(x, 0, w - 1.0001); y = clamp(y, 0, h - 1.0001);
     const x0 = x | 0, y0 = y | 0, fx = x - x0, fy = y - y0, i = y0 * w + x0;
     const p = a[i] + (a[i + 1] - a[i]) * fx, q = a[i + w] + (a[i + w + 1] - a[i + w]) * fx;
     return p + (q - p) * fy;
   }
-  // Catmull-Rom bicubic: C1-smooth upsampling of the relief for detail grids (no bilinear creases)
+  // Catmull–Rom bicubic (separable), clamped borders
   function cubic(a, w, h, x, y) {
-    x = clamp(x, 0, w - 1); y = clamp(y, 0, h - 1);
     const xi = Math.floor(x), yi = Math.floor(y), tx = x - xi, ty = y - yi;
     const wx0 = ((-tx + 2) * tx - 1) * tx * 0.5, wx1 = ((3 * tx - 5) * tx * tx + 2) * 0.5, wx2 = ((-3 * tx + 4) * tx + 1) * tx * 0.5, wx3 = (tx - 1) * tx * tx * 0.5;
     const wy0 = ((-ty + 2) * ty - 1) * ty * 0.5, wy1 = ((3 * ty - 5) * ty * ty + 2) * 0.5, wy2 = ((-3 * ty + 4) * ty + 1) * ty * 0.5, wy3 = (ty - 1) * ty * ty * 0.5;
-    const X0 = Math.max(0, xi - 1), X1 = xi, X2 = Math.min(w - 1, xi + 1), X3 = Math.min(w - 1, xi + 2);
     let s = 0;
-    const WY = [wy0, wy1, wy2, wy3];
-    for (let k = 0; k < 4; k++) {
-      const r = clamp(yi - 1 + k, 0, h - 1) * w;
-      s += WY[k] * (a[r + X0] * wx0 + a[r + X1] * wx1 + a[r + X2] * wx2 + a[r + X3] * wx3);
+    for (let j = -1; j <= 2; j++) {
+      const yy = clamp(yi + j, 0, h - 1) * w, wy = j === -1 ? wy0 : j === 0 ? wy1 : j === 1 ? wy2 : wy3;
+      const x0 = clamp(xi - 1, 0, w - 1), x1 = clamp(xi, 0, w - 1), x2 = clamp(xi + 1, 0, w - 1), x3 = clamp(xi + 2, 0, w - 1);
+      s += wy * (wx0 * a[yy + x0] + wx1 * a[yy + x1] + wx2 * a[yy + x2] + wx3 * a[yy + x3]);
     }
     return s;
   }
-  // separable box blur (r cells), n passes ≈ gaussian
-  let colSum = null;
-  function blur(src, w, h, r, passes) {
+  // separable box blur (running sums, Float64 accumulators), `passes` ≈ Gaussian; returns a new array
+  function blur(src, w, h, r, passes = 2, out) {
     let a = Float32Array.from(src), b = new Float32Array(w * h);
-    const inv = 1 / (2 * r + 1);
+    r = Math.max(1, Math.round(r));
     for (let p = 0; p < passes; p++) {
       for (let y = 0; y < h; y++) {
-        const o = y * w;
-        let s = 0;
-        for (let k = -r; k <= r; k++) s += a[o + clamp(k, 0, w - 1)];
+        const o = y * w; let s = 0;
+        for (let x = -r; x <= r; x++) s += a[o + clamp(x, 0, w - 1)];
         for (let x = 0; x < w; x++) {
-          b[o + x] = s * inv;
+          b[o + x] = s / (2 * r + 1);
           s += a[o + Math.min(w - 1, x + r + 1)] - a[o + Math.max(0, x - r)];
         }
       }
-      // column pass row by row with per-column running sums (cache-friendly; same summation order per column)
-      const cs = colSum || (colSum = new Float64Array(w));
-      if (cs.length < w) colSum = null;
-      const S = cs.length >= w ? cs : new Float64Array(w);
-      S.fill(0, 0, w);
-      for (let k = -r; k <= r; k++) { const o = clamp(k, 0, h - 1) * w; for (let x = 0; x < w; x++) S[x] += b[o + x]; }
-      for (let y = 0; y < h; y++) {
-        const o = y * w, oa = Math.min(h - 1, y + r + 1) * w, os = Math.max(0, y - r) * w;
-        for (let x = 0; x < w; x++) { a[o + x] = S[x] * inv; S[x] += b[oa + x] - b[os + x]; }
+      for (let x = 0; x < w; x++) {
+        let s = 0;
+        for (let y = -r; y <= r; y++) s += b[clamp(y, 0, h - 1) * w + x];
+        for (let y = 0; y < h; y++) {
+          a[y * w + x] = s / (2 * r + 1);
+          s += b[Math.min(h - 1, y + r + 1) * w + x] - b[Math.max(0, y - r) * w + x];
+        }
       }
     }
+    if (out) { out.set(a); return out; }
     return a;
   }
-  // priority-flood (Barnes et al. 2014) with a typed-array binary heap: fills pits so every cell drains
-  // to an open edge or the sea; eps gives flats a gradient. seed[k] = 1 marks outlets.
-  function pfFill(Hs, w, h, seed, eps) {
-    const n = w * h, F = Float32Array.from(Hs), done = new Uint8Array(n), order = new Int32Array(n);
-    let no = 0;
-    const hk = new Float32Array(n + 1), hv = new Int32Array(n + 1);
-    let sz = 0;
-    const push = (key, v) => {
-      let i = sz++;
-      while (i > 0) { const p = (i - 1) >> 1; if (hk[p] <= key) break; hk[i] = hk[p]; hv[i] = hv[p]; i = p; }
-      hk[i] = key; hv[i] = v;
-    };
-    const pop = () => {
-      const top = hv[0], lk = hk[--sz], lv = hv[sz];
-      let i = 0;
-      for (;;) {
-        const l = i * 2 + 1;
-        if (l >= sz) break;
-        const m = l + 1 < sz && hk[l + 1] < hk[l] ? l + 1 : l;
-        if (hk[m] >= lk) break;
-        hk[i] = hk[m]; hv[i] = hv[m]; i = m;
-      }
-      hk[i] = lk; hv[i] = lv;
-      return top;
-    };
-    for (let k = 0; k < n; k++) if (seed[k]) { done[k] = 1; push(F[k], k); }
-    while (sz) {
-      const k = pop(), x = k % w, y = (k / w) | 0;
-      order[no++] = k;
-      for (let dy = -1; dy <= 1; dy++)
-        for (let dx = -1; dx <= 1; dx++) {
-          const xx = x + dx, yy = y + dy;
-          if ((!dx && !dy) || xx < 0 || yy < 0 || xx >= w || yy >= h) continue;
-          const j = yy * w + xx;
-          if (done[j]) continue;
-          done[j] = 1;
-          if (F[j] <= F[k]) F[j] = F[k] + eps;
-          push(F[j], j);
+  // binary min-heap on (Float64 key, Int32 value), preallocated
+  function Heap(cap) {
+    const k = new Float64Array(cap), v = new Int32Array(cap);
+    let n = 0;
+    return {
+      get size() { return n; },
+      clear() { n = 0; },
+      push(key, val) {
+        let i = n++;
+        while (i > 0) { const p = (i - 1) >> 1; if (k[p] <= key) break; k[i] = k[p]; v[i] = v[p]; i = p; }
+        k[i] = key; v[i] = val;
+      },
+      pop() {
+        const top = v[0], lk = k[--n], lv = v[n];
+        let i = 0;
+        for (;;) {
+          let c = 2 * i + 1;
+          if (c >= n) break;
+          if (c + 1 < n && k[c + 1] < k[c]) c++;
+          if (k[c] >= lk) break;
+          k[i] = k[c]; v[i] = v[c]; i = c;
         }
+        k[i] = lk; v[i] = lv;
+        return top;
+      },
+    };
+  }
+  const NB8X = [1, 1, 0, -1, -1, -1, 0, 1], NB8Y = [0, 1, 1, 1, 0, -1, -1, -1];
+  const NB8D = [1, Math.SQRT2, 1, Math.SQRT2, 1, Math.SQRT2, 1, Math.SQRT2];
+  // ocean = water cells (z ≤ 0) connected to the map border
+  function oceanBFS(z, w, h, out, block) {
+    out = out || new Uint8Array(w * h); out.fill(0);
+    const q = new Int32Array(w * h); let qh = 0, qt = 0;
+    const seed = (i) => { if (!out[i] && z[i] <= 0 && !(block && block[i])) { out[i] = 1; q[qt++] = i; } };
+    for (let x = 0; x < w; x++) { seed(x); seed((h - 1) * w + x); }
+    for (let y = 0; y < h; y++) { seed(y * w); seed(y * w + w - 1); }
+    while (qh < qt) {
+      const i = q[qh++], x = i % w, y = (i / w) | 0;
+      if (x > 0) seed(i - 1); if (x < w - 1) seed(i + 1); if (y > 0) seed(i - w); if (y < h - 1) seed(i + w);
     }
-    F.order = order.subarray(0, no); // ascending pop order = a valid drainage (topological) order
+    return out;
+  }
+  /* Priority-Flood + ε (Barnes et al. 2014): fill depressions so that every land cell drains to an outlet
+     (ocean cells or the map border). Returns the filled surface F (with ε = 0, F is the spill height of every
+     depression = its lake surface z_lake). `order` receives the cells in pop order (outlets first → a valid
+     upstream processing order). */
+  function priorityFlood(z, w, h, outlet, eps, F, heap, order) {
+    const n = w * h; F = F || new Float32Array(n);
+    const done = new Uint8Array(n);
+    heap = heap || Heap(n); heap.clear();
+    for (let i = 0; i < n; i++) {
+      const x = i % w, y = (i / w) | 0;
+      if (outlet[i] || x === 0 || y === 0 || x === w - 1 || y === h - 1) { F[i] = z[i]; done[i] = 1; heap.push(z[i], i); }
+    }
+    let no = 0;
+    while (heap.size) {
+      const i = heap.pop(), x = i % w, y = (i / w) | 0, fi = F[i];
+      if (order) order[no++] = i;
+      for (let d = 0; d < 8; d++) {
+        const xx = x + NB8X[d], yy = y + NB8Y[d];
+        if (xx < 0 || yy < 0 || xx >= w || yy >= h) continue;
+        const j = yy * w + xx;
+        if (done[j]) continue;
+        done[j] = 1;
+        const fj = Math.max(z[j], fi + eps * NB8D[d]);
+        F[j] = fj; heap.push(fj, j);
+      }
+    }
     return F;
   }
 
-  // D∞ flow directions (Tarboton 1997). Each of the 8 triangular facets around a cell (a cardinal neighbour e1
-  // and the adjacent diagonal e2) gives a plane; the steepest downslope direction r ∈ [0, π/4] inside the best
-  // facet is the continuous flow angle. Flow is split between e1 and e2 in proportion to the angle
-  // (e1: 1 − r/(π/4), e2: r/(π/4)), so drainage and channels are no longer forced onto the 8 grid directions.
-  // Output: r1, r2 (receivers, −1 = none), w1 (share of r1), vx, vy (unit flow vector), sl (steepest slope).
-  // Cells where wet(i) is false (sea, lakes when asked) are not processed.
-  // surface elevation: land H, lake water surface z_lake (lake cells), sea 0 (H ≤ 0 elsewhere is kept for bathymetry)
-  function surfaceOf(H, zl, lake, out) {
-    const n = H.length, o = out || new Float32Array(n);
-    for (let i = 0; i < n; i++) o[i] = H[i] > 0 ? H[i] : lake[i] > 0.5 && zl[i] > 0 ? zl[i] : H[i];
-    return o;
-  }
-  const DINF_F = [[1, 0, 1, -1], [0, -1, 1, -1], [0, -1, -1, -1], [-1, 0, -1, -1], [-1, 0, -1, 1], [0, 1, -1, 1], [0, 1, 1, 1], [1, 0, 1, 1]];
-  function dinf(F, w, h, active, out) {
-    const n = w * h, q4 = Math.PI / 4;
-    const o = out || { r1: new Int32Array(n), r2: new Int32Array(n), w1: new Float32Array(n), vx: new Float32Array(n), vy: new Float32Array(n), sl: new Float32Array(n) };
-    const { r1, r2, w1, vx, vy, sl } = o;
-    r1.fill(-1); r2.fill(-1); vx.fill(0); vy.fill(0); sl.fill(0); w1.fill(1);
-    for (let y = 0; y < h; y++)
-      for (let x = 0; x < w; x++) {
-        const i = y * w + x;
-        if (!active(i)) continue;
-        const e0 = F[i];
-        let bs = 0, bk = -1, br = 0;
-        for (let k = 0; k < 8; k++) {
-          const f = DINF_F[k], x1 = x + f[0], y1 = y + f[1], x2 = x + f[2], y2 = y + f[3];
-          if (x1 < 0 || y1 < 0 || x1 >= w || y1 >= h || x2 < 0 || y2 < 0 || x2 >= w || y2 >= h) continue;
-          const e1 = F[y1 * w + x1], e2 = F[y2 * w + x2], s1 = e0 - e1, s2 = e1 - e2;
-          if (s1 <= 0 && e0 - e2 <= 0) continue; // no descent across this facet
-          // facet angle r = atan2(s2, s1) clamped to [0, π/4]; the angle itself is only needed for the winner
-          let s, cs;
-          if (s2 <= 0) { s = s1; cs = 0; }
-          else if (s2 >= s1) { s = (e0 - e2) / Math.SQRT2; cs = 2; }
-          else { s = Math.sqrt(s1 * s1 + s2 * s2); cs = 1; }
-          if (s > bs) { bs = s; bk = k; br = cs === 0 ? 0 : cs === 2 ? q4 : Math.atan2(s2, s1); }
-        }
-        if (bk < 0) continue;
-        const f = DINF_F[bk], j1 = (y + f[1]) * w + x + f[0], j2 = (y + f[3]) * w + x + f[2];
-        let a = 1 - br / q4;
-        if (a > 0.999) a = 1; else if (a < 0.001) a = 0;
-        r1[i] = a > 0 ? j1 : j2; r2[i] = a > 0 && a < 1 ? j2 : -1; w1[i] = a > 0 ? a : 1;
-        // unit vector: cos r along e1, sin r along the perpendicular step e1 → e2
-        const c = Math.cos(br), s = Math.sin(br);
-        vx[i] = c * f[0] + s * (f[2] - f[0]); vy[i] = c * f[1] + s * (f[3] - f[1]);
-        sl[i] = bs;
-      }
-    return o;
-  }
-  // dominant D∞ receiver (larger share) and its distance, for single-receiver solvers (FastScape, Strahler)
-  function dinfMain(o, w, n) {
-    const rec = new Int32Array(n).fill(-1), rl = new Float32Array(n);
-    for (let i = 0; i < n; i++) {
-      const j = o.w1[i] >= 0.5 || o.r2[i] < 0 ? o.r1[i] : o.r2[i];
-      rec[i] = j;
-      if (j >= 0) rl[i] = (j % w) !== (i % w) && ((j / w) | 0) !== ((i / w) | 0) ? Math.SQRT2 : 1;
+  /* ======================= LAYER 0 — grid & geodesy ======================= */
+  const LMAP = { island: [90, 120], archi: [300, 500], bay: [300, 500], coast: [1200, 1800], strait: [1200, 1800], continent: [3000, 6000] };
+  const TTYPES = ['island', 'archi', 'bay', 'strait', 'coast', 'continent'];
+  const TTYPE_JP = { random: 'ランダム', island: '孤島', archi: '群島', bay: '半島・湾', strait: '海峡', coast: '大陸沿岸', continent: '大陸' };
+  function layer0(type, latc, rng) {
+    const L = LMAP[type], Lmap = rng.range(L[0], L[1]);
+    const dx = (Lmap * 1000) / GW, dxc = dx * CF;          // m
+    const LyPad = (Hpad * dxc) / 1000;                       // km
+    const gridMeta = { GW, GH, dx_m: dx, L_map_km: Lmap, Ly_km: (GH * dx) / 1000, CF, Wc, Hc, Px, Py, Wpad, Hpad, dxc_m: dxc, lat_c: latc };
+    const lat_y = new Float32Array(Hpad), coriolis_y = new Float32Array(Hpad), beta_y = new Float32Array(Hpad);
+    for (let y = 0; y < Hpad; y++) {
+      const phi = clamp(latc + (0.5 - (y + 0.5) / Hpad) * (LyPad / 111.32), -75, 75) * DEG;
+      lat_y[y] = phi;
+      coriolis_y[y] = 2 * OMEGA * Math.sin(phi);
+      beta_y[y] = (2 * OMEGA * Math.cos(phi)) / R_E;
     }
-    return { rec, rl };
+    const solarDecl_m = new Float32Array(MONTHS);
+    for (let m = 0; m < MONTHS; m++) solarDecl_m[m] = 23.45 * DEG * Math.sin((2 * Math.PI * (284 + NDOY[m])) / 365);
+    return { gridMeta, lat_y, coriolis_y, beta_y, solarDecl_m };
   }
-  // Sub-cell streamline of the D∞ flow field: the flow vector is interpolated bilinearly between cell centres
-  // and integrated in half-cell steps (so channels bend continuously and tributaries meet at natural angles).
-  // stop(c) → true ends the line in cell c (sea, lake, an already traced channel); if the field stalls
-  // (flats, saddles) the walker hops to the dominant receiver so every line reaches its outlet.
-  let slSeen = null; const slTouched = [];
-  function streamline(x, y, w, h, vx, vy, rec, stop, push, maxSteps) {
-    if (!slSeen || slSeen.length < w * h) slSeen = new Uint8Array(w * h);
-    const seen = slSeen;
-    try { return slWalk(x, y, w, h, vx, vy, rec, stop, push, maxSteps, seen); } finally { for (const c of slTouched) seen[c] = 0; slTouched.length = 0; }
-  }
-  function slWalk(x, y, w, h, vx, vy, rec, stop, push, maxSteps, seen) {
-    let c = Math.round(y) * w + Math.round(x), stay = 0;
-    for (let s = 0; s < maxSteps; s++) {
-      if (stop(c, x, y)) return c;
-      push(x, y, c);
-      const x0 = Math.floor(x), y0 = Math.floor(y), fx = x - x0, fy = y - y0;
-      let ux = 0, uy = 0;
-      for (let q = 0; q < 4; q++) {
-        const xx = x0 + (q & 1), yy = y0 + (q >> 1);
-        if (xx < 0 || yy < 0 || xx >= w || yy >= h) continue;
-        const k = yy * w + xx, wt = ((q & 1) ? fx : 1 - fx) * ((q >> 1) ? fy : 1 - fy);
-        ux += vx[k] * wt; uy += vy[k] * wt;
-      }
-      const L = Math.hypot(ux, uy), vc = seen[c] + 1;
-      if (vc === 1) slTouched.push(c);
-      if (vc < 255) seen[c] = vc;
-      if (L < 0.25 || vc > 6 || stay > 4) {
-        const r = rec[c];
-        if (r < 0) return -1;
-        x = r % w; y = (r / w) | 0; stay = 0;
-      } else {
-        x += (0.5 * ux) / L; y += (0.5 * uy) / L;
-        // keep the line inside the receiving cells' corridor (no drifting onto an interfluve)
-        if (x < 0 || y < 0 || x > w - 1 || y > h - 1) return -1;
-      }
-      const c2 = Math.round(y) * w + Math.round(x);
-      stay = c2 === c ? stay + 1 : 0;
-      c = c2;
-    }
-    return -1;
-  }
-  const TTYPES = ['island', 'coast', 'bay', 'archi', 'strait'];
-  function uplift(seed, typeSel, dyn) {
-    const rng = Lab.RNG(seed), n = Lab.Noise(seed), n2 = Lab.Noise(seed + 101);
-    const type = typeSel && typeSel !== 'random' ? typeSel : TTYPES[rng.int(0, TTYPES.length - 1)];
-    const Hm = new Float32Array(N);
-    const A = GW / GH, cx = A / 2 + rng.range(-0.08, 0.08), cy = 0.5 + rng.range(-0.05, 0.05);
-    const ang = rng() * 6.2832, dx = Math.cos(ang), dy = Math.sin(ang);
-    const px = -dy, py = dx;
-    const isl = [];
-    if (type === 'archi') {
-      const k0 = rng.int(10, 16);
-      for (let j = 0; j < k0; j++) isl.push([rng.range(0.12, A - 0.12), rng.range(0.12, 0.88), rng.range(0.05, 0.14)]);
-    }
-    const ex = rng.range(0.55, 0.7), ey = rng.range(0.38, 0.48);
-    const pOff = rng.range(-0.3, 0.3), bOff = pOff + (rng() < 0.5 ? -1 : 1) * rng.range(0.28, 0.4);
-    const pLen = rng.range(0.35, 0.55), pW = rng.range(0.06, 0.09);
-    const shape = (u, v, w) => {
-      const ru = u - cx, rv = v - cy, s = ru * dx + rv * dy, t = ru * px + rv * py;
-      switch (type) {
-        case 'island': { const a = ru / ex, b = rv / ey, d = Math.sqrt(a * a + b * b) + 0.28 * w; return 0.42 - d * d * 0.95; }
-        case 'coast': return (s + 0.05 + 0.12 * w) * 1.5;
-        case 'bay': {
-          let g = (s + 0.12 + 0.1 * w) * 1.4;
-          const q = -(s + 0.12) / pLen;
-          if (q > 0 && q < 1.4) {
-            const dt = (t - pOff - 0.06 * Math.sin(q * 4)) / pW;
-            g = Math.max(g, 0.4 * (1 - dt * dt) - q * q * 0.32 + 0.05 * w);
-          }
-          const bs = s - 0.2, bt = t - bOff;
-          g -= 0.95 * Math.exp(-(bs * bs) / (2 * 0.17 * 0.17) - (bt * bt) / (2 * 0.12 * 0.12));
-          return g;
-        }
-        case 'archi': {
-          let g = -0.3;
-          for (const [ix, iy, r] of isl) { const d = Math.hypot(u - ix, v - iy) / r + 0.9 * w; g = Math.max(g, 0.45 * (1 - d * d)); }
-          return g;
-        }
-        case 'strait': { const lineT = s + 0.06 * Math.sin(t * 7 + ang) + 0.05 * w; return Math.abs(lineT) * 3.4 - 0.05 + 0.05 * Math.abs(t); }
-      }
-      return 0;
-    };
-    const n3 = Lab.Noise(seed + 211), n4 = Lab.Noise(seed + 317);
-    // Multi-stage domain warping (Quilez 2002 "warped fBm": f(p + k·g(p + k·h(p)))): the coordinates are bent twice,
-    // so shapes inherit folds at several scales instead of the radial symmetry of the base shape functions.
-    // Rock hardness R (0 = soft sediments … 1 = resistant basement / lava caprock) is a warped low-frequency field
-    // with sharp lithological contacts. It is the shared variable of all large landforms:
-    //   · broad uplift of hard blocks whose small-scale relief is subdued (flat-lying caprock) → plateaus once the
-    //     soft rock around them is stripped by erosion (the erodibility K ∝ 1 − R in the droplet & stream-power laws)
-    //   · subsidence troughs ringed by uplift belts → basins, later floored by Exner sediment infill
-    //   · soft, low ground → depositional plains
-    const field = (u, v) => {
-      const qx = n.fbm(u * 2.0, v * 2.0, 4), qy = n.fbm(u * 2.0 + 5.2, v * 2.0 + 1.3, 4);
-      const rx = n.fbm(u * 2.6 + 1.7 * qx + 1.7, v * 2.6 + 1.7 * qy + 9.2, 4), ry = n.fbm(u * 2.6 + 1.7 * qx + 8.3, v * 2.6 + 1.7 * qy + 2.8, 4);
-      const R = clamp(0.5 + 0.95 * n3.fbm(u * 1.7 + 0.35 * rx, v * 1.7 + 0.35 * ry, 4), 0, 1);
-      return [qx, qy, rx, ry, R];
-    };
-    const raw = (x, y, out) => {
-      const u = x / GH, v = y / GH;
-      const [qx, qy, rx, ry, R] = field(u, v);
-      const e = n.fbm(u * 3 + rx * 0.55, v * 3 + ry * 0.55, 6);
-      const rid = n2.ridged(u * 3.4 + rx * 0.35, v * 3.4 + ry * 0.35, 5);
-      let base = e * 0.85 + shape(u + 0.1 * rx, v + 0.1 * ry, n2.fbm(u * 2.2 + 3 + qx, v * 2.2 + qy, 3));
-      const land = smooth(0.02, 0.22, base);
-      const blk = smooth(0.6, 0.67, R); // hard block (sharp lithological contact)
-      base += blk * (0.08 + 0.12 * dyn) * land; // isostatic / epeirogenic uplift of the resistant block
-      const bf = n4.fbm(u * 1.5 + 0.2 * rx + 3.3, v * 1.5 + 0.2 * ry, 3);
-      const inl = smooth(0.1, 0.32, base) * (1 - blk);
-      base -= smooth(-0.2, -0.42, bf) * (0.1 + 0.1 * dyn) * inl; // subsiding trough
-      base += Math.exp(-(((bf + 0.1) / 0.08) ** 2)) * (0.06 + 0.1 * dyn) * inl; // flanking uplift belts
-      if (out) out[0] = R;
-      return base + rid * rid * (0.25 + 0.9 * dyn) * smooth(0.06, 0.45, base) * (1 - 0.75 * blk) + rid * 0.1 * smooth(0, 0.2, base) * (1 - 0.5 * blk);
-    };
-    // fractal roughening right at sea level (|z| ≲ 300 m): ridged high-frequency noise along warped coordinates
-    // raises the fractal dimension of the shoreline → sharp headlands, narrow inlets, chains of small capes
-    const coastRough = (x, y, h) => {
-      const g = Math.exp(-((h / 0.07) ** 2));
-      if (g < 0.01) return h;
-      const u = x / GH, v = y / GH;
-      const wx = n4.fbm(u * 9 + 1.1, v * 9, 3), wy = n4.fbm(u * 9, v * 9 + 4.4, 3);
-      const r = n2.ridged(u * 16 + wx * 0.9, v * 16 + wy * 0.9, 4);
-      return h + g * (0.075 * (r - 0.55) + 0.03 * n3.fbm(u * 34, v * 34, 3));
-    };
-    const Rk = new Float32Array(N), tmp = [0];
-    for (let y = 0; y < GH; y++) for (let x = 0; x < GW; x++) { Hm[y * GW + x] = raw(x, y, tmp); Rk[y * GW + x] = tmp[0]; }
-
-    const LANDF = { island: 0.42, coast: 0.5, bay: 0.5, archi: 0.27, strait: 0.6 }[type];
-    const sorted = Float32Array.from(Hm).sort();
-    const thr = sorted[Math.floor(N * (1 - LANDF))], mx = sorted[N - 1], mn = sorted[0];
-    // dynamic terrain: the land hypsometry exponent and the relief gain grow together → higher peaks AND
-    // lower, broader lowlands (larger elevation variance), instead of uniformly raising everything
-    const ex2 = 1.55 + 0.75 * dyn, gain = 0.72 + 0.62 * dyn;
-    const tf = (h0) => {
-      const h = h0 - thr;
-      // soft clamp (tanh knee) instead of min(1, ·): high dyn steepens the summits rather than flattening them
-      let o = h > 0 ? softTop(gain * Math.pow(h / (mx - thr), ex2), 0.7, 1.45) : h / (thr - mn);
-      if (type === 'archi' && o > 0) o *= 0.62;
-      return o;
-    };
-    for (let y = 0; y < GH; y++) for (let x = 0; x < GW; x++) { const i = y * GW + x; Hm[i] = coastRough(x, y, tf(Hm[i])); }
-    const fade = type === 'island' || type === 'archi';
-    if (fade)
-      for (let y = 0; y < GH; y++)
-        for (let x = 0; x < GW; x++) {
-          const b = Math.min(x, y, GW - 1 - x, GH - 1 - y);
-          if (b < 14) { const i = y * GW + x; Hm[i] = -0.35 + (Hm[i] + 0.35) * smooth(0, 14, b); }
-        }
-    // the same seed's macro landform evaluated anywhere (also outside the window → climate padding):
-    // islands and archipelagos lie in open ocean, coasts / bays / straits continue beyond the map edge
-    const at = (x, y) => {
-      if (fade && (x < 0 || y < 0 || x > GW - 1 || y > GH - 1)) return -0.35;
-      return coastRough(x, y, tf(raw(x, y)));
-    };
-    return { H: Hm, type, rng, at, R: Rk };
+  // latitude (rad) of a base-grid row (fractional) through the padded row mapping
+  const latOfBase = (L0, y) => {
+    const yp = Py + (y + 0.5) / CF - 0.5, t = clamp(yp, 0, Hpad - 1.001), i = t | 0;
+    return L0.lat_y[i] + (L0.lat_y[i + 1] - L0.lat_y[i]) * (t - i);
+  };
+  // daily-mean top-of-atmosphere insolation (W/m²) for latitude φ and declination δ (rad)
+  function insolation(phi, dec) {
+    const c = clamp(-Math.tan(phi) * Math.tan(dec), -1, 1), h0 = Math.acos(c);
+    return (1361 / Math.PI) * (h0 * Math.sin(phi) * Math.sin(dec) + Math.cos(phi) * Math.cos(dec) * Math.sin(h0));
   }
 
-  // particle (droplet) hydraulic erosion: each droplet follows the gradient with inertia, erodes while its
-  // sediment capacity (∝ slope · speed · water) exceeds its load and deposits where it slows → V-valleys, fans
-  function erode(H, seed, dyn, Rh) {
-    const rng = Lab.RNG(seed ^ 0x2f6b1e3d);
-    const drops = Math.round(40000 + 42000 * dyn);
-    const INERTIA = 0.06, CAP = 4, MINCAP = 0.004, DEP = 0.3, ERO = 0.32, EVAP = 0.02, GRAV = 4, LIFE = 34;
-    const R = 2, bo = [], bw = [];
-    let ws = 0;
-    for (let y = -R; y <= R; y++)
-      for (let x = -R; x <= R; x++) {
-        const d = Math.hypot(x, y);
-        if (d < R) { bo.push([x, y]); bw.push(R - d); ws += R - d; }
-      }
-    for (let k = 0; k < bw.length; k++) bw[k] /= ws;
-    const hAt = (x, y) => {
-      const x0 = x | 0, y0 = y | 0, fx = x - x0, fy = y - y0, i = y0 * GW + x0;
-      return H[i] * (1 - fx) * (1 - fy) + H[i + 1] * fx * (1 - fy) + H[i + GW] * (1 - fx) * fy + H[i + GW + 1] * fx * fy;
-    };
-    for (let d = 0; d < drops; d++) {
-      let x = 1 + rng() * (GW - 3), y = 1 + rng() * (GH - 3);
-      if (hAt(x, y) < 0.015) continue;
-      let dx = 0, dy = 0, sp = 1, water = 1, sed = 0;
-      for (let life = 0; life < LIFE; life++) {
-        const nx = x | 0, ny = y | 0, ci = ny * GW + nx, ox = x - nx, oy = y - ny;
-        const h00 = H[ci], h10 = H[ci + 1], h01 = H[ci + GW], h11 = H[ci + GW + 1];
-        const gx = (h10 - h00) * (1 - oy) + (h11 - h01) * oy, gy = (h01 - h00) * (1 - ox) + (h11 - h10) * ox;
-        const h = h00 * (1 - ox) * (1 - oy) + h10 * ox * (1 - oy) + h01 * (1 - ox) * oy + h11 * ox * oy;
-        dx = dx * INERTIA - gx * (1 - INERTIA);
-        dy = dy * INERTIA - gy * (1 - INERTIA);
-        const len = Math.hypot(dx, dy);
-        if (len < 1e-10) break;
-        dx /= len; dy /= len;
-        x += dx; y += dy;
-        if (x < 1 || y < 1 || x >= GW - 2 || y >= GH - 2) break;
-        const nh = hAt(x, y), dh = nh - h;
-        if (h <= 0) { // reached the sea: drop the whole load (coastal plains / deltas)
-          const a = sed;
-          H[ci] += a * (1 - ox) * (1 - oy); H[ci + 1] += a * ox * (1 - oy); H[ci + GW] += a * (1 - ox) * oy; H[ci + GW + 1] += a * ox * oy;
-          break;
-        }
-        const cap = Math.max(-dh * sp * water * CAP, MINCAP);
-        if (sed > cap || dh > 0) {
-          const a = dh > 0 ? Math.min(dh, sed) : (sed - cap) * DEP;
-          sed -= a;
-          H[ci] += a * (1 - ox) * (1 - oy); H[ci + 1] += a * ox * (1 - oy); H[ci + GW] += a * (1 - ox) * oy; H[ci + GW + 1] += a * ox * oy;
-        } else {
-          const a = Math.min((cap - sed) * ERO * (1.35 - 1.1 * Rh[ci]), -dh); // erodibility ∝ 1 − hardness
-          for (let k = 0; k < bo.length; k++) {
-            const j = (ny + bo[k][1]) * GW + nx + bo[k][0];
-            const e = Math.min(a * bw[k], Math.max(0, H[j] - 0.0015));
-            H[j] -= e;
-            sed += e;
-          }
-        }
-        sp = Math.sqrt(Math.max(0, sp * sp - dh * GRAV * 60));
-        water *= 1 - EVAP;
-      }
-    }
-  }
-
-  /* ======================= STEP 1a: plate tectonics, stress, uplift & volcanoes ======================= */
-  // real map width per terrain type (km); one base cell = L_map / GW
-  const LMAP = { island: [90, 120], archi: [300, 500], bay: [300, 500], coast: [1200, 1800], strait: [1200, 1800] };
+  /* ======================= LAYER 1 — tectonics, structure, volcanoes ======================= */
   const BT = { NONE: 0, CONV: 1, DIV: 2, TRANS: 3, COLL: 4 };
   const BT_JP = ['—', '収束（沈み込み）', '発散（リフト）', 'トランスフォーム（横ずれ）', '収束（大陸衝突）'];
+  const VTYPE_JP = { strato: '成層火山', shield: '楯状火山', caldera: 'カルデラ' };
 
-  // Plates are warped-Voronoi cells around seeds placed in real km so that the primary boundary has a
-  // physically sensible position for the map's scale (e.g. a 100 km island sits on the volcanic arc
-  // ~150 km behind a trench that lies off the map). Relative plate velocity resolved on the local boundary
-  // normal gives convergence / divergence / shear, from which uplift profiles across the boundary follow.
-  function tectonics(D, opt) {
-    const { rng, H, km } = D;
-    const nzT = Lab.Noise(D.seed + 777), nzW = Lab.Noise(D.seed + 778);
-    const Lx = GW * km, Ly = GH * km, cx = Lx / 2, cy = Ly / 2, big = Lx >= 1000;
-    const dyn = opt.dyn;
+  // distance from point to segment (all in km)
+  function segDist(x, y, ax, ay, bx, by) {
+    const vx = bx - ax, vy = by - ay, l2 = vx * vx + vy * vy || 1;
+    const t = clamp(((x - ax) * vx + (y - ay) * vy) / l2, 0, 1);
+    return Math.hypot(x - ax - vx * t, y - ay - vy * t);
+  }
+
+  /* land skeleton: a signed distance-like field (km, + = land) built only from segments and half-planes
+     evaluated in domain-warped coordinates (no radial fall-off, no Gaussian bumps) */
+  function makeSkeleton(type, rng, Lx, Ly) {
+    const cx = Lx / 2, cy = Ly / 2, ang = rng() * Math.PI * 2, ux = Math.cos(ang), uy = Math.sin(ang);
+    const segs = [], cuts = [], planes = [];
+    const seg = (x0, y0, x1, y1, hw) => segs.push([x0, y0, x1, y1, hw]);
+    if (type === 'island') {
+      const L = Lx * rng.range(0.2, 0.3), hw = Lx * rng.range(0.13, 0.17);
+      seg(cx - ux * L, cy - uy * L, cx + ux * L, cy + uy * L, hw);
+      for (let k = 0; k < 3; k++) { // spurs → capes and bays
+        const t = rng.range(-0.8, 0.8), a = ang + (rng() < 0.5 ? 1 : -1) * rng.range(0.9, 2.1), l = Lx * rng.range(0.12, 0.22);
+        const bx = cx + ux * L * t, by = cy + uy * L * t;
+        seg(bx, by, bx + Math.cos(a) * l, by + Math.sin(a) * l, hw * rng.range(0.35, 0.55));
+      }
+    } else if (type === 'archi') {
+      // island arc: short segments strung along a gently curved line, plus a few strays
+      const R = Lx * rng.range(0.9, 1.6), side = rng() < 0.5 ? 1 : -1, ccx = cx - uy * R * side, ccy = cy + ux * R * side;
+      const a0 = Math.atan2(cy - ccy, cx - ccx), span = (Lx * 0.95) / R, k0 = rng.int(7, 11);
+      for (let k = 0; k < k0; k++) {
+        const a = a0 + span * ((k + rng.range(0.1, 0.9)) / k0 - 0.5), r = R + rng.range(-0.06, 0.06) * Lx;
+        const x = ccx + Math.cos(a) * r, y = ccy + Math.sin(a) * r, ta = a + Math.PI / 2 + rng.range(-0.5, 0.5), l = Lx * rng.range(0.02, 0.07);
+        seg(x - Math.cos(ta) * l, y - Math.sin(ta) * l, x + Math.cos(ta) * l, y + Math.sin(ta) * l, Lx * rng.range(0.018, 0.045));
+      }
+      for (let k = 0; k < 4; k++) { const x = rng.range(0.1, 0.9) * Lx, y = rng.range(0.1, 0.9) * Ly, a = rng() * 6.28, l = Lx * rng.range(0.01, 0.04); seg(x, y, x + Math.cos(a) * l, y + Math.sin(a) * l, Lx * rng.range(0.012, 0.03)); }
+    } else if (type === 'bay') {
+      planes.push([ux, uy, cx * ux + cy * uy - Lx * rng.range(0.05, 0.15)]);
+      const px = cx - ux * Lx * 0.02 + uy * Lx * rng.range(-0.25, 0.25), py = cy - uy * Lx * 0.02 - ux * Lx * rng.range(-0.25, 0.25);
+      const a = ang + Math.PI + rng.range(-0.35, 0.35), l = Lx * rng.range(0.3, 0.45);
+      seg(px, py, px + Math.cos(a) * l, py + Math.sin(a) * l, Lx * rng.range(0.05, 0.08));
+      const bx = cx + ux * Lx * 0.12 - uy * Lx * rng.range(0.12, 0.3) * (px > cx ? 1 : -1), by = cy + uy * Lx * 0.12 + ux * Lx * 0.2;
+      cuts.push([bx - ux * Lx * 0.18, by - uy * Lx * 0.18, bx + ux * Lx * 0.06, by + uy * Lx * 0.06, Lx * rng.range(0.07, 0.11)]);
+    } else if (type === 'strait') {
+      const gap = Lx * rng.range(0.025, 0.06);
+      planes.push([ux, uy, cx * ux + cy * uy + gap], [-ux, -uy, -(cx * ux + cy * uy) + gap]);
+      for (let k = 0; k < 2; k++) { const t = rng.range(-0.3, 0.3) * Lx, x = cx - uy * t, y = cy + ux * t; seg(x, y, x + ux * gap * 0.4, y + uy * gap * 0.4, gap * rng.range(0.2, 0.45)); }
+    } else if (type === 'coast') {
+      planes.push([ux, uy, cx * ux + cy * uy + Lx * rng.range(-0.12, 0.08)]);
+      for (let k = 0; k < 4; k++) {
+        const t = rng.range(-0.45, 0.45) * Lx, d = Lx * rng.range(0.1, 0.25), x = cx - uy * t - ux * d, y = cy + ux * t - uy * d, a = rng() * 6.28, l = Lx * rng.range(0.01, 0.05);
+        seg(x, y, x + Math.cos(a) * l, y + Math.sin(a) * l, Lx * rng.range(0.01, 0.03));
+      }
+    } else { // continent: interior of four inset half-planes, with gulfs
+      const m = () => rng.range(0.06, 0.18);
+      planes.push([1, 0, Lx * m()], [-1, 0, -Lx * (1 - m())], [0, 1, Ly * m()], [0, -1, -Ly * (1 - m())]);
+      planes.intersect = true;
+      for (let k = 0; k < 3; k++) {
+        const e = rng.int(0, 3), t = rng.range(0.2, 0.8), x0 = e < 2 ? (e ? Lx : 0) : t * Lx, y0 = e < 2 ? t * Ly : e === 2 ? 0 : Ly;
+        const x1 = lerp(x0, cx, rng.range(0.25, 0.5)), y1 = lerp(y0, cy, rng.range(0.25, 0.5));
+        cuts.push([x0, y0, x1, y1, Lx * rng.range(0.03, 0.07)]);
+      }
+    }
+    return function (x, y) {
+      let d = -1e9;
+      if (planes.length) {
+        if (planes.intersect) { d = 1e9; for (const p of planes) d = Math.min(d, x * p[0] + y * p[1] - p[2]); }
+        else for (const p of planes) d = Math.max(d, x * p[0] + y * p[1] - p[2]);
+      }
+      for (const s of segs) d = Math.max(d, s[4] - segDist(x, y, s[0], s[1], s[2], s[3]));
+      for (const s of cuts) d = Math.min(d, segDist(x, y, s[0], s[1], s[2], s[3]) - s[4]);
+      return d;
+    };
+  }
+
+  function layer1(seed, type, dyn, L0, rng) {
+    const G = L0.gridMeta, Lx = G.L_map_km, Ly = G.Ly_km, dxk = G.dx_m / 1000, big = Lx >= 1000;
+    const nzW = Lab.Noise(seed + 11), nzR = Lab.Noise(seed + 12), nzT = Lab.Noise(seed + 13), nzA = Lab.Noise(seed + 14), nzC = Lab.Noise(seed + 15);
+    const skel = makeSkeleton(type, rng, Lx, Ly);
+    const lw = Lx / 2.2, w1 = 0.5, w2 = 0.28; // warp wavelength (km) and weights (in p units)
+    const dynF = 0.55 + 0.9 * dyn;
+    const hS = big ? 1 : type === 'island' ? 0.7 : 0.8; // relief scale with land-mass size
+
+    // ---- multi-stage domain warp: q = fBm(p), r = fBm(2.6p + 1.7q), p' = p + w1 q + w2 r
+    const W = { px: 0, py: 0, qx: 0, qy: 0, rx: 0, ry: 0 };
+    function warp(X, Y) {
+      const px = X / lw, py = Y / lw;
+      const qx = nzW.fbm(px, py, 4), qy = nzW.fbm(px + 5.2, py + 1.3, 4);
+      const rx = nzW.fbm(2.6 * px + 1.7 * qx + 1.7, 2.6 * py + 1.7 * qy + 9.2, 4), ry = nzW.fbm(2.6 * px + 1.7 * qx + 8.3, 2.6 * py + 1.7 * qy + 2.8, 4);
+      W.px = px; W.py = py; W.qx = qx; W.qy = qy; W.rx = rx; W.ry = ry;
+      return [(px + w1 * qx + w2 * rx) * lw, (py + w1 * qy + w2 * ry) * lw];
+    }
+
+    // ---- plate configuration from the skeleton's land distribution
+    let lxs = 0, lys = 0, ln = 0, sxs = 0, sys = 0, sn = 0;
+    for (let y = 0; y < 24; y++) for (let x = 0; x < 32; x++) {
+      const X = ((x + 0.5) / 32) * Lx, Y = ((y + 0.5) / 24) * Ly, [wx, wy] = warp(X, Y);
+      if (skel(wx, wy) > 0) { lxs += X; lys += Y; ln++; } else { sxs += X; sys += Y; sn++; }
+    }
     const r0 = rng();
     let style;
-    if (D.type === 'island') style = r0 < 0.5 ? 'arc' : r0 < 0.8 ? 'hotspot' : 'rift';
-    else if (D.type === 'archi') style = r0 < 0.6 ? 'arc' : r0 < 0.85 ? 'hotspot' : 'transform';
+    if (type === 'island') style = r0 < 0.5 ? 'arc' : r0 < 0.8 ? 'hotspot' : 'rift';
+    else if (type === 'archi') style = r0 < 0.65 ? 'arc' : r0 < 0.85 ? 'hotspot' : 'transform';
+    else if (type === 'continent') style = r0 < 0.45 ? 'collision' : r0 < 0.8 ? 'arc' : 'rift';
     else style = r0 < 0.38 ? 'arc' : r0 < 0.68 ? 'collision' : r0 < 0.86 ? 'rift' : 'transform';
-    // direction toward land (sea centroid → land centroid) orients subduction under the continent
-    let lx = 0, ly = 0, ln = 0, sx = 0, sy = 0, sn = 0;
-    for (let y = 0; y < GH; y += 2)
-      for (let x = 0; x < GW; x += 2) {
-        if (H[y * GW + x] > 0) { lx += x; ly += y; ln++; } else { sx += x; sy += y; sn++; }
-      }
-    let gx = ln && sn ? lx / ln - sx / sn : 1, gy = ln && sn ? ly / ln - sy / sn : 0;
-    const gl = Math.hypot(gx, gy) || 1;
-    gx /= gl; gy /= gl;
-    let nx, ny;
-    if (style === 'arc' && (D.type === 'coast' || D.type === 'bay' || D.type === 'strait')) {
-      const a = Math.atan2(gy, gx) + rng.range(-0.45, 0.45);
-      nx = Math.cos(a); ny = Math.sin(a);
-    } else { const a = rng() * 6.2832; nx = Math.cos(a); ny = Math.sin(a); }
-    const tx = -ny, ty = nx;
-    // projections of land cells on n (km from centre) → boundary offset o
-    const proj = [];
-    for (let y = 0; y < GH; y += 2) for (let x = 0; x < GW; x += 2) if (H[y * GW + x] > 0) proj.push(((x + 0.5) * km - cx) * nx + ((y + 0.5) * km - cy) * ny);
-    proj.sort((a, b) => a - b);
-    const q = (f) => (proj.length ? proj[Math.floor(clamp(f, 0, 0.999) * proj.length)] : 0);
-    const ARC_D = 150; // km from trench to volcanic front (typical 100–200 km)
-    let o;
-    if (style === 'arc') o = big || D.type === 'bay' ? q(0.04) - rng.range(70, 120) : -ARC_D + rng.range(-25, 25);
-    else if (style === 'rift') o = big ? q(rng.range(0.3, 0.7)) : rng.range(-0.15, 0.15) * Lx;
-    else if (style === 'transform') o = q(rng.range(0.25, 0.75));
-    else if (style === 'collision') o = q(rng.range(0.35, 0.6)); // suture through the continent
-    else o = Math.max(Lx, Ly) * 2.5; // hotspot: the nearest boundary is far away
+    let gx = ln && sn ? lxs / ln - sxs / sn : 1, gy = ln && sn ? lys / ln - sys / sn : 0;
+    const gl = Math.hypot(gx, gy) || 1; gx /= gl; gy /= gl;
+    let a = style === 'arc' && (big || type === 'bay') ? Math.atan2(gy, gx) + rng.range(-0.4, 0.4) : rng() * Math.PI * 2;
+    const nx = Math.cos(a), ny = Math.sin(a), tx = -ny, ty = nx, cx = Lx / 2, cy = Ly / 2;
+    const ARC = big ? 150 : Math.min(150, Lx * 0.9);
+    let o; // boundary offset along n from the map centre (km)
+    if (style === 'arc') o = big || type === 'bay' ? -Lx * rng.range(0.25, 0.45) : -ARC * rng.range(0.8, 1.1);
+    else if (style === 'collision') o = Lx * rng.range(-0.2, 0.15);
+    else if (style === 'rift' || style === 'transform') o = Lx * rng.range(-0.2, 0.2);
+    else o = Math.max(Lx, Ly) * 3;
     const S = Math.max(900, 1.2 * Lx);
-    const seeds = [
-      { x: cx + nx * (o - S), y: cy + ny * (o - S) },
-      { x: cx + nx * (o + S), y: cy + ny * (o + S) },
-    ];
-    if (big && rng() < 0.55) {
-      const sg = rng() < 0.5 ? -1 : 1, side = rng() < 0.5 ? -1 : 1;
-      seeds.push({ x: cx + nx * (o + sg * S * 0.25) + tx * side * Lx * rng.range(0.75, 1.05), y: cy + ny * (o + sg * S * 0.25) + ty * side * Lx * rng.range(0.75, 1.05) });
-    }
-    // velocities (cm/yr)
+    const seeds = [{ x: cx + nx * (o - S), y: cy + ny * (o - S) }, { x: cx + nx * (o + S), y: cy + ny * (o + S) }];
+    if (big && rng() < 0.5) { const sd = rng() < 0.5 ? -1 : 1; seeds.push({ x: cx + nx * (o + S * 0.3) + tx * sd * Lx * rng.range(0.8, 1.1), y: cy + ny * (o + S * 0.3) + ty * sd * Lx * rng.range(0.8, 1.1) }); }
+    // plate velocities (cm/yr): plate 1 (+n side) is the overriding / continental plate
     const va = rng.range(1, 3), aa = rng() * 6.2832;
     seeds[0].vx = va * Math.cos(aa); seeds[0].vy = va * Math.sin(aa);
-    let rx = 0, ry = 0;
-    if (style === 'arc' || style === 'collision') { const v = rng.range(4, 9); rx = -nx * v + tx * v * rng.range(-0.3, 0.3); ry = -ny * v + ty * v * rng.range(-0.3, 0.3); }
-    else if (style === 'rift') { const v = rng.range(2, 5); rx = nx * v; ry = ny * v; }
-    else if (style === 'transform') { const v = rng.range(3, 6) * (rng() < 0.5 ? -1 : 1); rx = tx * v + nx * rng.range(-0.6, 0.6); ry = ty * v + ny * rng.range(-0.6, 0.6); }
-    else { const v = rng.range(4, 9), a = rng() * 6.2832; rx = Math.cos(a) * v; ry = Math.sin(a) * v; }
-    seeds[1].vx = seeds[0].vx + rx; seeds[1].vy = seeds[0].vy + ry;
-    if (seeds[2]) { const v = rng.range(2, 6), a = rng() * 6.2832; seeds[2].vx = Math.cos(a) * v; seeds[2].vy = Math.sin(a) * v; }
-    const NP = seeds.length;
-    // warped distance to each seed
-    const Ww = Math.max(80, Lx * 0.35), Wa = 0.16 * Ww;
-    const p1 = new Uint8Array(N), p2 = new Uint8Array(N), sraw = new Float32Array(N), alongA = new Float32Array(N);
-    const dist = new Float32Array(NP);
-    const landCnt = new Float32Array(NP), cnt = new Float32Array(NP);
-    for (let y = 0; y < GH; y++)
-      for (let x = 0; x < GW; x++) {
-        const i = y * GW + x, X = (x + 0.5) * km, Y = (y + 0.5) * km;
-        const wx = X + Wa * nzW.fbm(X / Ww, Y / Ww, 3), wy = Y + Wa * nzW.fbm(X / Ww + 7.7, Y / Ww + 3.1, 3);
-        let a = 0, b = 1;
-        for (let k = 0; k < NP; k++) dist[k] = Math.hypot(wx - seeds[k].x, wy - seeds[k].y);
-        if (dist[b] < dist[a]) { a = 1; b = 0; }
-        for (let k = 2; k < NP; k++) { if (dist[k] < dist[a]) { b = a; a = k; } else if (dist[k] < dist[b]) b = k; }
-        p1[i] = a; p2[i] = b;
-        sraw[i] = (dist[b] - dist[a]) / 2; // ≈ distance to the a|b boundary (km), ≥ 0
-        alongA[i] = (wx - cx) * tx + (wy - cy) * ty;
-        cnt[a]++;
-        if (H[i] > 0) landCnt[a]++;
-      }
-    // classify each plate pair from the relative velocity on the pair's normal
-    const pair = {};
-    const pairOf = (a, b) => {
-      const key = a < b ? a * 8 + b : b * 8 + a;
-      if (pair[key]) return pair[key];
-      const A = seeds[Math.min(a, b)], Bp = seeds[Math.max(a, b)];
-      let ux = Bp.x - A.x, uy = Bp.y - A.y;
-      const ul = Math.hypot(ux, uy); ux /= ul; uy /= ul;
-      const dvx = Bp.vx - A.vx, dvy = Bp.vy - A.vy;
-      const conv = -(dvx * ux + dvy * uy), shear = dvx * -uy + dvy * ux;
-      let type = Math.abs(conv) > Math.abs(shear) * 0.7 ? (conv > 0 ? BT.CONV : BT.DIV) : BT.TRANS;
-      const fa = landCnt[Math.min(a, b)] / Math.max(1, cnt[Math.min(a, b)]), fb = landCnt[Math.max(a, b)] / Math.max(1, cnt[Math.max(a, b)]);
-      let over = fa >= fb ? Math.min(a, b) : Math.max(a, b);
-      if (type === BT.CONV && style === 'arc' && !big && D.type !== 'bay') over = 1; // the map's centre rides on the arc
-      if (type === BT.CONV && ((fa > 0.38 && fb > 0.38 && style !== 'arc') || style === 'collision')) type = BT.COLL;
-      return (pair[key] = { type, conv, shear, over, ux, uy });
-    };
-    const btype = new Uint8Array(N), sdist = new Float32Array(N), stress = new Float32Array(N), Ut = new Float32Array(N);
-    const craton = new Float32Array(N), plat = new Float32Array(N), fore = new Float32Array(N);
-    // orogen height scale: full height on continental maps, reduced with the land mass on small maps
-    const hT = big ? 1 : D.hScale || 1, cratonic = D.type === 'coast' || D.type === 'bay' || D.type === 'strait';
-    const bigArc = big && style === 'arc';
-    const Wp = clamp(0.24 * Lx, 120, 420); // plateau width (km)
-    const Ap = clamp(3300 * hT * (0.65 + 0.55 * dyn), 2000, 4500); // plateau surface (m)
-    const plate = p1;
-    for (let i = 0; i < N; i++) {
-      const P = pairOf(p1[i], p2[i]);
-      const s = P.type === BT.CONV || P.type === BT.COLL ? (p1[i] === P.over ? sraw[i] : -sraw[i]) : sraw[i] * (p1[i] < p2[i] ? 1 : -1);
-      btype[i] = P.type; sdist[i] = s;
-      const fall = Math.exp(-Math.abs(s) / 250);
-      stress[i] = (P.type === BT.TRANS ? 0.25 * Math.sign(P.conv) : clamp(P.conv / 6, -1.2, 1.4)) * fall;
-      const x = i % GW, y = (i / GW) | 0, X = (x + 0.5) * km, Y = (y + 0.5) * km;
-      // ridges elongated parallel to the boundary (fold-and-thrust belts)
-      const al = alongA[i];
-      const rid = nzT.ridged(s / 38, al / 95, 4);
-      let u = 0, pl = 0, fb = 0;
-      if (P.type === BT.CONV) {
-        const cv = clamp(P.conv / 6, 0.35, 1.4), sP = ARC_D * 0.8;
-        if (s < 0) u = -2600 * cv * Math.exp(-(((s + 30) / 30) ** 2)) * (H[i] < 0.03 ? 1 : 0.25) + 160 * Math.exp(-(((s + 120) / 50) ** 2));
-        else {
-          // asymmetric cordillera: steep trench-facing front (w 45 km), long gentle back slope (w 140 km);
-          // weakly modulated by the ridges so the belt stays continuous along strike
-          const g = Math.exp(-(((s - sP) / (s < sP ? (big ? 45 : 35) : big ? 140 : 85)) ** 2));
-          u = (big ? 4300 : 1500) * hT * (0.6 + 0.6 * dyn) * Math.sqrt(cv) * g * (0.72 + 0.56 * rid) - 500 * cv * Math.exp(-(((s - 45) / 25) ** 2)) * (H[i] < 0.02 ? 1 : 0.3);
-          if (bigArc) {
-            // back-arc plateau (Altiplano): crust thickened by shortening floats high (Airy isostasy)
-            const pw = smooth(sP - 10, sP + 45, s) * smooth(sP + Wp + 70, sP + Wp - 20, s);
-            pl = pw;
-            u = Math.max(u, Ap * 0.85 * pw * (1 - 0.22 * clamp((s - sP) / Wp, 0, 1)) * (1 + 0.05 * nzT.n2(al / 140, s / 90)));
-            // retro-arc foreland basin: the plateau's load flexes the plate down in front of the back-thrust belt
-            fb = smooth(sP + Wp + 30, sP + Wp + 110, s) * smooth(sP + Wp + 420, sP + Wp + 250, s);
-          }
+    let rvx, rvy;
+    if (style === 'arc' || style === 'collision') { const v = rng.range(4, 9); rvx = nx * v; rvy = ny * v; } // plate 0 moves toward plate 1 → convergence
+    else if (style === 'rift') { const v = rng.range(2, 5); rvx = -nx * v; rvy = -ny * v; }
+    else if (style === 'transform') { const v = rng.range(3, 6) * (rng() < 0.5 ? -1 : 1); rvx = tx * v; rvy = ty * v; }
+    else { const v = rng.range(3, 8), b = rng() * 6.28; rvx = Math.cos(b) * v; rvy = Math.sin(b) * v; }
+    seeds[0].vx += rvx; seeds[0].vy += rvy; seeds[1].vx = va * Math.cos(aa); seeds[1].vy = va * Math.sin(aa);
+    if (seeds[2]) { const v = rng.range(2, 6), b = rng() * 6.28; seeds[2].vx = Math.cos(b) * v; seeds[2].vy = Math.sin(b) * v; }
+    const NPL = seeds.length;
+    const pairInfo = {};
+    function pairOf(i, j) {
+      const key = i < j ? i * 8 + j : j * 8 + i;
+      if (pairInfo[key]) return pairInfo[key];
+      const A = seeds[Math.min(i, j)], B = seeds[Math.max(i, j)];
+      let ex = B.x - A.x, ey = B.y - A.y; const el = Math.hypot(ex, ey); ex /= el; ey /= el;
+      const dvx = A.vx - B.vx, dvy = A.vy - B.vy, conv = dvx * ex + dvy * ey, shear = -dvx * ey + dvy * ex;
+      let t = Math.abs(conv) > Math.abs(shear) * 0.7 ? (conv > 0 ? BT.CONV : BT.DIV) : BT.TRANS;
+      if (t === BT.CONV && style === 'collision') t = BT.COLL;
+      return (pairInfo[key] = { type: t, conv, over: Math.max(i, j) });
+    }
+    if (style === 'hotspot') for (let k = 0; k < NPL; k++) for (let l = k + 1; l < NPL; l++) pairOf(k, l).type = BT.TRANS;
+
+    const Wp = clamp(0.24 * Lx, 120, 420);
+    const Ap = clamp(3300 * dynF, 2000, 4500);
+    const sC = style === 'collision' ? 60 : ARC;               // orogen axis distance from the boundary (km)
+    const sigM = 40, sigP = big ? rng.range(110, 140) : clamp(0.8 * Lx, 30, 120);
+    const Hpk = (big ? 4300 : 1800) * hS * dynF;
+    const plateau = style === 'collision' || (style === 'arc' && big);
+    const shelfW = clamp(0.06 * Lx, 6, 90), slopeW = Math.max(30, 0.12 * Lx), Lr = clamp(0.12 * Lx, 8, 260);
+    const lamA = clamp(Lx / 40, 2, 30); // anisotropic coastal noise wavelength (km)
+    const lamR = clamp(Lx / 6, 12, 500);
+    const dist = new Float64Array(NPL);
+    const P = { z: 0, R: 0, U: 0, st: 0, pl: 0, bt: 0, s: 0, land: 0 };
+
+    function evalPoint(X, Y) {
+      const [wx, wy] = warp(X, Y);
+      // plates: warped Voronoi; s = signed distance to the nearest boundary (km, + = overriding / inland side)
+      let pa = 0, pb = 1;
+      for (let k = 0; k < NPL; k++) dist[k] = Math.hypot(wx - seeds[k].x, wy - seeds[k].y);
+      if (dist[1] < dist[0]) { pa = 1; pb = 0; }
+      for (let k = 2; k < NPL; k++) { if (dist[k] < dist[pa]) { pb = pa; pa = k; } else if (dist[k] < dist[pb]) pb = k; }
+      const PI_ = pairOf(pa, pb), sr = (dist[pb] - dist[pa]) / 2;
+      const s = PI_.type === BT.CONV || PI_.type === BT.COLL ? (pa === PI_.over ? sr : -sr) : pa > pb ? sr : -sr;
+      const al = (wx - cx) * tx + (wy - cy) * ty;
+      const dl = skel(wx, wy) + 0.06 * Lx * nzC.fbm(wx / (Lx * 0.08), wy / (Lx * 0.08), 4); // land distance (km), fractal coast
+      const c = smooth(220, 650, Math.abs(s)); // craton coefficient
+      // rock hardness R = clamp(0.5 + 0.95·fBm(1.7p + 0.35r))
+      const R = clamp(0.5 + 0.95 * nzR.fbm(1.7 * W.px * (lw / lamR) + 0.35 * W.rx, 1.7 * W.py * (lw / lamR) + 0.35 * W.ry, 5), 0, 1);
+      // base relief from the land skeleton
+      let z;
+      if (dl >= 0) z = 6 + 240 * (1 - Math.exp(-dl / Lr)) * (0.6 + 0.4 * c);
+      else z = -12 - 190 * smooth(0, shelfW, -dl) - 3600 * smooth(shelfW, shelfW + slopeW, -dl);
+      // tectonic uplift U(s)
+      let U = 0, st = 0;
+      const rid = nzT.ridged(s / 38, al / 110, 4); // folds elongated along strike
+      if (PI_.type === BT.CONV) {
+        const cv = clamp(PI_.conv / 6, 0.4, 1.4);
+        st = clamp(PI_.conv / 6, 0, 1.4) * Math.exp(-Math.abs(s) / 250);
+        U = Hpk * Math.sqrt(cv) * Math.exp(-(((s - sC) / (s < sC ? sigM : sigP)) ** 2)) * (0.62 + 0.7 * rid);
+        if (s < 40 && dl < 0) U -= 3200 * cv * Math.exp(-(((s + 25) / 28) ** 2)); // trench
+        if (plateau) {
+          const pw = smooth(sC - 10, sC + 45, s) * smooth(sC + Wp + 70, sC + Wp - 20, s);
+          U = Math.max(U, Ap * 0.9 * pw * (1 - 0.2 * clamp((s - sC) / Wp, 0, 1)) * (1 + 0.05 * nzT.n2(al / 140, s / 90)));
+          U -= 420 * smooth(sC + Wp + 30, sC + Wp + 110, s) * smooth(sC + Wp + 420, sC + Wp + 250, s); // retro-arc foreland
         }
-      } else if (P.type === BT.COLL) {
-        const cv = clamp(P.conv / 6, 0.35, 1.4);
-        // suture range: abrupt wall toward the down-going plate (w 40 km), broad on the over-riding side
-        const g = Math.exp(-((s / (s < 0 ? 40 : 110)) ** 2));
-        u = 5600 * hT * (0.6 + 0.6 * dyn) * Math.sqrt(cv) * g * (0.78 + 0.44 * rid);
-        // Tibet-type plateau behind the range: doubled crust, an elevated surface 2000–4500 m
-        const pw = smooth(10, 70, s) * smooth(Wp + 90, Wp - 10, s);
-        pl = pw;
-        // the surface tilts gently away from the range (≈ 22 % over its width) so it drains outward
-        u = Math.max(u, Ap * pw * (1 - 0.22 * clamp(s / Wp, 0, 1)) * (1 + 0.05 * nzT.n2(al / 160, s / 110)));
-        // foreland basin (Indo-Gangetic type): flexural moat right at the foot of the wall on the down-going plate
-        fb = smooth(-35, -85, s) * smooth(-380, -230, s);
-      } else if (P.type === BT.DIV) {
-        const dv = clamp(-P.conv / 3, 0.35, 1.3), as = Math.abs(s);
-        if (H[i] > 0.01) u = -950 * dv * Math.exp(-((s / 22) ** 2)) * (0.8 + 0.4 * nzT.n2(al / 60, 1.7)) + 650 * dv * Math.exp(-(((as - 58) / 26) ** 2)) * (0.6 + 0.6 * rid);
-        else u = 1100 * dv * Math.exp(-((s / 70) ** 2)) - 500 * dv * Math.exp(-((s / 8) ** 2));
-      } else if (P.type === BT.TRANS) {
-        const sv = clamp(Math.abs(P.shear) / 4, 0.35, 1.2);
-        u = -320 * sv * Math.exp(-((s / 4.5) ** 2)) + 260 * sv * nzT.n2(al / 30, s / 12) * Math.exp(-((s / 20) ** 2));
+      } else if (PI_.type === BT.COLL) {
+        st = clamp(PI_.conv / 6, 0, 1.4) * Math.exp(-Math.abs(s) / 300);
+        U = Hpk * 1.05 * Math.exp(-(((s - sC) / (s < sC ? sigM : sigP)) ** 2)) * (0.6 + 0.75 * rid);
+        const pw = smooth(sC + 10, sC + 60, s) * smooth(sC + Wp + 80, sC + Wp - 10, s);
+        U = Math.max(U, Ap * pw * (1 - 0.18 * clamp((s - sC) / Wp, 0, 1)) * (1 + 0.05 * nzT.n2(al / 150, s / 90)));
+        U -= 480 * smooth(-380, -260, s) * smooth(-35, -90, s); // foreland basin in front of the orogen, s ∈ [−380, −35] km
+      } else if (PI_.type === BT.DIV) {
+        st = -clamp(-PI_.conv / 4, 0.2, 1) * Math.exp(-Math.abs(s) / 200);
+        if (dl >= 0) U = -900 * dynF * Math.exp(-((s / 22) ** 2)) + 600 * dynF * Math.exp(-(((Math.abs(s) - 48) / 26) ** 2)) * (0.6 + 0.8 * rid);
+        else U = 1800 * Math.exp(-((s / 110) ** 2)); // mid-ocean ridge
+      } else if (PI_.type === BT.TRANS && style !== 'hotspot') {
+        st = 0.2 * Math.sign(PI_.conv) * Math.exp(-Math.abs(s) / 120);
+        U = 420 * dynF * Math.exp(-((s / 40) ** 2)) * (nzT.n2(al / 60, s / 18) + 0.3 * rid) - 160 * Math.exp(-((s / 6) ** 2));
       }
-      // stable craton far from active margins: the inherited relief is planed down to broad low plains
-      const as = Math.abs(s), cr = cratonic ? (P.type === BT.CONV || P.type === BT.COLL ? smooth(220, 650, as) : smooth(30, 170, as)) * (1 - pl) : 0;
-      craton[i] = cr; plat[i] = pl; fore[i] = fb;
-      Ut[i] = u;
-    }
-    const blkR = D.R;
-    for (let i = 0; i < N; i++) {
-      let h = H[i];
-      if (h > 0) {
-        const c = craton[i];
-        // craton: the relief is planed toward 0.06·tanh(h/0.3) (≤ 240 m, still ordered like before), and hard
-        // flat-lying caprock keeps low mesas / cuestas (+240 m)
-        if (c > 0) h += c * (0.06 * Math.tanh(h / 0.3) + 0.06 * smooth(0.6, 0.67, blkR[i]) * smooth(0, 0.02, h) - h);
-        h *= 1 - 0.9 * plat[i]; // the plateau surface replaces the inherited relief
-      }
-      h += Ut[i] / ZU;
-      const f = fore[i];
-      // foreland moat filled with the orogen's debris → flat lowland 10–40 m above sea level
-      if (f > 0 && h > 0) h = h * (1 - 0.88 * f) + f * (0.003 + 0.004 * nzT.n2((i % GW) * km / 90, ((i / GW) | 0) * km / 90) ** 2);
-      H[i] = h > 0 ? softTop(h, 1.0, HTOP) : h;
-    }
-    D.craton = craton; D.plat = plat; D.fore = fore;
-    // Structural grain: anisotropic ridged noise stretched ×4 along the plate-boundary strike (folds, fault blocks
-    // and tilted strata run parallel to the boundary). The strike field is the pair tangent, smoothed in the doubled-
-    // angle representation (axial data) so it turns continuously across plates. Applied mostly near sea level, where
-    // it carves elongated peninsulas, inlets and straits parallel to the structures (Dalmatian / ria-type coasts).
-    {
-      const c2 = new Float32Array(N), s2 = new Float32Array(N);
-      for (let i = 0; i < N; i++) {
-        const P = pairOf(p1[i], p2[i]), a = Math.atan2(P.ux, -P.uy);
-        c2[i] = Math.cos(2 * a); s2[i] = Math.sin(2 * a);
-      }
-      const rb = clamp(Math.round(60 / km), 3, 40), cb = blur(c2, GW, GH, rb, 2), sb = blur(s2, GW, GH, rb, 2);
-      const nzG = Lab.Noise(D.seed + 977), Lw = Math.max(2.5, D.Lx / 45); // across-strike wavelength (km)
-      for (let i = 0; i < N; i++) {
-        const g = Math.exp(-((H[i] / 0.08) ** 2));
-        if (g < 0.02) continue;
-        const a = 0.5 * Math.atan2(sb[i], cb[i]), tx = Math.cos(a), ty = Math.sin(a);
-        const X = ((i % GW) + 0.5) * km, Y = (((i / GW) | 0) + 0.5) * km;
-        const al = (X * tx + Y * ty) / (Lw * 4), ac = (-X * ty + Y * tx) / Lw;
-        const r = nzG.ridged(al, ac, 4);
-        H[i] += g * 0.055 * (0.45 + 0.55 * Math.min(1, Math.abs(stress[i]) * 1.6 + 0.3)) * (r - 0.5);
-      }
+      if (dl < 0) U *= smooth(-slopeW * 2, 0, dl) * 0.6 + 0.4 * (U < 0 ? 1 : smooth(-slopeW, 0, dl));
+      // craton: relief held to 0–300 m; orogens keep their uplift and rugged relief
+      const relief = (nzT.fbm(wx / (lamR * 0.5), wy / (lamR * 0.5), 6) * (0.4 + 0.6 * (1 - R)) + 0.6 * (rid - 0.45) * R) * (1 - c) * 520 * dynF * hS + nzT.fbm(wx / 30 + 3, wy / 30, 3) * 70 * c;
+      z += U * (1 - 0.85 * c) + (dl > -shelfW ? relief : relief * 0.3);
+      // anisotropic coastal ridges (4:1 along strike) near sea level → sharp peninsulas, narrow straits
+      const an = nzA.fbm(al / (4 * lamA), (wx * nx + wy * ny) / lamA, 3);
+      z += 260 * an * (1 - smooth(0, 300, Math.abs(z)));
+      P.z = softTop(z); P.R = R; P.U = U; P.st = st; P.pl = pa; P.bt = Math.abs(s) < 260 ? PI_.type : BT.NONE; P.s = s; P.land = dl;
+      return P;
     }
 
-    // boundary & fault polylines (vector, base-cell coords) for the tectonic overlay
-    const lines = [];
-    const traceLevel = (field, level, keep, kind) => {
-      for (const flat of Lab.contours(field, GW, GH, level)) {
-        let cur = [];
-        for (let k = 0; k < flat.length; k += 2) {
-          const xi = clamp(Math.round(flat[k]), 0, GW - 1), yi = clamp(Math.round(flat[k + 1]), 0, GH - 1);
-          if (keep(yi * GW + xi)) cur.push([flat[k], flat[k + 1]]);
-          else { if (cur.length > 2) lines.push({ kind, pts: cur }); cur = []; }
-        }
-        if (cur.length > 2) lines.push({ kind, pts: cur });
-      }
+    const n = N;
+    const z_base = new Float32Array(n), rock_hard = new Float32Array(n), uplift_U = new Float32Array(n), stress = new Float32Array(n);
+    const plateId = new Uint8Array(n), btype = new Uint8Array(n), sdist = new Float32Array(n);
+    for (let y = 0; y < GH; y++) for (let x = 0; x < GW; x++) {
+      const i = y * GW + x, p = evalPoint((x + 0.5) * dxk, (y + 0.5) * dxk);
+      z_base[i] = p.z; rock_hard[i] = p.R; uplift_U[i] = p.U; stress[i] = p.st; plateId[i] = p.pl; btype[i] = p.bt; sdist[i] = p.s;
+    }
+    const z_base_pad = new Float32Array(NP), dxc = G.dxc_m / 1000;
+    for (let y = 0; y < Hpad; y++) for (let x = 0; x < Wpad; x++) z_base_pad[y * Wpad + x] = evalPoint((x - Px + 0.5) * dxc, (y - Py + 0.5) * dxc).z;
+
+    // ---- volcanoes (arc front, rift axis, hotspot), added as cones in both grids
+    const volcanoes = [];
+    const want = style === 'hotspot' ? rng.int(1, 3) : big ? rng.int(6, 11) : rng.int(2, 5);
+    const minSep = big ? 70 : Math.max(6, Lx * 0.12);
+    for (let tries = 0; tries < 4000 && volcanoes.length < want; tries++) {
+      const x = rng.range(4, GW - 5), y = rng.range(4, GH - 5), i = (y | 0) * GW + (x | 0), s = sdist[i];
+      if (z_base[i] < (style === 'hotspot' ? -400 : 20)) continue;
+      let ok, vt;
+      if (style === 'hotspot') { ok = skel(...warp(x * dxk, y * dxk)) > 0.4 * Lx * 0.05; vt = 'shield'; }
+      else if (btype[i] === BT.CONV || btype[i] === BT.COLL) { ok = Math.abs(s - (sC + (big ? 25 : 8))) < (big ? 25 : 10) && (style !== 'collision' || rng() < 0.15); vt = rng() < 0.2 ? 'caldera' : 'strato'; }
+      else if (btype[i] === BT.DIV) { ok = Math.abs(s) < 30; vt = rng() < 0.6 ? 'shield' : 'strato'; }
+      else ok = false;
+      if (!ok) continue;
+      if (volcanoes.some((v) => Math.hypot(v.x - x, v.y - y) * dxk < minSep)) continue;
+      const Rk = vt === 'shield' ? (style === 'hotspot' ? clamp(Lx * rng.range(0.12, 0.2), 8, 70) : rng.range(12, 30)) : vt === 'caldera' ? rng.range(7, 16) : rng.range(5, 12) * (big ? 1.2 : 0.8);
+      const hm = vt === 'shield' ? rng.range(1200, 3200) * (style === 'hotspot' ? 1 : 0.6) : vt === 'caldera' ? rng.range(700, 1500) : rng.range(1300, 2800) * (big ? 1 : 0.7);
+      volcanoes.push({ x, y, type: vt, R_km: Rk, h_m: hm, act: rng() < 0.55 ? rng.range(0.5, 1) : rng.range(0, 0.35) });
+    }
+    const cone = (v, d) => {
+      const t = d / v.R_km;
+      if (t >= 1) return 0;
+      if (v.type === 'shield') return v.h_m * Math.pow(1 - t * t, 0.9);
+      if (v.type === 'caldera') { const rim = v.h_m * Math.pow(1 - t, 1.4); return t < 0.38 ? rim - v.h_m * 0.55 * smooth(0.38, 0.25, t) : rim; }
+      return v.h_m * Math.pow(1 - t, 1.7) - (t < 0.05 ? 60 * (1 - t / 0.05) : 0);
     };
+    for (const v of volcanoes) {
+      const rC = Math.ceil(v.R_km / dxk) + 1;
+      for (let y = Math.max(0, (v.y | 0) - rC); y <= Math.min(GH - 1, (v.y | 0) + rC); y++)
+        for (let x = Math.max(0, (v.x | 0) - rC); x <= Math.min(GW - 1, (v.x | 0) + rC); x++) {
+          const i = y * GW + x, d = Math.hypot(x + 0.5 - v.x, y + 0.5 - v.y) * dxk, h = cone(v, d);
+          if (h) z_base[i] = softTop(Math.max(z_base[i], z_base[i] * 0.3) + h);
+        }
+      const vx = (v.x + 0.5) / CF - 0.5 + Px, vy = (v.y + 0.5) / CF - 0.5 + Py, rP = Math.ceil(v.R_km / dxc) + 1;
+      for (let y = Math.max(0, (vy | 0) - rP); y <= Math.min(Hpad - 1, (vy | 0) + rP); y++)
+        for (let x = Math.max(0, (vx | 0) - rP); x <= Math.min(Wpad - 1, (vx | 0) + rP); x++) {
+          const h = cone(v, Math.hypot(x - vx, y - vy) * dxc);
+          if (h) z_base_pad[y * Wpad + x] = softTop(Math.max(z_base_pad[y * Wpad + x], z_base_pad[y * Wpad + x] * 0.3) + h);
+        }
+    }
+    // ---- geothermal heat (°C): active volcanoes and rift axes
+    const geothermal = new Float32Array(n);
+    for (let i = 0; i < n; i++) if (btype[i] === BT.DIV) geothermal[i] = 1.0 * Math.exp(-Math.abs(sdist[i]) / 60);
+    for (const v of volcanoes) {
+      const rC = Math.ceil((3 * v.R_km) / dxk);
+      for (let y = Math.max(0, (v.y | 0) - rC); y <= Math.min(GH - 1, (v.y | 0) + rC); y++)
+        for (let x = Math.max(0, (v.x | 0) - rC); x <= Math.min(GW - 1, (v.x | 0) + rC); x++) {
+          const d = Math.hypot(x + 0.5 - v.x, y + 0.5 - v.y) * dxk;
+          geothermal[y * GW + x] += 2.5 * v.act * Math.exp(-d / (2 * v.R_km));
+        }
+    }
+    // ---- fault / boundary polylines: zero contour of (d_a − d_b) where a, b are the two nearest plates
+    const faultLines = [];
     if (style !== 'hotspot') {
-      const sf = new Float32Array(N);
-      for (let i = 0; i < N; i++) sf[i] = sraw[i] * (p1[i] < p2[i] ? 1 : -1);
-      traceLevel(sf, 0, (i) => sraw[i] < km * 3 + 1, 'boundary');
-      // graben master faults (±22 km) and the strike-slip trace
-      traceLevel(sf, 22, (i) => btype[i] === BT.DIV && H[i] > -0.02, 'fault');
-      traceLevel(sf, -22, (i) => btype[i] === BT.DIV && H[i] > -0.02, 'fault');
-      for (const L of lines) if (L.kind === 'boundary') {
-        const [x, y] = L.pts[L.pts.length >> 1], i = clamp(Math.round(y), 0, GH - 1) * GW + clamp(Math.round(x), 0, GW - 1);
-        L.type = btype[i];
-      }
-    }
-    // ---- volcanoes
-    const volc = [];
-    const addV = (x, y, kind, act, sizeF) => {
-      if (x < 4 || y < 4 || x > GW - 5 || y > GH - 5) return;
-      const Rkm = kind === 'shield' ? Math.min(34, Lx * 0.22) * sizeF : kind === 'caldera' ? rng.range(12, 19) * sizeF : rng.range(8, 14) * sizeF;
-      const hm = (D.hScale || 1) * (kind === 'shield' ? rng.range(2000, 3300) : kind === 'caldera' ? rng.range(1200, 2000) : rng.range(1500, 2700)) * sizeF;
-      volc.push({ x, y, kind, act, R: Math.max(1.6, Rkm / km), Rkm, hm, rc: kind === 'caldera' ? rng.range(0.26, 0.36) : kind === 'shield' ? 0.07 : 0.07 });
-    };
-    const pickAlong = (cands, spacing, cap) => {
-      cands.sort((a, b) => a[2] - b[2]);
-      const out = [];
-      let last = -1e9;
-      for (const c of cands) if (c[2] - last >= spacing) { out.push(c); last = c[2] + rng.range(-0.2, 0.25) * spacing; if (out.length >= cap) break; }
-      return out;
-    };
-    if (style === 'arc') {
-      const cands = [];
-      for (let i = 0; i < N; i++) if (btype[i] === BT.CONV && Math.abs(sdist[i] - ARC_D) < Math.max(km * 0.75, 2)) cands.push([i % GW, (i / GW) | 0, alongA[i]]);
-      let span = 0;
-      if (cands.length) { let a = 1e9, b = -1e9; for (const c of cands) { a = Math.min(a, c[2]); b = Math.max(b, c[2]); } span = b - a; }
-      const spacing = Math.max(rng.range(45, 70), span / 12);
-      for (const [x, y] of pickAlong(cands, spacing, 12)) addV(x, y, rng() < 0.25 ? 'caldera' : 'strato', Math.pow(rng(), 1.4), 1);
-    } else if (style === 'rift') {
-      const cands = [];
-      for (let i = 0; i < N; i++) if (btype[i] === BT.DIV && Math.abs(sdist[i]) < Math.max(km * 0.75, 2)) cands.push([i % GW, (i / GW) | 0, alongA[i]]);
-      for (const [x, y] of pickAlong(cands, Math.max(90, Lx * 0.18), 4)) addV(x, y, rng() < 0.5 ? 'shield' : 'strato', Math.pow(rng(), 1.2), big ? 0.8 : 0.6);
-    } else if (style === 'hotspot') {
-      // chain: the hotspot is fixed in the mantle, the plate drifts over it → older, lower, extinct volcanoes downstream
-      const P = seeds[p1[(GH >> 1) * GW + (GW >> 1)]], vl = Math.hypot(P.vx, P.vy) || 1;
-      const hx = GW * rng.range(0.4, 0.6), hy = GH * rng.range(0.4, 0.6), n = rng.int(2, 4);
-      const step = (D.type === 'island' ? rng.range(18, 26) : rng.range(45, 70)) / km;
-      for (let k = 0; k < n; k++) addV(hx + (P.vx / vl) * step * k, hy + (P.vy / vl) * step * k, 'shield', [1, 0.45, 0.12, 0][k], 1 - k * 0.18);
-    }
-    if (volc.length && !volc.some((v) => v.act > 0.6)) volc[rng.int(0, volc.length - 1)].act = rng.range(0.65, 0.95);
-    // build the edifices (added to the relief before erosion, so gullies cut their flanks)
-    const nzV = Lab.Noise(D.seed + 31337);
-    for (const v of volc) {
-      const R = v.R, x0 = Math.max(0, Math.floor(v.x - R * 1.3)), x1 = Math.min(GW - 1, Math.ceil(v.x + R * 1.3));
-      const y0 = Math.max(0, Math.floor(v.y - R * 1.3)), y1 = Math.min(GH - 1, Math.ceil(v.y + R * 1.3));
-      const hz = v.hm / ZU;
-      for (let y = y0; y <= y1; y++)
-        for (let x = x0; x <= x1; x++) {
-          const dx = x - v.x, dy = y - v.y, r = Math.hypot(dx, dy) / R;
-          if (r >= 1.25) continue;
-          let p;
-          if (v.kind === 'shield') p = r < 1 ? Math.pow(1 - r * r, 1.5) : 0;
-          else p = r < 1 ? Math.pow(1 - r, 1.7) : 0;
-          p += 0.04 * Math.exp(-(r - 1) * (r - 1) * 18); // apron
-          p *= 1 + 0.1 * nzV.n2(Math.atan2(dy, dx) * 2.5, r * 4); // radial ribs
-          if (r < v.rc) { // crater / caldera floor
-            const pr = v.kind === 'caldera' ? Math.pow(1 - v.rc, 1.7) * 0.55 : Math.pow(1 - v.rc, 1.7) - 0.08 * (1 - (r / v.rc) ** 2);
-            p = Math.min(p, pr);
-          }
-          H[y * GW + x] += hz * p;
-        }
-    }
-    // geothermal heat around active vents (local warming, convective plumes)
-    const geo = new Float32Array(N);
-    for (const v of volc) {
-      const rr = Math.ceil(v.R * 1.3);
-      for (let y = Math.max(0, Math.floor(v.y - rr)); y <= Math.min(GH - 1, Math.ceil(v.y + rr)); y++)
-        for (let x = Math.max(0, Math.floor(v.x - rr)); x <= Math.min(GW - 1, Math.ceil(v.x + rr)); x++)
-          geo[y * GW + x] = Math.min(1, geo[y * GW + x] + v.act * Math.exp(-((Math.hypot(x - v.x, y - v.y) / (0.55 * v.R)) ** 2)));
-    }
-    D.geo = geo;
-    D.tect = { style, seeds, NP, lines, volc, plate, btype, sdist, stress, Ut, pairOf, BT_JP };
-    D.btype = btype; D.stress = stress; D.Ut = Ut;
-  }
-
-  // after the final relief and the wind are known: lava flows (steepest descent), ash fall (downwind),
-  // geothermal heat, summit barrens — the volcano variables used by climate and vegetation
-  function volcanicFields(D) {
-    const { H, km } = D, volc = D.tect.volc;
-    const rng = Lab.RNG(D.seed ^ 0x7a1a);
-    const lava = new Float32Array(N), ash = new Float32Array(N), bare = new Float32Array(N);
-    for (const v of volc) {
-      const R = v.R, Ra = (25 + 25 * v.act) / km;
-      const [wu, wv] = windAt(D, ANNUAL, v.x, v.y), wl = Math.hypot(wu, wv) || 1;
-      const ax = v.x + (wu / wl) * Ra * 0.45, ay = v.y + (wv / wl) * Ra * 0.45;
-      const rr = Math.ceil(Math.max(R * 1.6, Ra * 3));
-      for (let y = Math.max(0, Math.floor(v.y - rr)); y <= Math.min(GH - 1, Math.ceil(v.y + rr)); y++)
-        for (let x = Math.max(0, Math.floor(v.x - rr)); x <= Math.min(GW - 1, Math.ceil(v.x + rr)); x++) {
-          const i = y * GW + x, d = Math.hypot(x - v.x, y - v.y), da = Math.hypot(x - ax, y - ay);
-          ash[i] += (0.25 + 0.75 * v.act) * Math.exp(-da / Ra) * 0.9 + 0.2 * Math.exp(-d / R);
-          bare[i] = Math.max(bare[i], (0.35 + 0.65 * v.act) * Math.exp(-((d / (0.32 * R)) ** 2)));
-        }
-      // lava flows: follow the steepest descent from the rim with a little lateral wander
-      const nf = v.act > 0.25 ? 1 + Math.round(v.act * 3) : 0;
-      for (let f = 0; f < nf; f++) {
-        const a = rng() * 6.2832;
-        let x = v.x + Math.cos(a) * R * v.rc * 1.2, y = v.y + Math.sin(a) * R * v.rc * 1.2;
-        const len = (4 + 18 * v.act * rng.range(0.5, 1)) / km, wid = Math.max(0.7, 0.45 / km);
-        for (let s = 0; s < len * 1.5; s++) {
-          const xi = Math.round(x), yi = Math.round(y);
-          if (xi < 1 || yi < 1 || xi >= GW - 1 || yi >= GH - 1) break;
-          const i = yi * GW + xi;
-          if (H[i] <= 0) break;
-          const age = s / (len * 1.5);
-          for (let q = -2; q <= 2; q++) for (let p = -2; p <= 2; p++) {
-            const j = (yi + q) * GW + xi + p, w = Math.exp(-(p * p + q * q) / (wid * wid));
-            if (j >= 0 && j < N) lava[j] = Math.max(lava[j], w * (1 - age * 0.4) * (0.5 + 0.5 * v.act));
-          }
-          let bx = 0, by = 0, bd = 0;
-          for (let q = -1; q <= 1; q++) for (let p = -1; p <= 1; p++) {
-            if (!p && !q) continue;
-            const dd = (H[i] - H[(yi + q) * GW + xi + p]) / Math.hypot(p, q) + rng() * 0.0006;
-            if (dd > bd) { bd = dd; bx = p; by = q; }
-          }
-          if (!bd) break;
-          x += bx * 0.9 + rng.range(-0.25, 0.25); y += by * 0.9 + rng.range(-0.25, 0.25);
-        }
-      }
-    }
-    for (let i = 0; i < N; i++) ash[i] = Math.min(1, ash[i]);
-    D.lava = blur(lava, GW, GH, 1, 1); D.ash = ash; D.vbare = bare;
-  }
-
-  /* ---------- latitude / zonal climate ---------- */
-  const latAt = (D, y) => D.phiC + (0.5 - (y + 0.5) / GH) * D.latSpan;
-  const T0 = (phi) => { const a = Math.max(0, Math.abs(phi) - 12); return 27 - 0.32 * a - 0.002 * a * a; };
-  const Rlat = (phi) => 4 + 0.36 * Math.max(0, Math.abs(phi) - 10);
-  function sunVec(phi, decl) {
-    const b = ((90 - phi + decl) * Math.PI) / 180; // noon solar elevation
-    return [Math.cos(b), Math.sin(b)]; // horizontal component toward +y (south), vertical
-  }
-  // zonal-mean surface wind of the three-cell circulation at (belt-shifted) latitude pe (m/s; +u east, +v south)
-  function beltWind(pe, we) {
-    const wTr = smooth(31, 25, pe), wWe = smooth(29, 37, pe) * smooth(67, 60, pe), wPo = smooth(60, 67, pe);
-    return [-5 * wTr + we * wWe - 4 * wPo, 2.2 * wTr - 2 * wWe + 1.6 * wPo];
-  }
-  function gradients(D) {
-    // on the surface elevation: lakes at their water level z_lake, the sea at 0 m (no false rims round highland lakes)
-    const H = D.zl ? surfaceOf(D.H, D.zl, D.lake) : D.H;
-    D.GX = D.GX || new Float32Array(N); D.GY = D.GY || new Float32Array(N); D.SL = D.SL || new Float32Array(N);
-    for (let y = 0; y < GH; y++)
-      for (let x = 0; x < GW; x++) {
-        const i = y * GW + x;
-        const xl = H[y * GW + Math.max(0, x - 1)], xr = H[y * GW + Math.min(GW - 1, x + 1)];
-        const yu = H[Math.max(0, y - 1) * GW + x], yd = H[Math.min(GH - 1, y + 1) * GW + x];
-        D.GX[i] = (Math.max(0, xr) - Math.max(0, xl)) / 2;
-        D.GY[i] = (Math.max(0, yd) - Math.max(0, yu)) / 2;
-        D.SL[i] = Math.hypot(D.GX[i], D.GY[i]);
-      }
-  }
-  function coarse(D, f) { // block mean of a base field on the climate grid
-    const o = new Float32Array(CN), k = 1 / (CF * CF);
-    for (let cy = 0; cy < CH; cy++)
-      for (let cx = 0; cx < CW; cx++) {
-        let s = 0;
-        for (let q = 0; q < CF; q++) for (let p = 0; p < CF; p++) s += f((cy * CF + q) * GW + cx * CF + p);
-        o[cy * CW + cx] = s * k;
-      }
-    return o;
-  }
-  // make a coarse vector field divergence-free with obstacles (Jacobi pressure solve, Neumann at blocked cells)
-  // make a vector field divergence-free with obstacles (Jacobi pressure solve, Neumann at blocked cells), W × H grid
-  function project(u, v, open, iters, W, H) {
-    const n = W * H, div = new Float32Array(n);
-    let a = new Float32Array(n), b = new Float32Array(n);
-    for (let y = 1; y < H - 1; y++)
-      for (let x = 1; x < W - 1; x++) { const j = y * W + x; if (open[j]) div[j] = 0.5 * (u[j + 1] - u[j - 1] + v[j + W] - v[j - W]); }
-    for (let it = 0; it < iters; it++) {
-      for (let y = 1; y < H - 1; y++)
-        for (let x = 1; x < W - 1; x++) {
-          const j = y * W + x;
-          if (!open[j]) { b[j] = 0; continue; }
-          const p = a[j];
-          b[j] = ((open[j - 1] ? a[j - 1] : p) + (open[j + 1] ? a[j + 1] : p) + (open[j - W] ? a[j - W] : p) + (open[j + W] ? a[j + W] : p) - div[j]) * 0.25;
-        }
-      const t = a; a = b; b = t;
-    }
-    for (let y = 1; y < H - 1; y++)
-      for (let x = 1; x < W - 1; x++) {
-        const j = y * W + x;
-        if (!open[j]) continue;
-        const p = a[j];
-        u[j] -= 0.5 * ((open[j + 1] ? a[j + 1] : p) - (open[j - 1] ? a[j - 1] : p));
-        v[j] -= 0.5 * ((open[j + W] ? a[j + W] : p) - (open[j - W] ? a[j - W] : p));
-      }
-  }
-
-  /* ======================= virtual wide domain (padding) ======================= */
-  // The climate grid is extended by ~25 % on every side. Inside the window it holds the block means of the final
-  // relief; outside it continues the same seed's macro landform (D.Uat: the uplift function evaluated beyond the
-  // window → open ocean around islands, the continuing coast / strait / neighbouring land elsewhere). Winds,
-  // currents and moisture are solved on the whole padded domain and cropped back to the window afterwards, so
-  // stream lines do not start at the map edge and inflowing air has already crossed real sea or land.
-  const PADF = 0.25;
-  function buildPad(D) {
-    const pX = Math.round(CW * PADF), pY = Math.round(CH * PADF), W = CW + 2 * pX, H = CH + 2 * pY, n = W * H;
-    const hcv = coarse(D, (i) => Math.max(0, D.H[i])), lcv = coarse(D, (i) => (D.H[i] > 0 ? 1 : 0)), gcv = coarse(D, (i) => D.geo[i]);
-    const h = new Float32Array(n), l = new Float32Array(n), g = new Float32Array(n), inside = new Uint8Array(n);
-    for (let py = 0; py < H; py++)
-      for (let px = 0; px < W; px++) {
-        const j = py * W + px, cx = px - pX, cy = py - pY;
-        if (cx >= 0 && cy >= 0 && cx < CW && cy < CH) { const k = cy * CW + cx; h[j] = hcv[k]; l[j] = lcv[k]; g[j] = gcv[k]; inside[j] = 1; continue; }
-        const v = D.Uat((cx + 0.5) * CF - 0.5, (cy + 0.5) * CF - 0.5);
-        h[j] = Math.max(0, v); l[j] = v > 0 ? 1 : 0;
-      }
-    const crop = (a) => { const o = new Float32Array(CN); for (let y = 0; y < CH; y++) for (let x = 0; x < CW; x++) o[y * CW + x] = a[(y + pY) * W + x + pX]; return o; };
-    const latP = (py) => latAt(D, (py - pY) * CF + 1);
-    D.pad = { pX, pY, W, H }; // geometry only (the padded fields are dropped after generation)
-    return { pX, pY, W, H, n, h, l, g, inside, crop, latP };
-  }
-
-  /* ======================= STEP 2: 12-month global seasonal wind ======================= */
-  // Planetary belts shifted with the sun, drifting pressure systems, curl noise, and the monsoon (thermal low
-  // over the land mass in summer, outflow in winter). No local terrain blocking yet (that is step 4).
-  function globalWind(D, P) {
-    const rng = Lab.RNG(D.seed ^ 0x51ed2701), nz = Lab.Noise(D.seed + 909);
-    const { W, H, n, pX, pY } = P, ck = CF * D.km;
-    const lb = blur(P.l, W, H, clamp(Math.round(30 / ck), 2, 30), 3); // large-scale land fraction → monsoon
-    const lgx = new Float32Array(n), lgy = new Float32Array(n);
-    for (let y = 0; y < H; y++)
-      for (let x = 0; x < W; x++) {
-        const j = y * W + x, xl = j - (x > 0 ? 1 : 0), xr = j + (x < W - 1 ? 1 : 0), yu = j - (y > 0 ? W : 0), yd = j + (y < H - 1 ? W : 0);
-        lgx[j] = (lb[xr] - lb[xl]) / Math.max(1, xr - xl);
-        lgy[j] = (lb[yd] - lb[yu]) / Math.max(1, (yd - yu) / W);
-      }
-    const sys = [];
-    const ns = rng.int(3, 5);
-    for (let k = 0; k < ns; k++) sys.push({ x: pX + rng.range(0.1, 0.9) * CW, y: pY + rng.range(0.1, 0.9) * CH, ax: rng.range(4, 14), ay: rng.range(3, 9), p: rng() * 6.28, R: rng.range(16, 34), V: rng.range(2.5, 5.5), sg: rng() < 0.55 ? 1 : -1 });
-    const psi = new Float32Array(n);
-    P.wg = []; P.low = []; P.lb = lb;
-    for (let m = 0; m < MONTHS; m++) {
-      const bm = beltM(m), sh = 6 * bm;
-      const u = new Float32Array(n), v = new Float32Array(n), mu = new Float32Array(n), mv = new Float32Array(n), low = new Float32Array(n);
-      const ca = Math.cos((2 * Math.PI * m) / 12), sa = Math.sin((2 * Math.PI * m) / 12);
-      for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) psi[y * W + x] = nz.fbm((x - pX) / 34 + 1.6 * ca + 2.3, (y - pY) / 34 + 1.6 * sa, 3);
-      const we = 6 * (1.025 - 0.275 * bm);
-      for (let y = 0; y < H; y++) {
-        const [bu, bv] = beltWind(P.latP(y) - sh, we);
-        for (let x = 0; x < W; x++) {
-          const j = y * W + x;
-          let uu = bu, vv = bv;
-          for (const S of sys) {
-            const px = S.x + S.ax * Math.cos((2 * Math.PI * m) / 12 + S.p), py = S.y + S.ay * Math.sin((2 * Math.PI * m) / 12 + S.p);
-            const dx = x - px, dy = y - py, r2 = (dx * dx + dy * dy) / (S.R * S.R);
-            const Vm = S.V * (S.sg > 0 ? 1 - 0.35 * bm : 1 + 0.35 * bm);
-            const f = (Vm * Math.exp(0.5 * (1 - r2))) / S.R;
-            uu += S.sg * dy * f; vv -= S.sg * dx * f; // NH: lows counter-clockwise, highs clockwise
-            low[j] += S.sg * Math.exp(-r2);
-          }
-          const xl = x > 0 ? j - 1 : j, xr = x < W - 1 ? j + 1 : j, yu = y > 0 ? j - W : j, yd = y < H - 1 ? j + W : j;
-          uu += (psi[yd] - psi[yu]) * 32; vv -= (psi[xr] - psi[xl]) * 32; // curl noise
-          u[j] = uu; v[j] = vv;
-          mu[j] = lgx[j] * 220 * bm; mv[j] = lgy[j] * 220 * bm; // monsoon (irrotational)
-        }
-      }
-      P.wg.push({ u, v, mu, mv });
-      P.low.push(low);
-    }
-  }
-
-  /* ======================= STEP 3: 12-month ocean currents & SST anomaly ======================= */
-  // Steady part — boundary currents of the wind-driven gyres (Sverdrup 1947 interior flow, Stommel 1948 / Munk 1950
-  // western intensification): east coasts get narrow poleward warm currents in the subtropical gyre and cold ones
-  // in the subpolar gyre; west coasts the reverse, weak and broad. Monthly part — Ekman (1905) drift driven by the
-  // PREVIOUS month's seasonal wind (ocean response lag ≈ 1 month), 90° to the right of the wind in the northern
-  // hemisphere (left in the southern); where the transport points offshore along a coast → coastal upwelling.
-  function currents(D, P) {
-    const { km, rng } = D, ck = CF * km, { W, H, n, pX } = P;
-    const lc = P.l;
-    const rBig = clamp(Math.round(260 / ck), 1, 40), rSm = clamp(Math.round(45 / ck), 1, 8);
-    const Lbig = blur(lc, W, H, rBig, 2), Lsm = blur(lc, W, H, rSm, 2);
-    const landM = new Uint8Array(n);
-    for (let j = 0; j < n; j++) landM[j] = lc[j] > 0.5 ? 1 : 0;
-    const dC = Lab.distField(landM, W, H);
-    const u0 = new Float32Array(n), v0 = new Float32Array(n), t0 = new Float32Array(n), nX = new Float32Array(n), nY = new Float32Array(n), cw = new Float32Array(n);
-    const Lx = GW * km, bgSide = Lx < 700 ? rng.pick(['west', 'west', 'east', 'mid']) : 'none';
-    const bgX = pX + CW * rng.range(0.15, 0.85), bgW = bgSide === 'west' ? 130 : 260;
-    for (let y = 0; y < H; y++) {
-      const phi = P.latP(y);
-      const gST = smooth(12, 20, phi) * smooth(50, 40, phi), gSP = smooth(42, 50, phi) * smooth(72, 62, phi), gTR = smooth(16, 8, phi);
-      const [bu] = beltWind(phi, 6);
-      for (let x = 0; x < W; x++) {
-        const j = y * W + x;
-        if (landM[j]) continue;
-        const xl = x > 0 ? j - 1 : j, xr = x < W - 1 ? j + 1 : j, yu = y > 0 ? j - W : j, yd = y < H - 1 ? j + W : j;
-        let nx = -(Lsm[xr] - Lsm[xl]), ny = -(Lsm[yd] - Lsm[yu]);
-        const nl = Math.hypot(nx, ny);
-        const dkm = dC[j] * ck;
-        let cu = 0.022 * bu, cv = 0.04 * gST - 0.03 * gSP, t = 0; // interior: zonal drift + Sverdrup flow
-        if (nl > 1e-4) {
-          nx /= nl; ny /= nl;
-          nX[j] = nx; nY[j] = ny; cw[j] = Math.exp(-dkm / 70) * smooth(0.02, 0.2, Lsm[j] + 0.05);
-          let tx = -ny, ty = nx; // along-shore unit vector, oriented poleward (−y)
-          if (ty > 0) { tx = -tx; ty = -ty; }
-          const cont = smooth(0.04, 0.22, Lbig[j]);
-          const eC = clamp(nx * 1.4, 0, 1) * cont, wC = clamp(-nx * 1.4, 0, 1) * cont;
-          const wbc = eC * gST * Math.exp(-dkm / 90), ebc = wC * gST * Math.exp(-dkm / 260);
-          const spE = eC * gSP * Math.exp(-dkm / 110), spW = wC * gSP * Math.exp(-dkm / 220), trE = eC * gTR * Math.exp(-dkm / 150);
-          const along = 1.3 * wbc - 0.3 * ebc - 0.55 * spE + 0.35 * spW + 0.45 * trE;
-          cu += tx * along; cv += ty * along;
-          t += 4.5 * wbc - 3 * ebc - 3.5 * spE + 2.5 * spW + 1.5 * trE;
-        }
-        if (bgSide !== 'none' && bgSide !== 'mid') {
-          const band = Math.exp(-((((x - bgX) * ck) / bgW) ** 2));
-          if (bgSide === 'west') { const a = (gST * 0.75 - gSP * 0.45 + gTR * 0.2) * band; cv -= a; t += (2.6 * gST - 2.2 * gSP + 0.8 * gTR) * band; }
-          else { const a = (gST * 0.28 - gSP * 0.2) * band; cv += a; t += (-2 * gST + 1.5 * gSP) * band; }
-        }
-        u0[j] = cu; v0[j] = cv; t0[j] = t;
-      }
-    }
-    const open = Uint8Array.from(landM, (l) => 1 - l);
-    const rx = clamp(Math.round(110 / ck), 1, 30);
-    const den = blur(Float32Array.from(open), W, H, rx, 2);
-    D.curM = []; D.dTseaM = []; D.dTxM = []; D.upwM = [];
-    P.dTxM = []; P.dTseaM = []; P.upwM = [];
-    for (let m = 0; m < MONTHS; m++) {
-      const Wp = P.wg[(m + 11) % 12]; // the ocean answers last month's wind
-      const u = Float32Array.from(u0), v = Float32Array.from(v0), dT = Float32Array.from(t0), upw = new Float32Array(n);
-      for (let y = 0; y < H; y++) {
-        const phi = P.latP(y), hs = phi >= 0 ? 1 : -1;
-        const f = hs * Math.max(0.17, Math.abs(Math.sin((phi * Math.PI) / 180))); // Coriolis ∝ sin φ (floored near the equator)
-        for (let x = 0; x < W; x++) {
-          const j = y * W + x;
-          if (landM[j]) continue;
-          const wu = Wp.u[j] + Wp.mu[j], wv = Wp.v[j] + Wp.mv[j];
-          // Ekman transport: 90° right of the wind (NH, f > 0), left (SH); grid y points south
-          const mx = -wv / f, my = wu / f;
-          const rx2 = -wv * hs, ry2 = wu * hs; // unit-rotated wind for the surface drift (≈ 2 % of the wind speed)
-          u[j] += 0.016 * rx2 + 0.006 * wu; v[j] += 0.016 * ry2 + 0.006 * wv;
-          if (cw[j] > 0) {
-            const up = clamp((mx * nX[j] + my * nY[j]) / 9, 0, 1) * cw[j]; // offshore transport → upwelling
-            upw[j] = up;
-            dT[j] -= 3.8 * up;
-            u[j] += nX[j] * 0.08 * up; v[j] += nY[j] * 0.08 * up;
+      const f = new Float32Array(n);
+      for (let pa = 0; pa < NPL; pa++) for (let pb = pa + 1; pb < NPL; pb++) {
+        for (let i = 0; i < n; i++) f[i] = (plateId[i] === pa ? -1 : plateId[i] === pb ? 1 : 3) * Math.max(0.01, Math.abs(sdist[i]));
+        const PI_ = pairOf(pa, pb);
+        for (const pl of Lab.contours(f, GW, GH, 0)) {
+          let cur = [];
+          for (let k = 0; k < pl.length; k += 2) {
+            const i = clamp(Math.round(pl[k + 1]), 0, GH - 1) * GW + clamp(Math.round(pl[k]), 0, GW - 1);
+            const okp = Math.abs(sdist[i]) < 3 * dxk + 2;
+            if (okp) cur.push(pl[k], pl[k + 1]);
+            if ((!okp || k + 2 >= pl.length) && cur.length >= 6) { faultLines.push({ pts: cur, type: PI_.type }); cur = []; }
+            else if (!okp) cur = [];
           }
         }
       }
-      project(u, v, open, 40, W, H);
-      const dTs = blur(dT, W, H, 1, 2);
-      const num = blur(Float32Array.from(dTs, (t, j) => clamp(t, -5, 5) * open[j]), W, H, rx, 2);
-      const dTx = new Float32Array(n);
-      for (let j = 0; j < n; j++) {
-        if (!open[j]) { u[j] = v[j] = 0; }
-        dTs[j] = clamp(dTs[j], -5, 5) * open[j];
-        dTx[j] = open[j] ? dTs[j] : den[j] > 0.01 ? num[j] / den[j] : 0;
-      }
-      P.dTxM.push(dTx); P.dTseaM.push(dTs); P.upwM.push(upw);
-      D.curM.push({ u: P.crop(u), v: P.crop(v) });
-      D.dTseaM.push(P.crop(dTs)); D.dTxM.push(P.crop(dTx)); D.upwM.push(P.crop(upw));
     }
-    // annual means (compatibility: hydrology, settlements, the annual view)
-    const mean = (arr) => { const o = new Float32Array(CN); for (const a of arr) for (let j = 0; j < CN; j++) o[j] += a[j] / MONTHS; return o; };
-    D.cur = { u: mean(D.curM.map((c) => c.u)), v: mean(D.curM.map((c) => c.v)) };
-    D.dTsea = mean(D.dTseaM); D.dTx = mean(D.dTxM); D.upw = mean(D.upwM);
-    D.curBg = bgSide; D.lcC = P.crop(lc);
+    return { z_base, z_base_pad, rock_hard, uplift_U, stress, plateId, btype, sdist, faultLines, volcanoes, geothermal,
+      style, nTect: { nx, ny, tx, ty } };
   }
 
-  /* ======================= STEP 4a: 12-month local heat budget ======================= */
-  function monthlyT(D, opt) {
-    const { H, Dsea, GX, GY, km, kz } = D;
-    D.phiC = opt.lat < 0.5 ? 8 + 68 * opt.lat : 42 + 48 * (opt.lat - 0.5);
-    D.Ts = Array.from({ length: MONTHS }, () => new Float32Array(N));
-    D.Tann = new Float32Array(N); D.dT = new Float32Array(N); D.cont = new Float32Array(N);
-    const KM = Array.from({ length: MONTHS }, (_, m) => 4.75 - 1.25 * Math.cos(ph(m) - (2 * Math.PI * 6.2) / 12));
-    const dts = new Float32Array(MONTHS);
-    for (let y = 0; y < GH; y++) {
-      const phi = latAt(D, y), t0 = T0(phi), rl = Rlat(phi);
-      const sv = KM.map((_, m) => sunVec(phi, declM(m)));
-      const cyc = (y + 0.5) / CF - 0.5;
-      for (let x = 0; x < GW; x++) {
-        const i = y * GW + x;
-        const c = 1 - Math.exp(-(Dsea[i] * km) / 120); // continentality
-        const lk = D.zl && D.lake[i] && D.zl[i] > 0; // lakes sit at their own water level z_lake
-        const sea = H[i] <= 0 && !lk;
-        const z = (lk ? D.zl[i] : Math.max(0, H[i])) * ZU;
-        const R = rl * (0.55 + c);
-        const reach = sea ? 1 : 0.85 * Math.exp(-(Dsea[i] * km) / 150); // ocean heat reaches the coast
-        for (let m = 0; m < MONTHS; m++) dts[m] = samp(D.dTxM[m], CW, CH, (x + 0.5) / CF - 0.5, cyc) * reach;
-        const tz = t0 - 0.0065 * z + 2.5 * D.geo[i]; // ICAO lapse rate 6.5 K/km
-        const nxv = -GX[i] * kz, nyv = -GY[i] * kz, nn = 1 / Math.sqrt(nxv * nxv + nyv * nyv + 1);
-        const lag = 0.9 + 1.1 * (1 - c);
-        let sum = 0, mx = -1e9, mn = 1e9;
-        for (let m = 0; m < MONTHS; m++) {
-          const [cb, sb] = sv[m];
-          const ins = sea ? 0 : (nyv * cb + sb) * nn - sb;
-          const t = tz + dts[m] + R * 0.5 * Math.cos(ph(m) - (2 * Math.PI * (5.7 + lag)) / 12) + ins * KM[m];
-          D.Ts[m][i] = t;
-          sum += t; if (t > mx) mx = t; if (t < mn) mn = t;
-        }
-        D.Tann[i] = sum / MONTHS; D.dT[i] = mx - mn; D.cont[i] = c;
-      }
-    }
+  /* ======================= LAYER 2 — atmosphere / ocean circulation, 12-month climate ======================= */
+  // Vectors are geographic (u east, v north, m/s). Grid rows grow southward, so a northward step is −y.
+  const esat = (T) => 6.112 * Math.exp((17.67 * T) / (T + 243.5)); // Magnus (hPa)
+  const wsatOf = (T) => 2.2 * esat(clamp(T, -40, 40));            // column water-vapour capacity (mm)
+  // zonal belts (trade winds / westerlies / polar easterlies) as continuous functions of latitude (deg)
+  function belts(phiDeg) {
+    const a = Math.abs(phiDeg), sg = phiDeg >= 0 ? 1 : -1;
+    let u, v;
+    if (a < 30) { const s = Math.sin((Math.PI * a) / 30); u = -6.5 * s; v = -sg * 2.6 * s; }
+    else if (a < 60) { const s = Math.sin((Math.PI * (a - 30)) / 30); u = 9 * s; v = sg * 1.4 * s; }
+    else { const s = Math.sin((Math.PI * (a - 60)) / 30); u = -4 * s; v = -sg * 1.2 * s; }
+    return [u, v];
   }
-  // padded coarse temperature for month m: the window from D.Ts, the padding from the zonal / lapse / SST terms
-  function padTemp(D, P, m) {
-    const { W, H, n, inside, pX, pY } = P, o = new Float32Array(n), tw = coarse(D, (i) => D.Ts[m][i]);
-    const lbig = P.lb;
-    for (let y = 0; y < H; y++) {
-      const phi = P.latP(y), t0 = T0(phi), rl = Rlat(phi);
-      for (let x = 0; x < W; x++) {
-        const j = y * W + x;
-        if (inside[j]) { o[j] = tw[(y - pY) * CW + x - pX]; continue; }
-        const c = P.l[j] ? 0.25 + 0.6 * lbig[j] : 0, lag = 0.9 + 1.1 * (1 - c);
-        o[j] = t0 - 0.0065 * P.h[j] * ZU + P.dTxM[m][j] * (P.l[j] ? 0.5 : 1) + rl * (0.55 + c) * 0.5 * Math.cos(ph(m) - (2 * Math.PI * (5.7 + lag)) / 12);
-      }
+  // mean annual sea-level temperature by latitude (°C) and its climatological meridional gradient (°C/m, northward)
+  const Tzonal = (phi) => 27 - 32 * Math.sin(phi) ** 2;
+  const dTzonal = (phi) => (-64 * Math.sin(phi) * Math.cos(phi)) / R_E;
+
+  // distance (km) to the nearest cell where mask = 1 (chamfer 3-4)
+  function chamfer(mask, w, h, cellKm) {
+    const d = new Float32Array(w * h), BIG = 1e9;
+    for (let i = 0; i < w * h; i++) d[i] = mask[i] ? 0 : BIG;
+    const a = cellKm, b = cellKm * Math.SQRT2;
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+      const i = y * w + x; let v = d[i];
+      if (x > 0) v = Math.min(v, d[i - 1] + a);
+      if (y > 0) { v = Math.min(v, d[i - w] + a); if (x > 0) v = Math.min(v, d[i - w - 1] + b); if (x < w - 1) v = Math.min(v, d[i - w + 1] + b); }
+      d[i] = v;
     }
-    return o;
+    for (let y = h - 1; y >= 0; y--) for (let x = w - 1; x >= 0; x--) {
+      const i = y * w + x; let v = d[i];
+      if (x < w - 1) v = Math.min(v, d[i + 1] + a);
+      if (y < h - 1) { v = Math.min(v, d[i + w] + a); if (x < w - 1) v = Math.min(v, d[i + w + 1] + b); if (x > 0) v = Math.min(v, d[i + w - 1] + b); }
+      d[i] = v;
+    }
+    return d;
   }
 
-  /* ======================= STEP 4b + 5: local airflow, moisture transport & precipitation ======================= */
-  function windAndRain(D, P) {
-    const { km, kz } = D, ck = CF * km, { W, H, n, pX, pY } = P;
-    const hc = P.h, lc = P.l, geoC = P.g;
-    const hs = blur(hc, W, H, clamp(Math.round(9 / ck), 1, 6), 2); // smoothed massif → blocking
-    const hz = blur(hc, W, H, 1, 1);
-    const dzx = new Float32Array(n), dzy = new Float32Array(n);
-    const sc = kz / CF;
-    for (let y = 0; y < H; y++)
-      for (let x = 0; x < W; x++) {
-        const j = y * W + x, xl = j - (x > 0 ? 1 : 0), xr = j + (x < W - 1 ? 1 : 0), yu = j - (y > 0 ? W : 0), yd = j + (y < H - 1 ? W : 0);
-        dzx[j] = ((hz[xr] - hz[xl]) / Math.max(1, xr - xl)) * sc;
-        dzy[j] = ((hz[yd] - hz[yu]) / Math.max(1, (yd - yu) / W)) * sc;
-      }
-    const landM = new Uint8Array(n), coastKm = new Float32Array(n);
-    for (let j = 0; j < n; j++) landM[j] = lc[j] > 0.5 ? 1 : 0;
-    { const sm = Uint8Array.from(landM, (l) => 1 - l), d = Lab.distField(sm, W, H); for (let j = 0; j < n; j++) coastKm[j] = d[j] * ck; }
-    D.wind = []; D.Ps = []; D.lowF = []; D.fog = [];
-    const all = new Uint8Array(n).fill(1);
-    const STEPS = 150, AVG = 20;
-    const cw4 = (t) => [((-t + 2) * t - 1) * t * 0.5, ((3 * t - 5) * t * t + 2) * 0.5, ((-3 * t + 4) * t + 1) * t * 0.5, (t - 1) * t * t * 0.5];
-    const UXI = new Int32Array(GW * 4), UXW = new Float32Array(GW * 4), UYI = new Int32Array(GH * 4), UYW = new Float32Array(GH * 4);
-    for (let x = 0; x < GW; x++) { const f = clamp((x + 0.5) / CF - 0.5, 0, CW - 1), xi = Math.floor(f), w4 = cw4(f - xi); for (let k = 0; k < 4; k++) { UXI[x * 4 + k] = clamp(xi - 1 + k, 0, CW - 1); UXW[x * 4 + k] = w4[k]; } }
-    for (let y = 0; y < GH; y++) { const f = clamp((y + 0.5) / CF - 0.5, 0, CH - 1), yi = Math.floor(f), w4 = cw4(f - yi); for (let k = 0; k < 4; k++) { UYI[y * 4 + k] = clamp(yi - 1 + k, 0, CH - 1) * CW; UYW[y * 4 + k] = w4[k]; } }
-    const up = (a, x, y) => {
+  function layer2(seed, L0, L1) {
+    const G = L0.gridMeta, dxc = G.dxc_m, dxcK = dxc / 1000, dx = G.dx_m;
+    const zP = L1.z_base_pad, nzC = Lab.Noise(seed + 21);
+    const landP = new Float32Array(NP), seaP = new Uint8Array(NP);
+    for (let i = 0; i < NP; i++) { landP[i] = zP[i] > 0 ? 1 : 0; seaP[i] = zP[i] <= 0 ? 1 : 0; }
+    const rL = (km) => clamp(Math.round(km / dxcK), 1, 40);
+    const Lland = blur(landP, Wpad, Hpad, rL(600), 2);                  // large-scale land fraction
+    const cont = new Float32Array(NP);                                     // continentality 0…1
+    const Lmid = blur(landP, Wpad, Hpad, rL(350), 2);
+    for (let i = 0; i < NP; i++) cont[i] = landP[i] * smooth(0.35, 0.95, Lmid[i]);
+    const dCoast = chamfer(landP, Wpad, Hpad, dxcK);                      // km from the nearest land (sea cells)
+    const dSea = chamfer(seaP, Wpad, Hpad, dxcK);                         // km from the nearest sea (land cells)
+    const latDeg = (y) => L0.lat_y[y] / DEG;
+    // insolation, annual mean and seasonal anomaly (lagged ~1 month) per pad row
+    const Qm = new Float32Array(MONTHS * Hpad), Qann = new Float32Array(Hpad);
+    for (let y = 0; y < Hpad; y++) {
       let s = 0;
-      for (let q = 0; q < 4; q++) { const r = UYI[y * 4 + q]; s += UYW[y * 4 + q] * (a[r + UXI[x * 4]] * UXW[x * 4] + a[r + UXI[x * 4 + 1]] * UXW[x * 4 + 1] + a[r + UXI[x * 4 + 2]] * UXW[x * 4 + 2] + a[r + UXI[x * 4 + 3]] * UXW[x * 4 + 3]); }
-      return s;
-    };
-    const dzxC = P.crop(dzx), dzyC = P.crop(dzy);
-    // per-month scratch buffers, allocated once and reused for all 12 months (no GC churn)
-    const u = new Float32Array(n), v = new Float32Array(n), msat = new Float32Array(n), fog = new Float32Array(n);
-    const bi0 = new Int32Array(n), bfx = new Float32Array(n), bfy = new Float32Array(n), bin = new Float32Array(n);
-    const cKb = new Float32Array(n), cKo = new Float32Array(n), cEv = new Float32Array(n), cEt = new Float32Array(n);
-    const Pacc = new Float32Array(n), RH = new Float32Array(n), MA = new Float32Array(n), MB = new Float32Array(n);
+      for (let m = 0; m < MONTHS; m++) { const q = insolation(L0.lat_y[y], L0.solarDecl_m[m]); Qm[m * Hpad + y] = q; s += q; }
+      Qann[y] = s / 12;
+    }
+    const Qlag = (m, y, k) => k * Qm[m * Hpad + y] + (1 - k) * Qm[((m + 11) % 12) * Hpad + y];
+
+    /* ---- 1. 12-month global wind W_g,m (pad grid) ---- */
+    const gU = Array.from({ length: MONTHS }, () => new Float32Array(NP)), gV = Array.from({ length: MONTHS }, () => new Float32Array(NP));
+    const gLx = new Float32Array(NP), gLy = new Float32Array(NP); // ∇L_land (per 600 km, north = −y)
+    for (let y = 0; y < Hpad; y++) for (let x = 0; x < Wpad; x++) {
+      const i = y * Wpad + x, xl = Math.max(0, x - 1), xr = Math.min(Wpad - 1, x + 1), yu = Math.max(0, y - 1), yd = Math.min(Hpad - 1, y + 1);
+      gLx[i] = ((Lland[y * Wpad + xr] - Lland[y * Wpad + xl]) / ((xr - xl) * dxcK)) * 600;
+      gLy[i] = -((Lland[yd * Wpad + x] - Lland[yu * Wpad + x]) / ((yd - yu) * dxcK)) * 600;
+      const gm = Math.hypot(gLx[i], gLy[i]);
+      if (gm > 1) { gLx[i] /= gm; gLy[i] /= gm; }
+    }
+    const monA = 6 * smooth(250, 1500, G.L_map_km); // monsoons need a large land mass
+    const lamN = Math.max(400, 0.8 * G.L_map_km); // transient highs/lows wavelength (km)
     for (let m = 0; m < MONTHS; m++) {
-      const bm = beltM(m), sh = 6 * bm, G = P.wg[m], low = P.low[m];
-      // ---- STEP 4b local airflow: blocking by the massifs, detour (Helmholtz projection), monsoon, land friction
-      for (let j = 0; j < n; j++) { const perm = 1 - 0.8 * smooth(0.08, 0.45, hs[j]); u[j] = G.u[j] * perm; v[j] = G.v[j] * perm; }
-      project(u, v, all, 50, W, H);
-      for (let j = 0; j < n; j++) {
-        u[j] += G.mu[j]; v[j] += G.mv[j];
-        const f = (1 - 0.32 * lc[j]) * (1 + 0.4 * smooth(0.25, 0.7, hc[j]));
-        u[j] *= f; v[j] *= f;
-      }
-      D.wind.push({ u: P.crop(u), v: P.crop(v) });
-      D.lowF.push(P.crop(low));
-      // ---- STEP 5 moisture transport (semi-Lagrangian on the padded domain)
-      const tc = padTemp(D, P, m), dTx = P.dTxM[m], dTsea = P.dTseaM[m], upw = P.upwM[m];
-      for (let j = 0; j < n; j++) msat[j] = esat(tc[j]) * 0.1;
-      let maxSp = 0.5;
-      for (let j = 0; j < n; j++) maxSp = Math.max(maxSp, Math.hypot(u[j], v[j]));
-      const dt = 0.9 / maxSp;
-      for (let y = 0; y < H; y++) {
-        const pe = P.latP(y) - sh;
-        const belt = 1 - 0.78 * smooth(17, 25, pe) * smooth(38, 31, pe) + 0.55 * smooth(38, 46, pe) * smooth(66, 56, pe) * (1 - 0.4 * bm) + 1.3 * smooth(15, 6, pe);
-        for (let x = 0; x < W; x++) {
-          const j = y * W + x, uu = u[j], vv = v[j];
-          const bx = x - uu * dt, by = y - vv * dt;
-          if (bx < 0 || by < 0 || bx > W - 1.001 || by > H - 1.001) {
-            bi0[j] = -1;
-            const e = clamp(Math.round(by), 0, H - 1) * W + clamp(Math.round(bx), 0, W - 1);
-            bin[j] = msat[e] * (landM[e] ? 0.55 : 0.8);
-          } else {
-            const x0 = bx | 0, y0 = by | 0;
-            bi0[j] = y0 * W + x0; bfx[j] = bx - x0; bfy[j] = by - y0;
-          }
-          const kmS = Math.hypot(uu, vv) * dt * ck;
-          const lift = uu * dzx[j] + vv * dzy[j];
-          const stab = clamp(1 + 0.09 * dTx[j], 0.45, 1.3); // air over cold water is stable
-          let kb = 0.0042 * belt * (1 + 0.6 * clamp(low[j], -1, 1)) * stab;
-          if (lift < 0) kb *= Math.max(0.22, 1 + lift * 4); // descending air → rain shadow
-          cKb[j] = kb * kmS;
-          cKo[j] = (0.07 * Math.max(0, lift) + (0.006 * smooth(20, 28, tc[j]) * stab + 0.004 * geoC[j]) * (lift < 0 ? 0.3 : 1)) * kmS;
-          cEv[j] = !landM[j] ? (kmS / (kmS + 25)) * clamp(1 + 0.07 * dTsea[j], 0.55, 1.45) : -(kmS / (kmS + 90));
-          cEt[j] = (!landM[j] ? 0.85 : 0.7) * msat[j];
-        }
-      }
-      let M = MA, M2 = MB;
-      for (let j = 0; j < n; j++) { M[j] = msat[j] * 0.6; Pacc[j] = RH[j] = 0; }
-      const rate = 1 / (dt * km);
-      for (let s = 0; s < STEPS; s++) {
-        const rec = s >= STEPS - AVG;
-        for (let j = 0; j < n; j++) {
-          const i0 = bi0[j];
-          let mm;
-          if (i0 < 0) mm = bin[j];
-          else {
-            const fx = bfx[j], a = M[i0] + (M[i0 + 1] - M[i0]) * fx, b = M[i0 + W] + (M[i0 + W + 1] - M[i0 + W]) * fx;
-            mm = a + (b - a) * bfy[j];
-          }
-          const ev = cEv[j], tg = cEt[j];
-          if (ev > 0) mm += (tg - mm) * ev;
-          else if (mm < tg) mm -= (tg - mm) * ev;
-          const ms = msat[j], rh = mm / ms;
-          const t = clamp((rh - 0.2) / 0.6, 0, 1), sr = t * t * (3 - 2 * t);
-          const x2 = cKb[j] * sr + cKo[j] * (0.35 + 0.65 * sr);
-          let rem = mm * (x2 / (1 + x2));
-          if (mm - rem > ms) rem += (mm - rem - ms) * 0.6;
-          M2[j] = mm - rem;
-          if (rec) { Pacc[j] += rem * rate; RH[j] += rh / AVG; }
-        }
-        const t = M; M = M2; M2 = t;
-      }
-      const Pd = P.crop(blur(Pacc, W, H, 1, 2));
-      // advection fog: warm moist air over cold (upwelled) water in the warm season, and the coast just inland
-      for (let j = 0; j < n; j++) fog[j] = smooth(-2.2, -4.6, dTx[j]) * (0.45 + 0.55 * smooth(0.05, 0.4, upw[j])) * smooth(0.6, 0.9, RH[j]) * (landM[j] ? Math.exp(-coastKm[j] / 25) : 1) * smooth(6, 16, tc[j]);
-      D.fog.push(P.crop(blur(fog, W, H, 1, 1)));
-      const CAL = 2600 / AVG / 3; // mm per month
-      const Pb = new Float32Array(N), uC = D.wind[m].u, vC = D.wind[m].v;
-      for (let y = 0; y < GH; y++)
-        for (let x = 0; x < GW; x++) {
-          const fx = (x + 0.5) / CF - 0.5, fy = (y + 0.5) / CF - 0.5, i = y * GW + x;
-          const p = up(Pd, x, y) * CAL;
-          const wu = samp(uC, CW, CH, fx, fy), wv = samp(vC, CW, CH, fx, fy);
-          const dl = (wu * D.GX[i] + wv * D.GY[i]) * kz - (wu * samp(dzxC, CW, CH, fx, fy) + wv * samp(dzyC, CW, CH, fx, fy));
-          Pb[i] = Math.max(0, p) * clamp(1 + dl * 1.6, 0.45, 2.2);
-        }
-      D.Ps.push(Pb);
-    }
-    D.Pann = new Float32Array(N);
-    for (let m = 0; m < MONTHS; m++) { const Pm = D.Ps[m]; for (let i = 0; i < N; i++) D.Pann[i] += Pm[i]; }
-    D.windAnn = { u: new Float32Array(CN), v: new Float32Array(CN) };
-    for (let m = 0; m < MONTHS; m++) for (let j = 0; j < CN; j++) { D.windAnn.u[j] += D.wind[m].u[j] / MONTHS; D.windAnn.v[j] += D.wind[m].v[j] / MONTHS; }
-    D.fogAnn = new Float32Array(CN);
-    for (let m = 0; m < MONTHS; m++) for (let j = 0; j < CN; j++) D.fogAnn[j] += D.fog[m][j] / MONTHS;
-    D.dzx = dzxC; D.dzy = dzyC;
-  }
-
-  // Holdridge: PET (mm/yr) = 58.93 × biotemperature; per month a twelfth of it
-  const petM = (T) => (58.93 * clamp(T, 0, 30)) / 12;
-
-  /* ======================= STEP 5: hydrology, fluvial & coastal landforms ======================= */
-  const NB8 = [1, -1, GW, -GW, GW + 1, GW - 1, -GW + 1, -GW - 1];
-  const inb = (i, j) => j >= 0 && j < N && Math.abs((j % GW) - (i % GW)) <= 1;
-  const DL8 = [1, 1, 1, 1, Math.SQRT2, Math.SQRT2, Math.SQRT2, Math.SQRT2];
-  function outletsOf(H) {
-    const out = new Uint8Array(N);
-    for (let i = 0; i < N; i++) {
-      const x = i % GW, y = (i / GW) | 0;
-      out[i] = H[i] <= 0 || x === 0 || y === 0 || x === GW - 1 || y === GH - 1 ? 1 : 0;
-    }
-    return out;
-  }
-  // steepest-descent receivers on a filled surface
-  function receivers(F, H) {
-    const rec = new Int32Array(N).fill(-1), rl = new Float32Array(N);
-    for (let i = 0; i < N; i++) {
-      if (H[i] <= 0) continue;
-      let bs = 0, best = -1, bd = 1;
-      for (let k = 0; k < 8; k++) {
-        const j = i + NB8[k];
-        if (!inb(i, j)) continue;
-        const s = (F[i] - F[j]) / DL8[k];
-        if (s > bs) { bs = s; best = j; bd = DL8[k]; }
-      }
-      rec[i] = best; rl[i] = bd;
-    }
-    return { rec, rl };
-  }
-
-  // Stream-power incision E = K A^m S^n (m = 0.5, n = 1), solved implicitly downstream→upstream
-  // (Braun & Willett 2013, "FastScape"), with Exner sediment continuity: the eroded load is routed down the
-  // network and deposited where the transport capacity (∝ A^0.5 · S) drops below the load (alluvial fans at
-  // the mountain front); what reaches the sea builds deltas.
-  function fluvial(D, wq) {
-    const { H, km } = D, area = km * km, Rk = D.R;
-    const NIT = 5, Kd = 0.012, Kc = 0.0016;
-    const fan = new Float32Array(N), basinFill = new Float32Array(N), mouthSed = new Float32Array(N), ero = new Float32Array(N), qs = new Float32Array(N), Aw = new Float32Array(N);
-    let F = null, R = null, Dn = null;
-    const isLand = (i) => H[i] > 0;
-    for (let it = 0; it < NIT; it++) {
-      F = pfFill(H, GW, GH, outletsOf(H), 1e-7);
-      // D∞ routing (Tarboton 1997) on the priority-flooded surface: discharge is split between the two facet
-      // receivers; the dominant one carries the implicit incision step (FastScape needs a single receiver)
-      Dn = dinf(F, GW, GH, isLand, Dn);
-      R = dinfMain(Dn, GW, N);
-      const { rec, rl } = R, ord = F.order, { r1, r2, w1 } = Dn;
-      Aw.fill(0);
-      for (let q = ord.length - 1; q >= 0; q--) {
-        const i = ord[q];
-        if (H[i] <= 0) continue;
-        Aw[i] += wq[i];
-        const a = r1[i], b = r2[i];
-        if (a >= 0 && H[a] > 0) Aw[a] += Aw[i] * w1[i];
-        if (b >= 0 && H[b] > 0) Aw[b] += Aw[i] * (1 - w1[i]);
-      }
-      ero.fill(0);
-      for (let q = 0; q < ord.length; q++) {
-        const i = ord[q], r = rec[i];
-        if (H[i] <= 0 || r < 0 || F[i] - H[i] > 1e-5) continue; // lake floors are not incised
-        const hr = Math.max(0, H[r]);
-        if (H[i] <= hr) continue;
-        const f = (Kd * (0.2 + 1.6 * (1 - Rk[i])) * Math.sqrt(Aw[i])) / rl[i]; // K = K0·(soft … hard)
-        const hn = (H[i] + f * hr) / (1 + f);
-        ero[i] = H[i] - hn;
-        H[i] = hn;
-      }
-      qs.fill(0);
-      for (let q = ord.length - 1; q >= 0; q--) {
-        const i = ord[q];
-        if (H[i] <= 0) continue;
-        qs[i] += ero[i];
-        // closed depression (below its spill level): the incoming load settles here first → flat basin floors
-        const pit = F[i] - H[i];
-        if (pit > 0.0015 && qs[i] > 0) { const d = Math.min(pit, qs[i] * 0.9); H[i] += d; qs[i] -= d; basinFill[i] += d; }
-        const r = rec[i];
-        if (r < 0 || H[r] <= 0) { mouthSed[i] += qs[i]; continue; }
-        const slope = Math.max(0, H[i] - H[r]) / rl[i];
-        const cap = Kc * Math.sqrt(Aw[i]) * slope * 60;
-        if (qs[i] > cap) {
-          const dep = Math.min((qs[i] - cap) * 0.5, 0.004);
-          H[i] += dep; fan[i] += dep; qs[i] -= dep;
-        }
-        // the load follows the D∞ split as the water does
-        const a = r1[i], b = r2[i];
-        if (b >= 0 && H[b] > 0) { qs[b] += qs[i] * (1 - w1[i]); qs[a >= 0 && H[a] > 0 ? a : b] += qs[i] * w1[i]; }
-        else qs[r] += qs[i];
-      }
-    }
-    D.fan = blur(fan, GW, GH, 1, 1);
-    D.basinFill = basinFill;
-    D.mouthSed = mouthSed;
-    D.Aw = Aw;
-    R.dinf = Dn;
-    return R;
-  }
-
-  // post-glacial sea-level rise (~120 m) floods incised valley floors near the coast → rias / estuaries
-  function drownValleys(D) {
-    const { H, km } = D;
-    const sea = new Uint8Array(N);
-    for (let i = 0; i < N; i++) sea[i] = H[i] <= 0 ? 1 : 0;
-    const LDc = Lab.distField(sea, GW, GH);
-    const Hb = blur(H, GW, GH, clamp(Math.round(2.5 / km), 2, 6), 2);
-    const rise = 120 / ZU;
-    const nh = new Float32Array(N).fill(1), ria = new Uint8Array(N);
-    for (let i = 0; i < N; i++) {
-      if (H[i] <= 0) continue;
-      const v = Hb[i] - H[i], dk = LDc[i] * km;
-      if (H[i] < rise && dk < 30) nh[i] = H[i] - rise * smooth(0.0015, 0.008, v) * smooth(30, 6, dk);
-    }
-    // only valley floors connected to the sea are flooded (no isolated pits)
-    const q = new Int32Array(N), seen = new Uint8Array(N);
-    let qh = 0, qt = 0, n = 0;
-    for (let i = 0; i < N; i++) if (H[i] <= 0) { seen[i] = 1; q[qt++] = i; }
-    while (qh < qt) {
-      const i = q[qh++];
-      for (let k = 0; k < 8; k++) {
-        const j = i + NB8[k];
-        if (!inb(i, j) || seen[j] || nh[j] > 0) continue;
-        seen[j] = 1; H[j] = nh[j]; n++; q[qt++] = j; ria[j] = 1;
-      }
-    }
-    D.riaCells = n; D.ria = ria;
-  }
-
-  // deltas (coarse sediment budget): walkers carry the load out of each mouth and build lobes of new land on the shelf
-  // (the distributary channel network itself comes from DeltaRCM, below);
-  // wave-exposed mouths lose most of their load to longshore drift
-  function buildDeltas(D, rec) {
-    const { H, km, mouthSed } = D, rng = Lab.RNG(D.seed ^ 0xde17a);
-    const mouths = [];
-    for (let i = 0; i < N; i++) {
-      const x = i % GW, y = (i / GW) | 0;
-      if (mouthSed[i] > 0 && H[i] > 0 && x > 2 && y > 2 && x < GW - 3 && y < GH - 3) mouths.push([mouthSed[i], i]); // (not at the map edge)
-    }
-    mouths.sort((a, b) => b[0] - a[0]);
-    const delta = new Uint8Array(N);
-    const vol0 = 3.2; // H·cells of load per unit of routed sediment that ends up as subaerial delta (incl. the cell-scale bulking)
-    for (const [sed, i] of mouths.slice(0, 8)) {
-      if (sed < 0.02) break;
-      const ex = D.expo ? D.expo[i] : 0.3;
-      let budget = sed * vol0 * (1 - 0.7 * ex);
-      const r = rec[i];
-      let dx = 0, dy = 1;
-      if (r >= 0) { dx = (r % GW) - (i % GW); dy = ((r / GW) | 0) - ((i / GW) | 0); }
-      const a0 = Math.atan2(dy, dx);
-      const nw = clamp(Math.round(budget / 0.02), 2, 60);
-      const per = budget / nw;
-      for (let w = 0; w < nw; w++) {
-        let x = i % GW, y = (i / GW) | 0, a = a0 + rng.range(-1.1, 1.1), b = per;
-
-        for (let s = 0; s < 90 && b > 0; s++) {
-          a += rng.range(-0.35, 0.35);
-          x += Math.cos(a); y += Math.sin(a);
-          const xi = Math.round(x), yi = Math.round(y);
-          if (xi < 1 || yi < 1 || xi >= GW - 1 || yi >= GH - 1) break;
-          const j = yi * GW + xi;
-
-          if (H[j] > 0) continue;
-          if (H[j] < -0.06) break; // shelf edge: the load is lost to deep water
-          const need = 0.0012 - H[j];
-          if (b >= need) { H[j] = 0.0012 + rng() * 0.0006; delta[j] = 1; b -= need; }
-          else { H[j] += b; b = 0; }
+      const dec = (0.5 * L0.solarDecl_m[m] + 0.5 * L0.solarDecl_m[(m + 11) % 12]) / DEG; // belts lag the sun
+      for (let y = 0; y < Hpad; y++) {
+        const ph = latDeg(y), [ub, vb] = belts(ph - 0.45 * dec);
+        const sm = clamp((Qlag(m, y, 0.6) - Qann[y]) / 140, -1, 1); // + summer, − winter (hemisphere-aware)
+        for (let x = 0; x < Wpad; x++) {
+          const i = y * Wpad + x, X = (x - Px) * dxcK, Y = (y - Py) * dxcK;
+          // curl noise (transient pressure systems): u = ∂ψ/∂y_n, v = −∂ψ/∂x
+          const e = 0.15, sx = X / lamN, sy = Y / lamN, k = m * 0.37;
+          const pc = nzC.n2(sx + k, sy), px = nzC.n2(sx + e + k, sy), py = nzC.n2(sx + k, sy + e);
+          const cu = (-(py - pc) / e) * 1.6, cv = (-(px - pc) / e) * 1.6;
+          gU[m][i] = ub + monA * sm * gLx[i] + cu;
+          gV[m][i] = vb + monA * sm * gLy[i] + cv;
         }
       }
     }
-    D.delta = delta;
-  }
 
-  // wave exposure: fetch over open water in 16 directions, weighted toward the onshore wind (0..1)
-  function waveExposure(D) {
-    const { H, km } = D;
-    const expo = new Float32Array(N);
-    const Fmax = Math.min(500, GW * km * 1.2) / km;
-    const dirs = [];
-    for (let k = 0; k < 16; k++) dirs.push([Math.cos((k / 16) * 6.2832), Math.sin((k / 16) * 6.2832)]);
-    for (let y = 1; y < GH - 1; y++)
+    /* ---- 2. steady wind-driven gyres: barotropic stream function ψ (Stommel 1948 / Munk 1950)
+       β ∂ψ/∂x + r ∇²ψ = (∇×τ)_z / (ρ0 H0),  ψ = 0 on every land cell, u = −∂ψ/∂y, v = ∂ψ/∂x (SOR) ---- */
+    const H0 = 250, deltaS = Math.max(1.5 * dxc, 60e3); // western boundary-layer width δ_S = r/β (m)
+    const tx = new Float32Array(NP), ty = new Float32Array(NP);
+    for (let i = 0; i < NP; i++) {
+      let u = 0, v = 0;
+      for (let m = 0; m < MONTHS; m++) { u += gU[m][i]; v += gV[m][i]; }
+      u /= 12; v /= 12;
+      const sp = Math.hypot(u, v);
+      tx[i] = RHO_A * CD * sp * u; ty[i] = RHO_A * CD * sp * v;
+    }
+    const F = new Float32Array(NP), psi = new Float32Array(NP);
+    for (let y = 1; y < Hpad - 1; y++) for (let x = 1; x < Wpad - 1; x++) {
+      const i = y * Wpad + x;
+      const curl = (ty[i + 1] - ty[i - 1]) / (2 * dxc) + (tx[i + Wpad] - tx[i - Wpad]) / (2 * dxc); // ∂τy/∂x − ∂τx/∂y_n
+      const r = Math.max(L0.beta_y[y], 4e-12) * deltaS;
+      F[i] = curl / (RHO_0 * H0 * r);
+    }
+    const aw = dxc / (2 * deltaS), dx2 = dxc * dxc, om = 1.7; // (ω ≥ 1.8 diverges for this non-symmetric operator)
+    for (let it = 0; it < 500; it++) {
+      for (let y = 1; y < Hpad - 1; y++) for (let x = 1; x < Wpad - 1; x++) {
+        const i = y * Wpad + x;
+        if (!seaP[i]) continue;
+        const g = (psi[i + 1] * (1 + aw) + psi[i - 1] * (1 - aw) + psi[i - Wpad] + psi[i + Wpad] - F[i] * dx2) / 4;
+        psi[i] += om * (g - psi[i]);
+      }
+    }
+    const cPu = new Float32Array(NP), cPv = new Float32Array(NP);
+    for (let y = 1; y < Hpad - 1; y++) for (let x = 1; x < Wpad - 1; x++) {
+      const i = y * Wpad + x;
+      if (!seaP[i]) continue;
+      cPu[i] = (psi[i + Wpad] - psi[i - Wpad]) / (2 * dxc);   // −∂ψ/∂y_n = +∂ψ/∂y_grid
+      cPv[i] = (psi[i + 1] - psi[i - 1]) / (2 * dxc);         // ∂ψ/∂x
+    }
+
+    /* ---- 3. monthly Ekman drift & coastal upwelling (forced by the previous month's wind) ---- */
+    const offx = new Float32Array(NP), offy = new Float32Array(NP);
+    for (let i = 0; i < NP; i++) { const l = Math.hypot(gLx[i], gLy[i]) + 1e-9; offx[i] = -gLx[i] / l; offy[i] = -gLy[i] / l; }
+    const fMin = 2.5e-5, M0 = 0.6, DE = 25;
+    const curU = [], curV = [], dTs = [], upw = [];
+    const tmpA = new Float32Array(NP);
+    for (let m = 0; m < MONTHS; m++) {
+      const pm = (m + 11) % 12, cu = new Float32Array(NP), cv = new Float32Array(NP), up = new Float32Array(NP), dT = new Float32Array(NP);
+      for (let y = 0; y < Hpad; y++) {
+        const f0 = L0.coriolis_y[y], f = (f0 >= 0 ? 1 : -1) * Math.max(Math.abs(f0), fMin);
+        for (let x = 0; x < Wpad; x++) {
+          const i = y * Wpad + x;
+          if (!seaP[i]) continue;
+          const u = gU[pm][i], v = gV[pm][i], sp = Math.hypot(u, v), tX = RHO_A * CD * sp * u, tY = RHO_A * CD * sp * v;
+          const MEx = tY / (RHO_0 * f), MEy = -tX / (RHO_0 * f);
+          cu[i] = cPu[i] + MEx / DE; cv[i] = cPv[i] + MEy / DE;
+          up[i] = clamp((MEx * offx[i] + MEy * offy[i]) / M0, 0, 1) * Math.exp(-dCoast[i] / 70);
+          dT[i] = -40 * 86400 * cv[i] * dTzonal(L0.lat_y[y]); // poleward flow carries warm water
+        }
+      }
+      // spread the anomaly along the stream lines (semi-Lagrangian smoothing), then add upwelling cooling
+      const stepS = (1.2 * dxc) / 0.5;
+      for (let it = 0; it < 6; it++) {
+        tmpA.set(dT);
+        for (let y = 0; y < Hpad; y++) for (let x = 0; x < Wpad; x++) {
+          const i = y * Wpad + x;
+          if (!seaP[i]) continue;
+          const bx = x - (cu[i] * stepS) / dxc, by = y + (cv[i] * stepS) / dxc;
+          dT[i] = 0.45 * tmpA[i] + 0.55 * samp(tmpA, Wpad, Hpad, bx, by);
+        }
+      }
+      for (let i = 0; i < NP; i++) dT[i] = seaP[i] ? clamp(dT[i] - 3.8 * up[i], -5, 5) : 0;
+      curU.push(cu); curV.push(cv); upw.push(up); dTs.push(dT);
+    }
+
+    /* ---- 4. temperature (pad grid for the moisture model; base grid for the surface) ---- */
+    // sea-surface anomaly diffused onto the coast (decays inland over ~ 60–150 km)
+    const dTland = dTs.map((d) => {
+      const s = blur(d, Wpad, Hpad, rL(120), 2), wgt = blur(seaP, Wpad, Hpad, rL(120), 2);
+      for (let i = 0; i < NP; i++) s[i] = wgt[i] > 0.02 ? (s[i] / wgt[i]) * Math.exp(-dSea[i] / 150) : 0;
+      return s;
+    });
+    const Tpad = Array.from({ length: MONTHS }, () => new Float32Array(NP));
+    const Tsl = (m, y, i) => {
+      const k = seaP[i] ? 0.35 : 0.6 + 0.2 * cont[i];
+      const kap = 0.022 + 0.06 * cont[i];
+      return Tzonal(L0.lat_y[y]) + kap * (Qlag(m, y, k) - Qann[y]) - 2.5 * cont[i];
+    };
+    for (let m = 0; m < MONTHS; m++) for (let y = 0; y < Hpad; y++) for (let x = 0; x < Wpad; x++) {
+      const i = y * Wpad + x;
+      Tpad[m][i] = Tsl(m, y, i) + (seaP[i] ? dTs[m][i] : dTland[m][i]) - 0.0065 * Math.max(0, zP[i]);
+    }
+    // base grid: same terms, lapse rate on z_base, geothermal heat, slope insolation
+    const zB = L1.z_base, temp_m = new Float32Array(MONTHS * N);
+    const slopeIns = new Float32Array(N);
+    for (let y = 1; y < GH - 1; y++) {
+      const phi = latOfBase(L0, y), eqF = phi >= 0 ? 1 : -1, wl = smooth(8, 40, Math.abs(phi / DEG));
       for (let x = 1; x < GW - 1; x++) {
         const i = y * GW + x;
-        if (H[i] <= 0 || (H[i - 1] > 0 && H[i + 1] > 0 && H[i - GW] > 0 && H[i + GW] > 0)) continue;
-        const [wu, wv] = windAt(D, ANNUAL, x, y), wl = Math.hypot(wu, wv) || 1;
-        let sw = 0, se = 0;
-        for (const [dx, dy] of dirs) {
-          let d = 1, step = 1, f = Fmax;
-          while (d < Fmax) {
-            const xi = Math.round(x + dx * d), yi = Math.round(y + dy * d);
-            if (xi < 0 || yi < 0 || xi >= GW || yi >= GH) break;
-            if (H[yi * GW + xi] > 0 && d > 1.5) { f = d; break; }
-            d += step; step = 1 + d * 0.12;
-          }
-          const w = 0.35 + 0.65 * Math.max(0, -(wu * dx + wv * dy) / wl) * Math.min(1.4, wl / 6);
-          sw += w; se += w * Math.sqrt(Math.min(f, Fmax) / Fmax);
-        }
-        expo[i] = se / sw;
+        const gyS = (zB[i + GW] - zB[i - GW]) / (2 * dx); // ∂z/∂(southward)
+        // equator-facing slopes (south-facing in the north) receive more sun (≈ ±2 °C on steep slopes)
+        slopeIns[i] = zB[i] > 0 ? 2.0 * wl * clamp(-eqF * gyS * 3, -1, 1) : 0;
       }
-    D.expo = expo;
+    }
+    for (let y = 0; y < GH; y++) for (let x = 0; x < GW; x++) {
+      const i = y * GW + x, px = Px + (x + 0.5) / CF - 0.5, py = Py + (y + 0.5) / CF - 0.5;
+      for (let m = 0; m < MONTHS; m++) {
+        const tSea = samp(Tpad[m], Wpad, Hpad, px, py) + 0.0065 * Math.max(0, samp(zP, Wpad, Hpad, px, py));
+        temp_m[m * N + i] = tSea - 0.0065 * Math.max(0, zB[i]) + L1.geothermal[i] + slopeIns[i];
+      }
+    }
+
+    /* ---- 5. local wind: mountain blocking, then Helmholtz (pressure) projection → flow detours around ranges ---- */
+    const lU = [], lV = [], pr = new Float32Array(NP), pr2 = new Float32Array(NP), dv = new Float32Array(NP);
+    const block = new Float32Array(NP);
+    for (let i = 0; i < NP; i++) block[i] = smooth(400, 2600, zP[i]);
+    for (let m = 0; m < MONTHS; m++) {
+      const u = Float32Array.from(gU[m]), v = Float32Array.from(gV[m]);
+      for (let i = 0; i < NP; i++) { const k = (1 - 0.75 * block[i]) * (landP[i] ? 0.8 : 1); u[i] *= k; v[i] *= k; }
+      for (let y = 1; y < Hpad - 1; y++) for (let x = 1; x < Wpad - 1; x++) {
+        const i = y * Wpad + x;
+        dv[i] = (u[i + 1] - u[i - 1]) / 2 + (-(v[i - Wpad] - v[i + Wpad])) / 2; // ∂u/∂x + ∂v/∂y_n (grid units)
+      }
+      pr.fill(0);
+      for (let it = 0; it < 40; it++) {
+        for (let y = 1; y < Hpad - 1; y++) for (let x = 1; x < Wpad - 1; x++) {
+          const i = y * Wpad + x;
+          pr2[i] = (pr[i - 1] + pr[i + 1] + pr[i - Wpad] + pr[i + Wpad] - dv[i]) / 4;
+        }
+        pr.set(pr2);
+      }
+      for (let y = 1; y < Hpad - 1; y++) for (let x = 1; x < Wpad - 1; x++) {
+        const i = y * Wpad + x, k = 1 - 0.6 * block[i];
+        u[i] -= ((pr[i + 1] - pr[i - 1]) / 2) * k;
+        v[i] -= (-(pr[i + Wpad] - pr[i - Wpad]) / 2) * k; // ∂p/∂y_n = −∂p/∂y_grid
+      }
+      lU.push(u); lV.push(v);
+    }
+
+    /* ---- 6. moisture transport: semi-Lagrangian advection, 150 steps per month ---- */
+    let W = new Float32Array(NP), Wn = new Float32Array(NP); const Pacc = new Float32Array(NP);
+    const precPad = [], humPad = [];
+    const wsat = new Float32Array(NP), keep = new Float32Array(NP), relax = new Float32Array(NP), rate = new Float32Array(NP), lsk = new Float32Array(NP), effS = new Float32Array(NP);
+    const bi = new Int32Array(NP), bfx = new Float32Array(NP), bfy = new Float32Array(NP), edge = new Uint8Array(NP);
+    for (let y = 0; y < Hpad; y++) for (let x = 0; x < Wpad; x++) edge[y * Wpad + x] = x === 0 || y === 0 || x === Wpad - 1 || y === Hpad - 1 ? 1 : 0;
+    const STEPS = 150, KO = 2e-6, EPS = 0.3; // EPS: precipitation efficiency of orographic / lapse condensation; // KO: column condensation per m/s of ascent (≈ few % extraction, Smith & Barstad 2004 efficiency)
+    for (let m = 0; m < MONTHS; m++) {
+      const u = lU[m], v = lV[m];
+      let vmax = 1;
+      for (let i = 0; i < NP; i++) vmax = Math.max(vmax, Math.abs(u[i]), Math.abs(v[i]));
+      const dt = Math.min((1.4 * dxc) / vmax, 6 * 3600);
+      for (let y = 0; y < Hpad; y++) for (let x = 0; x < Wpad; x++) {
+        const i = y * Wpad + x, T = Tpad[m][i];
+        // back-trace of the semi-Lagrangian step (fixed within a month) → precomputed bilinear stencil
+        const bx = clamp(x - (u[i] * dt) / dxc, 0, Wpad - 1.0001), by = clamp(y + (v[i] * dt) / dxc, 0, Hpad - 1.0001);
+        bi[i] = (by | 0) * Wpad + (bx | 0); bfx[i] = bx - (bx | 0); bfy[i] = by - (by | 0);
+        const ws = (wsat[i] = wsatOf(T)), dT = dTs[m][i];
+        effS[i] = clamp(1 + 0.09 * dT, 0.45, 1.3);                  // warm water → unstable, efficient rain; cold → stable
+        keep[i] = ws * (seaP[i] ? 0.72 : 0.42);                       // evaporation target (sea 72 % / land 42 % RH)
+        relax[i] = Math.min(1, ((seaP[i] ? 1 + 0.07 * dT : 0.25) / 86400) * dt);
+        const xl = Math.max(0, x - 1), xr = Math.min(Wpad - 1, x + 1), yu = Math.max(0, y - 1), yd = Math.min(Hpad - 1, y + 1);
+        const zx = (Math.max(0, zP[y * Wpad + xr]) - Math.max(0, zP[y * Wpad + xl])) / ((xr - xl) * dxc);
+        const zy = -(Math.max(0, zP[yd * Wpad + x]) - Math.max(0, zP[yu * Wpad + x])) / ((yd - yu) * dxc);
+        const oro = Math.min(1.2, Math.max(0, u[i] * zx + v[i] * zy)) * KO; // upslope ascent w (≤ 1.2 m/s) → condensation rate (1/s)
+        const gdiv = (gU[m][y * Wpad + xr] - gU[m][y * Wpad + xl]) / ((xr - xl) * dxc) + (gV[m][yu * Wpad + x] - gV[m][yd * Wpad + x]) / ((yd - yu) * dxc);
+        const aphi = Math.abs(latDeg(y));
+        const syn = 1.5e-6 * smooth(28, 42, aphi) * (1.15 - 0.3 * clamp((Qlag(m, y, 0.6) - Qann[y]) / 140, -1, 1)); // mid-latitude cyclones (stronger in winter)
+        const cnv = Math.min(2.5e-6, Math.max(0, -gdiv) * 0.8) + smooth(20, 28, T) * 0.8e-6 + syn; // convergence + tropical convection + synoptic ascent
+        rate[i] = (1 - Math.exp(-(EPS * oro + cnv) * dt)) * effS[i];
+        lsk[i] = (1 - Math.exp(-dt / 21600)) * effS[i] * EPS;
+      }
+      if (m === 0) for (let i = 0; i < NP; i++) W[i] = wsat[i] * 0.6;
+      Pacc.fill(0);
+      for (let st = 0; st < STEPS; st++) {
+        const acc = st >= STEPS - 50;
+        for (let i = 0; i < NP; i++) {
+          let w;
+          if (edge[i]) w = keep[i];
+          else { const k = bi[i], fx = bfx[i], a = W[k] + (W[k + 1] - W[k]) * fx, b = W[k + Wpad] + (W[k + Wpad + 1] - W[k + Wpad]) * fx; w = a + (b - a) * bfy[i]; }
+          const ws = wsat[i];
+          if (w < keep[i]) w += (keep[i] - w) * relax[i];
+          const ex = w - 0.78 * ws;
+          const p = (ex > 0 ? ex * lsk[i] : 0) + w * rate[i];
+          w -= p;
+          Wn[i] = w;
+          if (acc) Pacc[i] += p;
+        }
+        const tw = W; W = Wn; Wn = tw;
+      }
+      const secs = MDAY[m] * 86400, P = new Float32Array(NP), H = new Float32Array(NP);
+      for (let i = 0; i < NP; i++) { P[i] = (Pacc[i] / (50 * dt)) * secs; H[i] = clamp(W[i] / wsat[i], 0, 1); }
+      const rf = Math.round(15 / dxcK); // hydrometeor drift over the fall-out time (≈ 15 km)
+      if (rf >= 1) blur(P, Wpad, Hpad, rf, 1, P);
+      precPad.push(P); humPad.push(H);
+    }
+    // base-grid precipitation: bicubic from the pad grid × fine-scale orographic enhancement (windward / lee)
+    const precip_m = new Float32Array(MONTHS * N), pet_m = new Float32Array(MONTHS * N);
+    const zBc = blur(zB, GW, GH, CF, 1), ofac = new Float32Array(N), rfB = clamp(Math.round(6000 / dx), 1, 12);
+    for (let m = 0; m < MONTHS; m++) {
+      const u = lU[m], v = lV[m];
+      // sub-grid orographic factor: windward ascent w (m/s) of the unresolved relief, drifted over ≈ 6 km of fall-out
+      for (let y = 1; y < GH - 1; y++) for (let x = 1; x < GW - 1; x++) {
+        const i = y * GW + x, px = Px + (x + 0.5) / CF - 0.5, py = Py + (y + 0.5) / CF - 0.5;
+        const wu = samp(u, Wpad, Hpad, px, py), wv = samp(v, Wpad, Hpad, px, py);
+        const zx = (Math.max(0, zB[i + 1]) - Math.max(0, zB[i - 1]) - (Math.max(0, zBc[i + 1]) - Math.max(0, zBc[i - 1]))) / (2 * dx);
+        const zy = -(Math.max(0, zB[i + GW]) - Math.max(0, zB[i - GW]) - (Math.max(0, zBc[i + GW]) - Math.max(0, zBc[i - GW]))) / (2 * dx);
+        ofac[i] = clamp(1 + 2.5 * (wu * zx + wv * zy), 0.65, 1.5);
+      }
+      blur(ofac, GW, GH, rfB, 2, ofac);
+      for (let y = 1; y < GH - 1; y++) for (let x = 1; x < GW - 1; x++) {
+        const i = y * GW + x, px = Px + (x + 0.5) / CF - 0.5, py = Py + (y + 0.5) / CF - 0.5;
+        precip_m[m * N + i] = Math.max(0, cubic(precPad[m], Wpad, Hpad, px, py)) * ofac[i];
+      }
+      for (let i = 0; i < N; i++) pet_m[m * N + i] = (58.93 / 12) * clamp(temp_m[m * N + i], 0, 30);
+    }
+    // edge rows/columns copy their neighbour
+    for (let m = 0; m < MONTHS; m++) {
+      const o = m * N;
+      for (let x = 0; x < GW; x++) { precip_m[o + x] = precip_m[o + GW + x]; precip_m[o + (GH - 1) * GW + x] = precip_m[o + (GH - 2) * GW + x]; }
+      for (let y = 0; y < GH; y++) { precip_m[o + y * GW] = precip_m[o + y * GW + 1]; precip_m[o + y * GW + GW - 1] = precip_m[o + y * GW + GW - 2]; }
+    }
+
+    /* ---- crop the padded fields to the map (Wc × Hc) ---- */
+    const crop = (src, dst, off) => { for (let y = 0; y < Hc; y++) for (let x = 0; x < Wc; x++) dst[off + y * Wc + x] = src[(y + Py) * Wpad + x + Px]; };
+    const wind_m = new Float32Array(MONTHS * 2 * NC), curr_m = new Float32Array(MONTHS * 2 * NC);
+    const sst_anom_m = new Float32Array(MONTHS * NC), upwelling_m = new Float32Array(MONTHS * NC), humidity_m = new Float32Array(MONTHS * NC);
+    for (let m = 0; m < MONTHS; m++) {
+      crop(lU[m], wind_m, (m * 2) * NC); crop(lV[m], wind_m, (m * 2 + 1) * NC);
+      crop(curU[m], curr_m, (m * 2) * NC); crop(curV[m], curr_m, (m * 2 + 1) * NC);
+      crop(dTs[m], sst_anom_m, m * NC); crop(upw[m], upwelling_m, m * NC); crop(humPad[m], humidity_m, m * NC);
+    }
+    const psi_c = new Float32Array(NC); crop(psi, psi_c, 0);
+    return { wind_m, curr_m, sst_anom_m, upwelling_m, temp_m, precip_m, humidity_m, pet_m, psi: psi_c };
   }
 
-  // sea cliffs: exposed headlands retreat (wave-cut), leaving a steep face behind
-  function seaCliffs(D) {
-    const { H, expo } = D;
-    const cliff = new Float32Array(N);
+  /* ======================= LAYER 3 — hydrology, landform evolution, coastal processes ======================= */
+  // D∞ facets (Tarboton 1997): for facet k, e1 = cardinal neighbour, e2 = diagonal neighbour
+  const DF = [[1, 0, 1, -1], [0, -1, 1, -1], [0, -1, -1, -1], [-1, 0, -1, -1], [-1, 0, -1, 1], [0, 1, -1, 1], [0, 1, 1, 1], [1, 0, 1, 1]];
+
+  /* D∞ on surface F: for every cell the two receivers (r1, r2), the share of r1 (p1) and the flow angle θ
+     (rad, 0 = east, counter-clockwise in map orientation, north up) */
+  function dinf(F, w, h, dxm, sink, r1, r2, p1, theta, slp) {
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+      const i = y * w + x;
+      r1[i] = -1; r2[i] = -1; p1[i] = 1; theta[i] = 0; slp[i] = 0;
+      if (sink[i]) continue;
+      const z0 = F[i];
+      let best = -1, bs = 0, bk = 0, br = 0;
+      for (let k = 0; k < 8; k++) {
+        const f = DF[k], x1 = x + f[0], y1 = y + f[1], x2 = x + f[2], y2 = y + f[3];
+        if (x1 < 0 || y1 < 0 || x1 >= w || y1 >= h || x2 < 0 || y2 < 0 || x2 >= w || y2 >= h) continue;
+        const s1 = (z0 - F[y1 * w + x1]) / dxm, s2 = (F[y1 * w + x1] - F[y2 * w + x2]) / dxm;
+        let r = Math.atan2(s2, s1), s;
+        if (r < 0) { r = 0; s = s1; } else if (r > Math.PI / 4) { r = Math.PI / 4; s = (z0 - F[y2 * w + x2]) / (dxm * Math.SQRT2); } else s = Math.hypot(s1, s2);
+        if (s > bs) { bs = s; best = k; br = r; bk = k; }
+      }
+      if (best < 0) { // flat or pit on the filled surface (should not happen with ε): drain to the lowest neighbour
+        let lo = z0, lj = -1;
+        for (let d = 0; d < 8; d++) { const xx = x + NB8X[d], yy = y + NB8Y[d]; if (xx < 0 || yy < 0 || xx >= w || yy >= h) continue; const j = yy * w + xx; if (F[j] < lo) { lo = F[j]; lj = j; } }
+        r1[i] = lj; continue;
+      }
+      const f = DF[bk], a1 = (Math.PI / 4 - br) / (Math.PI / 4);
+      r1[i] = (y + f[1]) * w + x + f[0]; r2[i] = (y + f[3]) * w + x + f[2]; p1[i] = a1;
+      // angle of the flow vector in map orientation (y north = −row)
+      const vx = a1 * f[0] + (1 - a1) * f[2], vy = -(a1 * f[1] + (1 - a1) * f[3]);
+      let th = Math.atan2(vy, vx); if (th < 0) th += 2 * Math.PI;
+      theta[i] = th; slp[i] = bs;
+      if (a1 < 0.5) { const t = r1[i]; r1[i] = r2[i]; r2[i] = t; p1[i] = 1 - a1; } // r1 = main receiver
+    }
+  }
+
+  function hydroLandforms(seed, L0, L1, L2) {
+    const G = L0.gridMeta, dx = G.dx_m, dxk = dx / 1000, cellA = dxk * dxk, n = N;
+    const nzH = Lab.Noise(seed + 31);
+    const R = L1.rock_hard;
+    /* ---- 1. annual climate sums and Turc–Pike runoff ---- */
+    const Pyr = new Float32Array(n), PETyr = new Float32Array(n), Qyr = new Float32Array(n);
+    for (let i = 0; i < n; i++) {
+      let p = 0, e = 0;
+      for (let m = 0; m < MONTHS; m++) { p += L2.precip_m[m * n + i]; e += L2.pet_m[m * n + i]; }
+      Pyr[i] = p; PETyr[i] = e;
+      const r = p / Math.max(e, 50);
+      Qyr[i] = p / Math.sqrt(1 + 1 / (r * r + 1e-9)); // Q = P / (1 + (P/PET)^−2)^0.5  (mm/yr)
+    }
+    const m3s = (cellA * 1e6) / 1000 / 31557600; // (mm/yr over one cell) → m³/s
+    /* ---- 2. landform evolution: implicit stream power (Braun & Willett 2013) + Exner deposition, 5 iterations ---- */
+    const z = Float32Array.from(L1.z_base);
+    const F = new Float32Array(n), order = new Int32Array(n), rec = new Int32Array(n), rdist = new Float32Array(n);
+    const A = new Float32Array(n), Qc = new Float32Array(n), sed = new Float32Array(n), qs = new Float32Array(n), zOld = new Float32Array(n);
+    const ocean = new Uint8Array(n), heap = Heap(n);
+    const Ke = 0.035, Kc = 0.0025;
+    for (let it = 0; it < 5; it++) {
+      oceanBFS(z, GW, GH, ocean);
+      priorityFlood(z, GW, GH, ocean, 0.02, F, heap, order);
+      for (let i = 0; i < n; i++) {
+        rec[i] = -1;
+        if (ocean[i]) continue;
+        const x = i % GW, y = (i / GW) | 0;
+        let bs = 0;
+        for (let d = 0; d < 8; d++) {
+          const xx = x + NB8X[d], yy = y + NB8Y[d];
+          if (xx < 0 || yy < 0 || xx >= GW || yy >= GH) continue;
+          const j = yy * GW + xx, s = (F[i] - F[j]) / NB8D[d];
+          if (s > bs) { bs = s; rec[i] = j; rdist[i] = NB8D[d] * dxk; }
+        }
+      }
+      for (let i = 0; i < n; i++) { A[i] = cellA; Qc[i] = Qyr[i] * m3s; }
+      for (let k = n - 1; k >= 0; k--) { const i = order[k], r = rec[i]; if (r >= 0) { A[r] += A[i]; Qc[r] += Qc[i]; } }
+      zOld.set(z);
+      // implicit incision on the filled surface, lowest cells first
+      for (let k = 0; k < n; k++) {
+        const i = order[k], r = rec[i];
+        if (r < 0 || z[i] <= 0 && ocean[i]) continue;
+        const c = Ke * (0.2 + 1.6 * (1 - R[i])) * Math.sqrt(A[i]) / rdist[i];
+        const fN = (F[i] + c * F[r]) / (1 + c);
+        if (fN < z[i]) z[i] = Math.max(fN, F[r]);
+        F[i] = Math.min(F[i], Math.max(fN, F[r] + 1e-3));
+      }
+      // Exner: carry the eroded volume downstream, deposit what exceeds the capacity Kc·A·S (fans), and 90 % in
+      // depressions deeper than 6 m (basin floors); highest cells first
+      qs.fill(0);
+      for (let k = n - 1; k >= 0; k--) {
+        const i = order[k], r = rec[i];
+        let q = qs[i] + Math.max(0, zOld[i] - z[i]) * cellA;          // (m·km²)
+        const dep = F[i] - z[i];
+        if (!ocean[i] && dep > 6) { const d = Math.min(q * 0.9, dep * cellA); z[i] += d / cellA; sed[i] += d / cellA; q -= d; }
+        else if (r >= 0 && !ocean[i]) {
+          const S = Math.max(0, (z[i] - z[r]) / (rdist[i] * 1000)), cap = Kc * A[i] * S * cellA * 10;
+          if (q > cap) { const room = Math.max(0, (z[r] + S * 0.4 * rdist[i] * 1000) - z[i] + 2); const d = Math.min((q - cap) * 0.5, room * cellA); z[i] += d / cellA; sed[i] += d / cellA; q -= d; }
+        } else if (ocean[i]) { // shelf deposition near the coast (deltaic platform, feeds DeltaRCM below)
+          const d = Math.min(q * 0.35, Math.max(0, -2 - z[i]) * cellA * 0.25); z[i] += d / cellA; sed[i] += d / cellA; q -= d;
+        }
+        if (r >= 0) qs[r] += q;
+      }
+      // hillslope diffusion above the threshold slope (≈ 35°)
+      for (let y = 1; y < GH - 1; y++) for (let x = 1; x < GW - 1; x++) {
+        const i = y * GW + x;
+        if (z[i] <= 0) continue;
+        const lap = (z[i - 1] + z[i + 1] + z[i - GW] + z[i + GW]) / 4 - z[i], s = Math.abs(lap) / dx;
+        if (s > 0.25) z[i] += lap * 0.25;
+      }
+    }
+    const sedFlux = qs; // last sediment flux (m·km²) — used for the delta / spit supply
+
+    /* ---- 3. annual wind (climate grid) & wave exposure: 16-direction fetch × onshore wind ---- */
+    const wAt = (x, y, m) => { // local wind at base coords (m/s), m = 0…11
+      const cx = (x + 0.5) / CF - 0.5, cy = (y + 0.5) / CF - 0.5;
+      return [samp(L2.wind_m.subarray((m * 2) * NC, (m * 2 + 1) * NC), Wc, Hc, cx, cy), samp(L2.wind_m.subarray((m * 2 + 1) * NC, (m * 2 + 2) * NC), Wc, Hc, cx, cy)];
+    };
+    oceanBFS(z, GW, GH, ocean);
+    const expo = new Float32Array(n), cliff = new Float32Array(n), dune = new Float32Array(n), ria = new Float32Array(n), barrier = new Uint8Array(n);
+    const DIRS = 16, fetchMax = Math.min(120, Math.round(400 / dxk));
+    const coastal = (i) => { const x = i % GW, y = (i / GW) | 0; for (let d = 0; d < 8; d += 2) { const xx = x + NB8X[d], yy = y + NB8Y[d]; if (xx >= 0 && yy >= 0 && xx < GW && yy < GH && ocean[yy * GW + xx]) return true; } return false; };
+    const exposure = () => {
+      expo.fill(0);
+      for (let i = 0; i < n; i++) {
+        if (ocean[i] || !coastal(i)) continue;
+        const x = i % GW, y = (i / GW) | 0;
+        let e = 0;
+        const wm = [];
+        for (let m = 0; m < MONTHS; m += 3) wm.push(wAt(x, y, m));
+        for (let k = 0; k < DIRS; k++) {
+          const a = (2 * Math.PI * k) / DIRS, ux = Math.cos(a), uy = -Math.sin(a);
+          let f = 0;
+          for (let s = 1; s <= fetchMax; s++) {
+            const xx = Math.round(x + ux * s), yy = Math.round(y + uy * s);
+            if (xx < 0 || yy < 0 || xx >= GW || yy >= GH) { f = fetchMax + 40; break; }
+            if (!ocean[yy * GW + xx]) break;
+            f = s;
+          }
+          if (!f) continue;
+          let on = 0; // wind blowing from the sea toward the coast along −(ux, uy_north)
+          for (const W of wm) on += Math.max(0, -(W[0] * ux + W[1] * -uy));
+          e += (on / wm.length / 7 + 0.15) * Math.min(1, (f * dxk) / 300);
+        }
+        expo[i] = clamp(e / (DIRS * 0.45), 0, 1);
+      }
+    };
+    exposure();
+    // sea cliffs (Sunamura 1992): exposed soft headlands retreat, leaving a cliff on the new shore
     for (let pass = 0; pass < 2; pass++) {
       const cut = [];
-      for (let y = 3; y < GH - 3; y++)
-        for (let x = 3; x < GW - 3; x++) {
-          const i = y * GW + x;
-          if (H[i] <= 0 || expo[i] < 0.42 || H[i] < 0.006) continue;
-          let lf = 0;
-          for (let q = -3; q <= 3; q++) for (let p = -3; p <= 3; p++) lf += H[i + q * GW + p] > 0 ? 1 : 0;
-          if (lf / 49 < 0.58 && Lab.hash2(x * 7 + pass, y * 13) < (expo[i] - 0.35) * 1.6) cut.push(i);
-        }
-      for (const i of cut) { H[i] = -0.006; expo[i] = 0; }
-      if (pass === 0) waveExposure(D);
+      for (let i = 0; i < n; i++) if (expo[i] > 0.35 && z[i] > 12 && expo[i] * (1.1 - R[i]) > 0.3) cut.push(i);
+      for (const i of cut) { z[i] = -6 - 10 * expo[i]; ocean[i] = 1; }
+      oceanBFS(z, GW, GH, ocean);
+      exposure();
     }
-    for (let i = GW; i < N - GW; i++) {
-      if (H[i] <= 0) continue;
-      let coast = false;
-      for (let k = 0; k < 8; k++) if (H[i + NB8[k]] <= 0) coast = true;
-      if (coast) cliff[i] = smooth(0.3, 0.6, D.expo[i]) * smooth(0.005, 0.03, H[i]);
-    }
-    D.cliff = blur(cliff, GW, GH, 1, 1);
-    for (let i = 0; i < N; i++) D.cliff[i] = Math.min(1, D.cliff[i] * 2.2);
-  }
-
-  // longshore drift (CERC: Q ∝ H_b^{5/2} sin 2α_b): where drift runs past a sharp landward bend of the coast it
-  // keeps building straight ahead over the shelf → spits (recurved at the tip) or bay-mouth barriers with lagoons
-  function spitsAndLagoons(D) {
-    const { H, km, expo } = D;
-    const sand = new Uint8Array(N), lagoon = new Uint8Array(N), spits = [];
-    const lines = Lab.contours(H, GW, GH, 0);
-    const cands = [];
-    for (const fl of lines) {
-      const n = fl.length / 2;
-      if (n < 12) continue;
-      const P = (k) => [fl[k * 2], fl[k * 2 + 1]];
-      const look = Math.max(3, Math.round(3 / km));
-      for (let k = look; k < n - look; k += 2) {
-        const [x, y] = P(k), [xa, ya] = P(k - 1), [xb, yb] = P(k + 1);
-        let tx = xb - xa, ty = yb - ya;
-        const tl = Math.hypot(tx, ty) || 1; tx /= tl; ty /= tl;
-        // seaward normal: the side with lower relief
-        let nx = -ty, ny = tx;
-        if (samp(H, GW, GH, x + nx * 1.5, y + ny * 1.5) > samp(H, GW, GH, x - nx * 1.5, y - ny * 1.5)) { nx = -nx; ny = -ny; }
-        const [wu, wv] = windAt(D, ANNUAL, x, y), wl = Math.hypot(wu, wv) || 1;
-        const wx = wu / wl, wy = wv / wl;
-        if (wx * nx + wy * ny > -0.1) continue; // waves must approach from the sea
-        const e = samp(expo, GW, GH, x, y);
-        const al = Math.atan2(wx * tx + wy * ty, -(wx * nx + wy * ny)); // breaker angle to the shore normal
-        const Q = Math.pow(e, 1.5) * Math.sin(2 * al);
-        if (Math.abs(Q) < 0.12) continue;
-        const sg = Math.sign(Q);
-        // coastline direction a few km down-drift
-        const k2 = k + sg * look, [x2, y2] = P(k2), [x3, y3] = P(k2 + sg);
-        let ux = (x3 - x2) * sg, uy = (y3 - y2) * sg;
-        const ul = Math.hypot(ux, uy) || 1; ux /= ul; uy /= ul;
-        const dx = tx * sg, dy = ty * sg;
-        const turn = Math.acos(clamp(dx * ux + dy * uy, -1, 1));
-        const landward = (ux - dx) * -nx + (uy - dy) * -ny > 0;
-        if (turn > 0.95 && landward) cands.push({ x, y, dx, dy, nx, ny, Q: Math.abs(Q) });
-      }
-    }
-    cands.sort((a, b) => b.Q - a.Q);
-    const minSep = 18 / km;
-    for (const c of cands) {
-      if (spits.length >= 8) break;
-      if (spits.some((s) => Math.hypot(s.x - c.x, s.y - c.y) < minSep)) continue;
-      const L = clamp((4 + 22 * c.Q) / km, 3, 70);
-      let x = c.x, y = c.y, a = Math.atan2(c.dy, c.dx);
-      const turnTo = Math.atan2(-c.ny, -c.nx);
-      const pts = [[x, y]], cells = [];
-      let barrier = false;
-      for (let s = 0; s < L * 2; s++) {
-        if (s > L * 1.6) { // recurved tip bends landward
-          let da = turnTo - a; while (da > Math.PI) da -= 2 * Math.PI; while (da < -Math.PI) da += 2 * Math.PI;
-          a += clamp(da, -0.12, 0.12);
-        }
-        x += Math.cos(a) * 0.5; y += Math.sin(a) * 0.5;
-        const xi = Math.round(x), yi = Math.round(y);
-        if (xi < 2 || yi < 2 || xi >= GW - 2 || yi >= GH - 2) break;
-        const j = yi * GW + xi;
-        pts.push([x, y]);
-        if (H[j] > 0) { if (s > 4) barrier = true; if (s > 4) break; else continue; }
-        if (H[j] < -0.05) break; // deep water: the spit cannot advance
-        cells.push(j);
-      }
-      if (cells.length < 3) continue;
-      for (const j of cells) { H[j] = 0.0012; sand[j] = 1; }
-      spits.push({ x: c.x, y: c.y, pts, barrier });
-    }
-    // lagoons: sea cells no longer connected to the open sea once barriers are in place
-    const reach = new Uint8Array(N), qq = new Int32Array(N);
-    let qh = 0, qt = 0;
-    const sea = new Uint8Array(N);
-    for (let i = 0; i < N; i++) sea[i] = H[i] <= 0 ? 1 : 0;
-    const LD = Lab.distField(Uint8Array.from(sea, (s) => 1 - s), GW, GH);
-    for (let i = 0; i < N; i++) {
-      const x = i % GW, y = (i / GW) | 0;
-      if (sea[i] && (x === 0 || y === 0 || x === GW - 1 || y === GH - 1 || LD[i] > 12)) { reach[i] = 1; qq[qt++] = i; }
-    }
-    while (qh < qt) {
-      const i = qq[qh++];
-      for (let k = 0; k < 8; k++) { const j = i + NB8[k]; if (inb(i, j) && sea[j] && !reach[j]) { reach[j] = 1; qq[qt++] = j; } }
-    }
-    let nl = 0;
-    for (let i = 0; i < N; i++) if (sea[i] && !reach[i]) { lagoon[i] = 1; nl++; }
-    // tidal inlets: reopen one gap per closed barrier so the lagoon stays brackish
-    for (const s of spits) if (s.barrier) {
-      const [x, y] = s.pts[Math.max(0, s.pts.length - 4)], j = Math.round(y) * GW + Math.round(x);
-      if (sand[j]) { H[j] = -0.004; sand[j] = 0; }
-    }
-    D.sand = sand; D.lagoon = lagoon; D.spits = spits; D.lagoonCells = nl;
-  }
-
-  // Catmull-Rom (centripetal-free, uniform) resampling of a polyline of cell centres
-  function catmull(pts, sub) {
-    const out = [], n = pts.length;
-    if (n < 3) return pts.slice();
-    for (let i = 0; i < n - 1; i++) {
-      const p0 = pts[Math.max(0, i - 1)], p1 = pts[i], p2 = pts[i + 1], p3 = pts[Math.min(n - 1, i + 2)];
-      for (let s = 0; s < sub; s++) {
-        const t = s / sub, t2 = t * t, t3 = t2 * t;
-        const f = (a, b, c, d) => 0.5 * (2 * b + (-a + c) * t + (2 * a - 5 * b + 4 * c - d) * t2 + (-a + 3 * b - 3 * c + d) * t3);
-        const q = [f(p0[0], p1[0], p2[0], p3[0]), f(p0[1], p1[1], p2[1], p3[1])];
-        for (let k = 2; k < p1.length; k++) q.push(p1[k] + (p2[k] - p1[k]) * t);
-        out.push(q);
-      }
-    }
-    out.push(pts[n - 1].slice());
-    return out;
-  }
-
-  // sine-generated meanders (Langbein & Leopold 1966): channel heading θ(s) = ω sin(2πs/M) about the valley
-  // axis, wavelength λ ≈ 11 W (Leopold & Wolman 1960), ω grows on gentle floodplains; tight bends are cut off
-  // and left as ox-bow lakes beside the channel.
-  function meander(D, river, rng, oxbows) {
-    const { km } = D, kz = D.kz;
-    const n = river.length;
-    if (n < 6) return river;
-    let len = 0;
-    for (let i = 1; i < n; i++) len += Math.hypot(river[i][0] - river[i - 1][0], river[i][1] - river[i - 1][1]);
-    const fpAt = (x, y) => smooth(0.012, 0.0035, samp(D.SL, GW, GH, x, y) * kz) * smooth(0.0004, 0.004, samp(D.H, GW, GH, x, y) + 0.004);
-    const Wm = river[n - 1][2];
-    let lam = (11 * Wm) / 1000 / km; // base cells
-    if (lam < 0.02) return river;
-    const ds0 = lam / 14;
-    const ds = Math.max(ds0, len / 9000);
-    if (ds > lam / 5) return river; // too long a river to resolve its meanders: keep the axis
-    const nz = Lab.Noise((rng() * 1e9) | 0);
-    const out = [[river[0][0], river[0][1], river[0][2], river[0][3], river[0][4] || 0]];
-    let x = river[0][0], y = river[0][1], k = 0, s = 0, phase = rng() * 6.28, lastApex = 0;
-    for (let guard = 0; guard < 200000 && k < n - 1; guard++) {
-      // progress on the axis
-      while (k < n - 1) {
-        const ax = river[k + 1][0] - river[k][0], ay = river[k + 1][1] - river[k][1], al2 = ax * ax + ay * ay || 1e-9;
-        const t = ((x - river[k][0]) * ax + (y - river[k][1]) * ay) / al2;
-        if (t > 1) k++; else break;
-      }
-      if (k >= n - 1) break;
-      const A = river[k], Bp = river[k + 1];
-      let ax = Bp[0] - A[0], ay = Bp[1] - A[1];
-      const al = Math.hypot(ax, ay) || 1e-9; ax /= al; ay /= al;
-      const lamk = Math.max(lam * 0.3, (11 * A[2]) / 1000 / km);
-      const fp = A[4] ? 0 : fpAt(x, y); // braided reaches do not meander
-      const wraw = 1.9 * fp * (0.7 + 0.55 * nz.n2(s / (lamk * 3.5), 0.5));
-      const omega = Math.min(wraw, 1.35);
-      const M = lamk * (1 + 0.55 * omega);
-      const arg = (2 * Math.PI * s) / M + phase;
-      const e = (x - A[0]) * -ay + (y - A[1]) * ax; // lateral offset from the axis (left +)
-      const steer = -clamp(e / (lamk * (A[4] ? 0.06 : 0.25 + 0.5 * omega) + 1e-6), -1.2, 1.2) * 0.55; // (braided: held on the plain axis)
-      const head = Math.atan2(ay, ax) + omega * Math.sin(arg) + steer;
-      x += Math.cos(head) * ds; y += Math.sin(head) * ds; s += ds;
-      const fr = clamp(al > 0 ? ((x - A[0]) * ax + (y - A[1]) * ay) / al : 0, 0, 1);
-      out.push([x, y, A[2] + (Bp[2] - A[2]) * fr, A[3], A[4] || 0]);
-      // apex of a bend that "wanted" a cut-off → ox-bow lake just outside the bend
-      const apexPhase = Math.abs(Math.cos(arg)) < 0.12 && s - lastApex > M * 0.4;
-      if (apexPhase && wraw > 1.55 && rng() < 0.5 && oxbows.length < 160) {
-        lastApex = s;
-        const sgn = Math.sign(Math.sin(arg)) || 1;
-        const ox = -ay * sgn, oy = ax * sgn; // outward side of the bend
-        const R = M * 0.22, cx = x + ox * (R * 1.5), cy = y + oy * (R * 1.5);
-        const a0 = Math.atan2(-oy, -ox), loop = [];
-        for (let q = 0; q <= 18; q++) { const a = a0 + 0.55 + (q / 18) * (2 * Math.PI - 1.1); loop.push([cx + Math.cos(a) * R, cy + Math.sin(a) * R]); }
-        oxbows.push({ pts: loop, w: A[2] * 0.9 });
-      }
-    }
-    out.push(river[n - 1].slice());
-    return out;
-  }
-
-  // River corridors from the channel geometry (real width W in metres): every land cell takes the nearest channel
-  // point (8-neighbour relaxation of Euclidean distance to the source point), whose width sets the belt sizes:
-  //   meander belt / floodplain  B = W·(2 + 13·f), f = flatness (0 on bedrock slopes, 1 below S ≈ 0.002)
-  //   natural levee  0.6 W … 2.5 W (overbank sand drops where the flow leaves the channel; height ∝ log W)
-  //   back swamp     beyond the levees on lowland floodplains (fines settle in ponded water)
-  //   terraces       where the crust rises (U > 0) the river cut down in steps: older, higher floodplains remain as
-  //                  1–2 benches beyond B (each step = uplift per aggradation–incision cycle)
-  //   valley floor   a floodplain inside mountain terrain (bed above ≈ 160 m) — the flat bottom of a confined valley
-  //   seepage        soil moisture source A(W) decaying over Ls = 0.6·(B + 4W): broad, strong supply along big rivers
-  // Cells within the belt are aggraded / planed to the bed level (lateral erosion + overbank deposition) only
-  // when they lie less than ≈ 50 m above it, so valley walls stay.
-  const NBX = [-1, 0, 1, -1, 1, -1, 0, 1], NBY = [-1, -1, -1, 0, 0, 1, 1, 1];
-  // Bake the finished channels into the base relief H: the bed is cut by d = 1.2·√W + 2 m along every river,
-  // and a valley of half-width max(3 W, 0.6 cell) is lowered with it (stronger for big rivers); toward a sea mouth
-  // the bed falls linearly to sea level over L_m = max(2 km, 12 W) so the terrain itself opens into the sea.
-  // Land stays land on the base grid (≥ 2.4 m); the detail grid carves the last reach below sea level.
-  function bakeRivers(D, rivers, land, lake) {
-    const H = D.H, cellM = D.km * 1000, cut = new Float32Array(N), tgt = new Float32Array(N).fill(9);
-    for (const r of rivers) {
-      const ce = r.ce;
-      for (let k = 0; k < r.length; k += 2) {
-        const [x, y, W] = r[k];
-        if (W < 8) continue;
-        const dep = (1.2 * Math.sqrt(W) + 2) / ZU, R = Math.max(0.6, (3 * W) / cellM), Rc = Math.ceil(R);
-        const dl = ce ? ce[k] * cellM : 1e9, Lm = Math.max(3000, 20 * W);
-        for (let yy = Math.max(0, Math.round(y) - Rc); yy <= Math.min(GH - 1, Math.round(y) + Rc); yy++)
-          for (let xx = Math.max(0, Math.round(x) - Rc); xx <= Math.min(GW - 1, Math.round(x) + Rc); xx++) {
-            const i = yy * GW + xx;
-            if (!land[i] || lake[i]) continue;
-            const d = Math.hypot(xx - x, yy - y);
-            if (d > R) continue;
-            const pr = 1 - (d / R) * (d / R), c = dep * pr * (0.5 + 0.5 * smooth(30, 400, W));
-            if (c > cut[i]) cut[i] = c;
-            if (dl < Lm) tgt[i] = Math.min(tgt[i], 0.0006 + 0.004 * (dl / Lm) * pr + (1 - pr) * 0.002);
-          }
-      }
-    }
-    for (let i = 0; i < N; i++) {
-      if (!cut[i]) continue;
-      let h = Math.max(H[i] - cut[i], Math.min(H[i], 0.0006));
-      if (tgt[i] < 9) h = Math.min(h, Math.max(tgt[i], 0.0006));
-      H[i] = h;
-    }
-    D.rcut = cut;
-  }
-  function riverCorridors(D, rivers, land, lake) {
-    const { H, km } = D, cellM = km * 1000;
-    const sx = new Float32Array(N).fill(-1e9), sy = new Float32Array(N), sW = new Float32Array(N), sZ = new Float32Array(N), sB = new Float32Array(N), sStep = new Float32Array(N), sLim = new Float32Array(N);
-    const dist = new Float64Array(N).fill(1e9), q = new Int32Array(N * 4);
-    let qh = 0, qt = 0;
-    const Sr = D.SL;
-    for (const r of rivers) {
-      for (let k = 0; k < r.length; k += 2) {
-        const [x, y, W] = r[k];
-        if (W < 6) continue;
-        const xi = Math.round(x), yi = Math.round(y);
-        if (xi < 1 || yi < 1 || xi >= GW - 1 || yi >= GH - 1) continue;
-        const i = yi * GW + xi;
-        if (!land[i] || lake[i]) continue;
-        const sl = Sr[i] * D.kz, f = smooth(0.02, 0.002, sl);
-        const B = W * (3 + 22 * f); // corridor (floodplain / valley floor) width, widened in v10
-        const up = Math.max(0, D.Ut[i]);
-        // terrace step: tectonic uplift per aggradation–incision cycle, or (inland reaches above ≈ 60 m) the climatic
-        // cycles of glacial aggradation and interglacial down-cutting (≈ 6–10 m per cycle)
-        const step = up > 60 ? clamp((up / ZU) * 0.02, 0.0015, 0.006) : H[i] > 0.015 && f < 0.9 ? 0.0018 + 0.0008 * smooth(0.015, 0.08, H[i]) : 0;
-        const lim = Math.max(Math.max(B, cellM * 1.1) * (step ? 2.3 : 1.15), 0.8 * (B + 4 * W) * 2.2, 300);
-        if (dist[i] === 0 && sW[i] >= W) continue;
-        dist[i] = 0; sx[i] = x; sy[i] = y; sW[i] = W; sZ[i] = H[i]; sB[i] = B; sStep[i] = step; sLim[i] = lim;
-        q[qt++ % q.length] = i;
-      }
-    }
-    // relaxation (each cell inherits its neighbour's source if that source is nearer); bounded by the source's reach
-    while (qh < qt) {
-      const i = q[qh++ % q.length];
-      const x = i % GW, y = (i / GW) | 0;
-      for (let k = 0; k < 8; k++) {
-        const xx = x + NBX[k], yy = y + NBY[k];
-        if (xx < 0 || yy < 0 || xx >= GW || yy >= GH) continue;
-        const j = yy * GW + xx;
-        if (!land[j] || lake[j]) continue;
-        const d = Math.hypot(xx - sx[i], yy - sy[i]) * cellM;
-        if (d >= dist[j] - 0.5 || d > sLim[i]) continue; // (0.5 m tolerance → terminates)
-        dist[j] = d; sx[j] = sx[i]; sy[j] = sy[i]; sW[j] = sW[i]; sZ[j] = sZ[i]; sB[j] = sB[i]; sStep[j] = sStep[i]; sLim[j] = sLim[i];
-        if (qt - qh < q.length - 1) q[qt++ % q.length] = j;
-      }
-    }
-    const fp = new Uint8Array(N), levee = new Float32Array(N), seep = new Float32Array(N);
-    for (let i = 0; i < N; i++) {
-      if (dist[i] > 1e8) continue;
-      const d = dist[i], W = sW[i], B = sB[i], z0 = sZ[i], st = sStep[i], Bt = Math.max(B, cellM * 1.1);
-      // soil-moisture supply grows with the channel size (log W) and reaches farther along big rivers
-      const A = 220 + 380 * clamp(Math.log10(W) / 3, 0, 1), Ls = 0.8 * (B + 4 * W);
-      seep[i] = A * Math.exp(-d / Math.max(Ls, 150));
-      if (d < B && H[i] - z0 < 0.012 + 0.012 * smooth(80, 600, W)) { // (big rivers flatten higher ground)
-        const t = z0 + 0.00025 + 0.0003 * (d / Math.max(B, 1)); // gentle cross-slope of the plain
-        H[i] = d < W * 0.5 ? Math.min(H[i], z0) : t;
-        fp[i] = z0 > 0.04 ? 1 : 2; // 1 = valley-floor plain, 2 = floodplain
-        if (fp[i] === 2 && d > 2.5 * W && d > cellM * 0.7) { fp[i] = 4; H[i] -= 0.00025; } // back swamp
-        const lvH = 0.0003 + 0.00025 * Math.log10(Math.max(10, W)); // levee crest ≈ 1–4 m
-        const lv = Math.exp(-(((d - 1.4 * W) / Math.max(1.1 * W, 1)) ** 2));
-        if (d > 0.5 * W) H[i] += lv * lvH;
-        // coverage of the levee belt (≈ 2 W each bank) within the cell, so it also exists where W ≪ cell size
-        if (W >= 15 && fp[i] >= 2) levee[i] = Math.max(levee[i], d < cellM * 0.75 ? clamp((4 * W) / cellM, 0.3, 1) : lv);
-      } else if (st > 0 && d < Bt * 2.3) {
-        const k = d < Bt * 1.6 ? 1 : 2, lvl = z0 + k * st;
-        if (H[i] > z0 + st * 0.4 && H[i] < lvl + st * 2.5) { H[i] = lvl + 0.0002 * (d / Bt); fp[i] = 3; } // terrace bench
-      }
-    }
-    D.fp = fp; D.levee = blur(levee, GW, GH, 2, 1); D.seep = seep;
-  }
-
-  // Braided reaches — cellular model of Murray & Paola (1994), run only on reaches that qualify: discharge ≥ ~20 m³/s,
-  // gentle to moderate slope (S ≤ 0.012), on an alluvial fan or valley-floor / flood plain, and above the
-  // braiding threshold of Leopold & Wolman (1957), S ≥ 0.012·Q^−0.44 (here ≥ 0.55 of it). Each reach gets a local
-  // grid laid along the channel (28 cells across a braid plain of 5–10 W, ≤ 150 rows). Water is routed row by row
-  // to the three downstream neighbours in proportion to S^0.5; sediment flux Qs = K·(Q·S + C·S)^1.5 per link;
-  // the divergence of Qs raises or lowers the bed (Exner), plus a weak lateral (bank) diffusion. Where flow
-  // concentrates the bed is scoured, where it spreads it aggrades into bars → threads split and rejoin around
-  // mid-channel bars. ~40 iterations; scratch arrays are shared between reaches.
-  function markBraids(D, axes, acc) {
-    // Leopold–Wolman / Parker braiding index on the smooth axis; short gaps (< 30 W) between braided runs are
-    // bridged and only reaches ≥ 120 W long are kept (an isolated short braid inside a meandering river is not
-    // a stable channel pattern)
-    const kmU = D.km * 1000;
-    for (const r of axes) {
-      const n = r.length, ok = new Uint8Array(n), s = new Float32Array(n);
-      for (let k = 0; k < n; k++) {
-        const [x, y, W] = r[k];
-        if (k) s[k] = s[k - 1] + Math.hypot(x - r[k - 1][0], y - r[k - 1][1]) * kmU;
-        r[k][4] = 0;
-        const xi = clamp(Math.round(x), 0, GW - 1), yi = clamp(Math.round(y), 0, GH - 1), i = yi * GW + xi;
-        if (W < 30 || D.H[i] <= 0.002 || D.Dsea[i] <= 3) continue;
-        const S = D.SL[i] * D.kz, Q = Math.max(1, acc[i]);
-        const bi = S / (0.012 * Math.pow(Q, -0.44));
-        ok[k] = S >= 0.0008 && S <= 0.012 && bi >= 0.8 && ((D.fan && D.fan[i] > 2e-4) || D.H[i] < 0.15) ? 1 : 0;
-      }
-      // bridge short gaps
-      let last = -1;
-      for (let k = 0; k < n; k++) {
-        if (!ok[k]) continue;
-        if (last >= 0 && k - last > 1 && s[k] - s[last] < 30 * r[k][2]) for (let q = last + 1; q < k; q++) ok[q] = 1;
-        last = k;
-      }
-      let run = -1;
-      for (let k = 0; k <= n; k++) {
-        const o = k < n && ok[k];
-        if (o && run < 0) run = k;
-        if (!o && run >= 0) {
-          if (s[k - 1] - s[run] >= 120 * r[k - 1][2]) for (let q = run; q < k; q++) r[q][4] = 1;
-          run = -1;
-        }
-      }
-    }
-  }
-  function braidPlains(D, rivers) {
-    const { km } = D, kmU = km * 1000, out = [];
-    const cand = [];
-    const NX = 28, NYM = 360, T = 48;
-    let budget = 1400; // total rows over all reaches (cost ∝ rows × T)
-    for (let ri = 0; ri < rivers.length; ri++) {
-      const r = rivers[ri];
-      let run = -1;
-      for (let k = 0; k <= r.length; k++) {
-        const ok = k < r.length && r[k][4] > 0.5;
-        if (ok && run < 0) run = k;
-        if (!ok && run >= 0) {
-          if (k - run > 4) { let L = 0; for (let q = run + 1; q < k; q++) L += Math.hypot(r[q][0] - r[q - 1][0], r[q][1] - r[q - 1][1]); cand.push({ ri, a: run, b: k - 1, W: r[k - 1][2], L }); }
-          run = -1;
-        }
-      }
-    }
-    cand.sort((p, q) => q.W - p.W);
-    const rng = Lab.RNG(D.seed ^ 0xb4a1d);
-    const h = new Float32Array(NX * NYM), Qw = new Float32Array(NX * NYM), dh = new Float32Array(NX * NYM);
-    for (const cd of cand) {
-      if (budget < 40) break;
-      const r = rivers[cd.ri], W = cd.W;
-      const S0 = clamp(D.SL[clamp(Math.round(r[cd.a][1]), 0, GH - 1) * GW + clamp(Math.round(r[cd.a][0]), 0, GW - 1)] * D.kz, 2e-4, 0.012);
-      const Bw = W * clamp(5 + 400 * S0, 5, 10); // braid-plain width (m)
-      const c = Bw / NX; // local cell (m)
-      // resample the reach axis every c metres (≤ NYM rows)
-      const ax = [], ay = [];
-      let k = cd.a, t = 0, carry = 0;
-      ax.push(r[k][0]); ay.push(r[k][1]);
-      const stepU = (2 * c) / kmU; // cells elongated 2:1 along the flow
-      while (k < cd.b && ax.length < Math.min(NYM, budget)) {
-        const sx = r[k + 1][0] - r[k][0], sy = r[k + 1][1] - r[k][1], sl = Math.hypot(sx, sy);
-        if (sl < 1e-9) { k++; t = 0; continue; }
-        const need = stepU - carry;
-        if ((1 - t) * sl >= need) { t += need / sl; carry = 0; ax.push(r[k][0] + sx * t); ay.push(r[k][1] + sy * t); }
-        else { carry += (1 - t) * sl; k++; t = 0; }
-      }
-      const NY = ax.length;
-      if (NY < 20) continue;
-      budget -= NY;
-      // smoothed normals of the axis
-      const nxA = new Float32Array(NY), nyA = new Float32Array(NY);
-      for (let y = 0; y < NY; y++) {
-        const y0 = Math.max(0, y - 3), y1 = Math.min(NY - 1, y + 3);
-        const tx = ax[y1] - ax[y0], ty = ay[y1] - ay[y0], tl = Math.hypot(tx, ty) || 1;
-        nxA[y] = -ty / tl; nyA[y] = tx / tl;
-      }
-      // initial bed (in units of the valley drop per row): down-valley slope, weak confinement toward the plain
-      // edges, random roughness of a few tenths of a row-drop
-      for (let y = 0; y < NY; y++)
-        for (let x = 0; x < NX; x++) {
-          const e = (x - (NX - 1) / 2) / (NX / 2);
-          h[y * NX + x] = 0.3 * (NY - y) + 0.6 * e * e * e * e + (rng() - 0.5);
-        }
-      const K = 3, Cs = 0.05;
-      // one routing pass (rows top → bottom); with sed, Exner bed change from the flux divergence
-      const route = (sed, inflow) => {
-        Qw.fill(0, 0, NX * NY); dh.fill(0, 0, NX * NY);
-        for (let x = 0; x < NX; x++) Qw[x] = inflow[x];
-        for (let y = 0; y < NY - 1; y++) {
-          const row = y * NX;
-          for (let x = 0; x < NX; x++) {
-            const i = row + x, q = Qw[i];
-            if (q < 1e-7) continue;
-            const hi = h[i], j = i + NX;
-            const sl = x > 0 ? (hi - h[j - 1]) * 0.7071 : 0, sc = hi - h[j], sr = x < NX - 1 ? (hi - h[j + 1]) * 0.7071 : 0;
-            const wl = sl > 0 ? Math.sqrt(sl) : 0, wc = sc > 0 ? Math.sqrt(sc) : 0, wr = sr > 0 ? Math.sqrt(sr) : 0, sw = wl + wc + wr;
-            if (sw <= 0) { Qw[j] += q; continue; }
-            const ql = (q * wl) / sw, qc = (q * wc) / sw, qr = (q * wr) / sw;
-            Qw[j - (x > 0 ? 1 : 0)] += x > 0 ? ql : 0; Qw[j] += qc; if (x < NX - 1) Qw[j + 1] += qr;
-            if (!sed) continue;
-            // Murray & Paola rule: Qs = K (Q·S + C·S)^m, m = 2.5 (strongly non-linear → flow splitting deposits)
-            let t;
-            if (ql > 0) { t = Math.max(0, (ql + Cs) * sl); t = K * t * t * Math.sqrt(t); dh[i] -= t; dh[j - 1] += t; }
-            if (qc > 0) { t = Math.max(0, (qc + Cs) * sc); t = K * t * t * Math.sqrt(t); dh[i] -= t; dh[j] += t; }
-            if (qr > 0) { t = Math.max(0, (qr + Cs) * sr); t = K * t * t * Math.sqrt(t); dh[i] -= t; dh[j + 1] += t; }
-          }
-        }
-      };
-      const inflow = new Float32Array(NX);
-      const setInflow = () => {
-        // the reach is fed across the middle third of the plain with fluctuating shares (unsteady supply)
-        inflow.fill(0);
-        let tot = 0;
-        for (let x = (NX / 3) | 0; x < ((2 * NX) / 3) | 0; x++) { inflow[x] = 0.3 + rng(); tot += inflow[x]; }
-        for (let x = 0; x < NX; x++) inflow[x] /= tot;
-      };
-      for (let it = 0; it < T; it++) {
-        setInflow();
-        route(true, inflow);
-        for (let x = 0; x < NX; x++) { dh[x] = 0; dh[(NY - 1) * NX + x] = 0; } // graded in- and outflow rows
-        for (let i = NX; i < (NY - 1) * NX; i++) h[i] += dh[i];
-      }
-      setInflow();
-      route(false, inflow);
-      // channels: discharge averaged along the flow (±3 rows, ±1 column) → 2 = main threads (≥ 15 %),
-      // 1 = secondary anabranches (≥ 7 %); the dry cells of the plain between them are bars
-      const wet = new Uint8Array(NX * NY);
-      let threads = 0;
-      for (let y = 0; y < NY; y++) {
-        let inRun = false;
-        for (let x = 0; x < NX; x++) {
-          let sm = 0, cw = 0;
-          for (let d = -3; d <= 3; d++) {
-            const yy = y + d;
-            if (yy < 0 || yy >= NY) continue;
-            for (let e = -1; e <= 1; e++) { const xx = x + e; if (xx < 0 || xx >= NX) continue; const w8 = e ? 0.5 : 1; sm += Qw[yy * NX + xx] * w8; cw += w8; }
-          }
-          const v = (sm / cw) * 2; // (normalised to the 1-cell share of the ±1 column window)
-          const lv = v >= 0.15 ? 2 : v >= 0.07 ? 1 : 0;
-          wet[y * NX + x] = lv;
-          if (lv === 2 && !inRun) threads++;
-          inRun = lv === 2;
-        }
-      }
-      for (let q = cd.a; q <= Math.min(k, cd.b); q++) r[q][4] = 2 + out.length; // points drawn by this braid plain
-      out.push({ ax: Float32Array.from(ax), ay: Float32Array.from(ay), nx: nxA, ny: nyA, NX, NY, c: c / kmU, Bw: Bw / kmU, W, wet, threads: threads / NY });
-    }
-    for (const r of rivers) for (const p of r) if (p[4] === 1) p[4] = 0; // flagged but not simulated: ordinary channel
-    return out;
-  }
-
-  // Delta networks — reduced-complexity DeltaRCM (Liang, Voller & Paola 2015) on a local grid at each main mouth
-  // (order ≥ 3, W ≥ 30 m, not wave-dominated; at most 5). Grid 48 × 48 cells covering ≈ 2.6× the delta radius,
-  // axis = river direction, shoreline at row 10. Bed η from the base relief (m), inlet channel h0 deep.
-  // Per iteration: water parcels walk from the inlet to neighbouring wet cells with probability
-  // ∝ depth · max(0, d̂·F) / distance, F = 0.25·seaward + 0.75·previous step (inertia), sideways steps kept at a small weight; their visits give the unit
-  // discharge. Sediment parcels walk the same way and deposit where the flow velocity (≈ discharge / depth) falls
-  // below the deposition threshold (mouth bars, levees, lobes) and erode where it exceeds the erosion
-  // threshold. Bars that reach the surface block the water, which splits around them → bifurcating distributaries
-  // and bird-foot / fan lobes. The final water pass records parcel transitions; links used by ≥ 4 % of the parcels
-  // form the distributary network (width ∝ √share). New land also raises the base relief where it covers a cell.
-  function deltaRCM(D, rivers) {
-    const { km } = D, kmU = km * 1000, H = D.H, out = [];
-    const NG = 48, IV0 = 10, T = 18, NP = 56;
-    const rng = Lab.RNG(D.seed ^ 0xde17c);
-    const cands = [];
-    for (const r of rivers) {
-      const n = r.length, e = r[n - 1];
-      if (n < 8 || e[3] < 3 || e[2] < 30) continue;
-      const xi = Math.round(e[0]), yi = Math.round(e[1]);
-      if (xi < 3 || yi < 3 || xi >= GW - 3 || yi >= GH - 3 || H[yi * GW + xi] > 0) continue;
-      cands.push(r);
-    }
-    cands.sort((a, b) => b[b.length - 1][2] - a[a.length - 1][2]);
-    const eta = new Float32Array(NG * NG), qw = new Float32Array(NG * NG), base = new Float32Array(NG * NG);
-    const used = [];
-    for (const r of cands) {
-      if (out.length >= 5) break;
-      const n = r.length, e = r[n - 1], W = e[2];
-      // shoreline crossing on the base relief
-      let k = n - 1;
-      while (k > 0 && samp(H, GW, GH, r[k][0], r[k][1]) <= 0) k--;
-      if (k <= 2 || k >= n - 1) continue; // (the channel must actually cross the shoreline)
-      let lo = 0, hi = 1;
-      const A = r[k], B = r[k + 1];
-      for (let q = 0; q < 8; q++) { const m = (lo + hi) / 2; if (samp(H, GW, GH, A[0] + (B[0] - A[0]) * m, A[1] + (B[1] - A[1]) * m) > 0) lo = m; else hi = m; }
-      const mx = A[0] + (B[0] - A[0]) * lo, my = A[1] + (B[1] - A[1]) * lo;
-      if (used.some(([ux, uy]) => Math.hypot(ux - mx, uy - my) < 6)) continue;
-      const P = r[Math.max(0, k - 6)];
-      let dx = mx - P[0], dy = my - P[1];
-      const dl = Math.hypot(dx, dy) || 1; dx /= dl; dy /= dl;
-      const xi = clamp(Math.round(mx), 0, GW - 1), yi = clamp(Math.round(my), 0, GH - 1);
-      let ex = 0, sed = 0;
-      for (let oy = -2; oy <= 2; oy++) for (let ox = -2; ox <= 2; ox++) { const j = clamp(yi + oy, 0, GH - 1) * GW + clamp(xi + ox, 0, GW - 1); ex = Math.max(ex, D.expo[j] || 0); sed = Math.max(sed, D.mouthSed[j]); }
-      if (ex > 0.6) continue; // wave-dominated: no delta (an estuary or a cuspate mouth instead)
-      const rd = Math.min(40000, 70 * W * (1 - 0.65 * ex) * (0.6 + 0.4 * smooth(0, 0.04, sed)));
-      const c = Math.max(2.6 * rd, 30 * W) / NG, cu = c / kmU; // local cell (m, base units)
-      used.push([mx, my]);
-      const px = -dy, py = dx;
-      const toB = (iu, iv) => [mx + dx * (iv - IV0) * cu + px * (iu - NG / 2) * cu, my + dy * (iv - IV0) * cu + py * (iu - NG / 2) * cu];
-      const h0 = clamp(0.6 * Math.pow(W, 0.45), 2, 15), hw = Math.max(1, Math.round((0.5 * W) / c));
-      for (let iv = 0; iv < NG; iv++)
-        for (let iu = 0; iu < NG; iu++) {
-          const [bx, by] = toB(iu, iv), j = iv * NG + iu;
-          let z = samp(H, GW, GH, bx, by) * ZU;
-          if (z < 0) z = Math.max(z, -80);
-          if (iv <= IV0 + 1 && Math.abs(iu - NG / 2) <= hw) z = Math.min(z, -h0); // inlet channel
-          eta[j] = z; base[j] = z;
-        }
-      const depth = (j) => Math.max(0, -eta[j]);
-      const NB = [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [-1, 1], [1, -1], [-1, -1]];
-      const wts = new Float32Array(8);
-      // one parcel walk: visit(j, from) per step; returns at the domain edge / open deep water
-      const walk = (visit, gamma) => {
-        let iu = NG / 2 + Math.round((rng() * 2 - 1) * hw), iv = IV0 - 1, fx = 0, fy = 1;
-        for (let st = 0; st < NG * 2; st++) {
-          const j = iv * NG + iu;
-          let sw = 0;
-          for (let q = 0; q < 8; q++) {
-            const uu = iu + NB[q][0], vv = iv + NB[q][1];
-            wts[q] = 0;
-            if (uu < 0 || vv < 0 || uu >= NG || vv >= NG) continue;
-            const dpt = depth(vv * NG + uu);
-            if (dpt < 0.1) continue;
-            const dd = q < 4 ? 1 : 1.4142, ux = NB[q][0] / dd, uy = NB[q][1] / dd;
-            const Fx = (1 - gamma) * fx, Fy = gamma + (1 - gamma) * fy, Fl = Math.hypot(Fx, Fy) || 1;
-            const cosv = (ux * Fx + uy * Fy) / Fl;
-            if (cosv < -0.2) continue; // no backward steps; sideways ones keep a small weight (lateral spreading)
-            wts[q] = (dpt * (Math.max(0, cosv) + 0.12)) / dd; sw += wts[q];
-          }
-          if (sw <= 0) return;
-          let t = rng() * sw, q = 0;
-          for (; q < 7; q++) { t -= wts[q]; if (t <= 0) break; }
-          const nu = iu + NB[q][0], nv = iv + NB[q][1], j2 = nv * NG + nu;
-          if (visit(j, j2) === false) return;
-          const dd = q < 4 ? 1 : 1.4142;
-          fx = NB[q][0] / dd; fy = NB[q][1] / dd;
-          iu = nu; iv = nv;
-          if (iu <= 0 || iv >= NG - 1 || iu >= NG - 1 || eta[j2] < -3.5 * h0 - 20) return;
-        }
-      };
-      const Uin = 1 / ((2 * hw + 1) * (h0 + 0.5));
-      // sediment volume per iteration: the delta fills ≈ half a disc of radius rd to the shelf depth around it
-      let shelf = 0, ns = 0;
-      for (let j = 0; j < NG * NG; j++) if (eta[j] < 0) { shelf += Math.min(-eta[j], 40); ns++; }
-      shelf = ns ? shelf / ns : 10;
-      const Vit = (0.5 * Math.PI * rd * rd * (shelf + 0.8)) / T / (c * c); // in cell-area · m
-      for (let it = 0; it < T; it++) {
-        qw.fill(0);
-        for (let p = 0; p < NP; p++) walk((j, j2) => { qw[j2] += 1 / NP; }, 0.25);
-        const vp = Vit / NP;
-        for (let p = 0; p < NP; p++) {
-          // sand (60 %) settles where the jet slows; mud (40 %) only in slack water but over the whole lobe
-          const mud = p % 5 < 2;
-          let load = vp;
-          walk((j, j2) => {
-            const dpt = depth(j2), U = qw[j2] / (dpt + 0.5);
-            if (mud ? U < 0.15 * Uin : U < 0.5 * Uin) { const dep = Math.min(load * (mud ? 0.2 : 0.35), dpt + 0.8); eta[j2] += dep; load -= dep; }
-            else if (!mud && U > 1.6 * Uin && j2 > (IV0 + 1) * NG) { const er = Math.min(0.15 * vp, 0.5); eta[j2] -= er; load += er; }
-            return load > vp * 0.02;
-          }, 0.25);
-        }
-        for (let j = 0; j < NG * NG; j++) if (eta[j] > 0.8) eta[j] = 0.8;
-      }
-      // final water pass → transitions (distributary links)
-      const links = new Map();
-      qw.fill(0);
-      const NF = 180;
-      for (let p = 0; p < NF; p++) walk((j, j2) => { qw[j2] += 1 / NF; const key = j * 4096 + j2; links.set(key, (links.get(key) || 0) + 1); }, 0.25);
-      const L = [];
-      for (const [key, cnt] of links) if (cnt >= NF * 0.04) { const j = Math.floor(key / 4096), j2 = key % 4096; L.push(j % NG, (j / NG) | 0, j2 % NG, (j2 / NG) | 0, cnt / NF); }
-      // land / bars of the delta (cells, local), and feedback to the base relief
-      const land = new Uint8Array(NG * NG);
-      const cov = new Map();
-      for (let j = 0; j < NG * NG; j++) {
-        const iv = (j / NG) | 0;
-        land[j] = eta[j] > 0 && base[j] <= 0 ? 2 : eta[j] <= 0 && eta[j] > -1.2 && eta[j] > base[j] + 0.3 ? 1 : 0; // 2 = new land, 1 = bar
-        const [bx, by] = toB(j % NG, iv), bi = clamp(Math.round(by), 0, GH - 1) * GW + clamp(Math.round(bx), 0, GW - 1);
-        const cv = cov.get(bi) || [0, 0];
-        cv[0]++; if (land[j] === 2 && base[j] <= 0) cv[1]++;
-        cov.set(bi, cv);
-      }
-      for (const [bi, [a, b2]] of cov) if (b2 / a > 0.5 && H[bi] <= 0) { H[bi] = 0.0008; D.delta[bi] = 1; }
-      out.push({ mx, my, dx, dy, cu, NG, IV0, W, land, eta: Float32Array.from(eta), links: Float32Array.from(L), h0 });
-    }
-    return out;
-  }
-
-  // Delta plains: at the mouth of every large river (order ≥ 3, W ≥ 30 m) the low ground (< 24 m) within a radius
-  // that grows with the channel size and the sediment load — and shrinks on wave-exposed coasts, where longshore drift
-  // removes the load — is a delta plain built of distributary deposits (lowered to ≤ 12 m, flat, wet).
-  function deltaPlains(D, rivers, land, lake) {
-    const { H, km } = D, cellM = km * 1000, delta = D.delta;
-    for (const r of rivers) {
-      const e = r[r.length - 1], W = e[2], o = e[3];
-      if (o < 3 || W < 30) continue;
-      const xi = Math.round(e[0]), yi = Math.round(e[1]);
-      if (xi < 3 || yi < 3 || xi >= GW - 3 || yi >= GH - 3) continue;
-      let sea = false, sed = 0, ex = 0;
-      for (let dy = -2; dy <= 2; dy++)
-        for (let dx = -2; dx <= 2; dx++) {
-          const j = (yi + dy) * GW + xi + dx;
-          if (!land[j] && !lake[j]) { sea = true; ex = Math.max(ex, D.expo[j] || 0); }
-          sed = Math.max(sed, D.mouthSed[j]);
-        }
-      if (!sea) continue;
-      const rd = Math.min(40000, 70 * W * (1 - 0.65 * clamp(ex, 0, 1)) * (0.6 + 0.4 * smooth(0, 0.04, sed))); // m
-      const rc = rd / cellM;
-      if (rc < 0.6) continue;
-      const R = Math.ceil(rc) + 1;
-      for (let dy = -R; dy <= R; dy++)
-        for (let dx = -R; dx <= R; dx++) {
-          const x = xi + dx, y = yi + dy;
-          if (x < 0 || y < 0 || x >= GW || y >= GH) continue;
-          const j = y * GW + x, d = Math.hypot(dx, dy);
-          if (!land[j] || lake[j] || H[j] > 0.006 || d > Math.max(rc, 0.75)) continue;
-          delta[j] = 1;
-          H[j] = Math.min(H[j], 0.0008 + 0.0022 * (d / Math.max(rc, 1)));
-        }
-    }
-  }
-
-  // Coastal dunes: sand from the beach blown inland by onshore wind (exposure) builds a dune ridge a few hundred
-  // metres to ~3 km wide; the low ground right behind it is ponded (back-dune swamp, lagoon margins).
-  function coastalDunes(D, land, lake) {
-    const { H, km } = D, cellM = km * 1000;
-    const beach = D.beach, sea = new Uint8Array(N);
-    for (let i = 0; i < N; i++) sea[i] = !land[i] && !lake[i] ? 1 : 0;
-    const Ds = Lab.distField(sea, GW, GH);
-    const bs = blur(beach, GW, GH, clamp(Math.round(1.5 / km), 1, 6), 1), ex = D.expo;
-    const dune = new Float32Array(N), back = new Uint8Array(N);
-    for (let i = 0; i < N; i++) {
-      if (!land[i] || lake[i] || D.cliff[i] > 0.3 || bs[i] < 0.05) continue;
-      const wd = (500 + 2600 * smooth(0.1, 0.5, ex[i])) * clamp(bs[i] * 2.5, 0, 1); // dune belt width (m)
-      const d = (Ds[i] - 0.5) * cellM; // distance of the cell centre from the shoreline
-      if (H[i] >= 0.03) continue;
-      if (d < Math.max(wd, cellM * 0.5)) {
-        // belt narrower than a cell → partial coverage of the coastal cell
-        const v = wd >= cellM ? smooth(0, 0.3 * wd, d + 0.15 * wd) * smooth(wd, 0.6 * wd, d) : clamp(wd / cellM, 0.15, 1);
-        dune[i] = v; H[i] += 0.0025 * v;
-      } else if (d < wd + Math.max(1800, cellM) && H[i] < 0.007) back[i] = 1;
-    }
-    D.dune = blur(dune, GW, GH, 1, 1); D.backDune = back;
-  }
-  function hydrology(D) {
-    const { H, rng, km } = D, area = km * km;
-    // runoff Q = P − AET (Turc–Pike), AET = P / √(1 + (P/PET)²)
-    const Q = new Float32Array(N), PET = new Float32Array(N), wq = new Float32Array(N);
-    for (let i = 0; i < N; i++) {
-      let pet = 0;
-      for (let m = 0; m < MONTHS; m++) pet += petM(D.Ts[m][i]);
-      PET[i] = pet;
-      const P = D.Pann[i];
-      Q[i] = pet < 1 ? P : P - P / Math.sqrt(1 + (P / pet) * (P / pet));
-      wq[i] = clamp(Q[i] / 600, 0.15, 2); // runoff-weighted contributing cells (effective drainage area)
-    }
-    D.PET = PET; D.Q = Q;
-    const R0 = fluvial(D, wq);
-    gradients(D);
-    drownValleys(D);
-    waveExposure(D);
-    buildDeltas(D, R0.rec);
-    seaCliffs(D);
-    spitsAndLagoons(D);
-    gradients(D);
-    // ---- final routing on the finished relief
-    const land0 = new Uint8Array(N);
-    for (let i = 0; i < N; i++) land0[i] = H[i] > 0 ? 1 : 0;
-    const F = pfFill(H, GW, GH, outletsOf(H), 1e-6);
-    const lake = new Uint8Array(N), zl = new Float32Array(N); // zl: lake water surface (spill level), H units
+    for (let i = 0; i < n; i++) if (expo[i] > 0) cliff[i] = clamp(expo[i] * smooth(12, 90, z[i]) * (0.4 + R[i]), 0, 1);
+    // rias: post-glacial transgression drowns rocky valleys with little sediment
     {
-      const cand = new Uint8Array(N);
-      for (let i = 0; i < N; i++) if (land0[i] && F[i] - H[i] > 0.008) cand[i] = 1;
-      const seen = new Uint8Array(N), comps = [];
-      const minC = clamp(Math.round(1.5 / area), 6, 40);
-      for (let i = 0; i < N; i++) {
-        if (!cand[i] || seen[i]) continue;
-        const comp = [i];
-        seen[i] = 1;
-        for (let h = 0; h < comp.length; h++)
-          for (const o of NB8) { const j = comp[h] + o; if (inb(comp[h], j) && cand[j] && !seen[j]) { seen[j] = 1; comp.push(j); } }
-        if (comp.length >= minC) comps.push(comp);
+      const localMax = blur(z.map((v) => Math.max(0, v)), GW, GH, Math.max(1, Math.round(8 / dxk)), 1);
+      const q = []; const seen = new Uint8Array(n);
+      for (let i = 0; i < n; i++) if (ocean[i]) q.push(i);
+      const Aria = Math.max(6 * cellA, 20);
+      let qh = 0, lim = Math.round(25 / dxk) + 1;
+      const depth = new Uint16Array(n);
+      while (qh < q.length) {
+        const i = q[qh++], x = i % GW, y = (i / GW) | 0;
+        for (let d = 0; d < 8; d += 2) {
+          const xx = x + NB8X[d], yy = y + NB8Y[d];
+          if (xx < 0 || yy < 0 || xx >= GW || yy >= GH) continue;
+          const j = yy * GW + xx;
+          if (seen[j] || ocean[j] || z[j] > 60 || A[j] < Aria || localMax[j] < 250 || sed[j] > 4 || depth[i] >= lim) continue;
+          seen[j] = 1; depth[j] = depth[i] + 1; ria[j] = 1; q.push(j);
+        }
       }
-      comps.sort((a, b) => b.length - a.length);
-      for (const comp of comps.slice(0, 8)) {
-        let p = 0, e = 0;
-        for (const j of comp) { p += D.Pann[j]; e += PET[j]; }
-        const ai = p / Math.max(1, e), salt = ai < 0.3; // endorheic & arid → salt pan
-        // water balance of a closed basin: the lake grows only until evaporation from its surface balances the
-        // inflow, so in dry climates it covers just the lowest part of the depression (the rest is a dry flat)
-        const keep = Math.max(minC, Math.round(comp.length * clamp(1.3 * ai - 0.15, 0.08, 1)));
-        if (keep < comp.length) comp.sort((a, b) => H[a] - H[b]);
-        // water surface z_lake: the spill point (Priority-Flood level F of the depression) for an overflowing lake;
-        // a closed-basin lake that fills only part of its depression stands at the level of its highest wet cell
-        let zs = 0;
-        if (keep >= comp.length) { for (const j of comp) zs = Math.max(zs, F[j]); }
-        else for (let k = 0; k < keep; k++) zs = Math.max(zs, H[comp[k]] + 0.0008);
-        for (let k = 0; k < Math.min(keep, comp.length); k++) { lake[comp[k]] = salt ? 2 : 1; zl[comp[k]] = zs; }
+      for (let i = 0; i < n; i++) if (ria[i]) z[i] = -3 - 0.25 * (60 - z[i]);
+      oceanBFS(z, GW, GH, ocean); exposure();
+    }
+    // longshore drift (CERC: Q ∝ H_b^2.5 sin 2α) builds barrier bars on gentle sandy shelves → lagoons behind them
+    {
+      const dOff = new Uint16Array(n).fill(65535), q = [];
+      for (let i = 0; i < n; i++) if (!ocean[i]) { dOff[i] = 0; q.push(i); }
+      for (let qh = 0; qh < q.length; qh++) {
+        const i = q[qh], x = i % GW, y = (i / GW) | 0;
+        for (let d = 0; d < 8; d += 2) { const xx = x + NB8X[d], yy = y + NB8Y[d]; if (xx < 0 || yy < 0 || xx >= GW || yy >= GH) continue; const j = yy * GW + xx; if (dOff[j] > dOff[i] + 1) { dOff[j] = dOff[i] + 1; q.push(j); } }
+      }
+      const supply = blur(Float32Array.from(sedFlux, (v, i) => (ocean[i] ? Math.min(v, 50 * cellA) : 0)), GW, GH, Math.max(2, Math.round(30 / dxk)), 1);
+      const expoS = blur(expo, GW, GH, 2, 1);
+      const bw = Math.max(2, Math.min(4, Math.round(1.5 / dxk)));
+      for (let i = 0; i < n; i++) {
+        if (!ocean[i] || dOff[i] !== bw || z[i] < -14) continue;
+        const Hb = expoS[i] * 3, drift = Math.pow(Hb, 2.5) * 0.5; // sin 2α ≈ 1/2 on average along a curved shore
+        if (supply[i] * drift > 0.02 * cellA && nzH.n2((i % GW) * 0.05, ((i / GW) | 0) * 0.05) > -0.2) barrier[i] = 1;
+      }
+      for (let i = 0; i < n; i++) if (barrier[i]) z[i] = 1.5;
+    }
+    oceanBFS(z, GW, GH, ocean);
+    const lagoon = new Uint8Array(n);
+    for (let i = 0; i < n; i++) if (z[i] <= 0 && !ocean[i]) {
+      // enclosed sea-level water behind a barrier (only small enclosures next to a barrier count as lagoons)
+      const x = i % GW, y = (i / GW) | 0;
+      let nb = false;
+      for (let r = 1; r <= 4 && !nb; r++) for (let d = 0; d < 8; d++) { const xx = x + NB8X[d] * r, yy = y + NB8Y[d] * r; if (xx >= 0 && yy >= 0 && xx < GW && yy < GH && barrier[yy * GW + xx]) { nb = true; break; } }
+      if (nb) lagoon[i] = 1;
+    }
+    // coastal dunes: onshore winds on sandy, exposed shores
+    for (let i = 0; i < n; i++) if (!ocean[i] && z[i] > 0 && z[i] < 40 && (expo[i] > 0.3 || barrier[i])) {
+      const x = i % GW, y = (i / GW) | 0, Wn = wAt(x, y, 6), wl = Math.hypot(Wn[0], Wn[1]);
+      dune[i] = clamp((expo[i] - 0.25) * 2 + (barrier[i] ? 0.6 : 0), 0, 1) * smooth(2, 7, wl) * (1 - R[i] * 0.6);
+    }
+    for (let i = 0; i < n; i++) if (dune[i] > 0) z[i] += dune[i] * (6 + 10 * (0.5 + 0.5 * nzH.n2((i % GW) * 0.7, ((i / GW) | 0) * 0.7)));
+
+    /* ---- 4. lakes: Priority-Flood spill heights = z_lake; water balance decides open (fresh) or closed (salt) ---- */
+    oceanBFS(z, GW, GH, ocean, lagoon);
+    for (let i = 0; i < n; i++) if (lagoon[i]) ocean[i] = 1; // lagoons are sea-level outlets
+    const Fs = priorityFlood(z, GW, GH, ocean, 0, new Float32Array(n), heap, order);
+    // provisional accumulation of runoff on the filled surface (D8 on Fs with ε routing below)
+    const Fr0 = priorityFlood(z, GW, GH, ocean, 0.01, new Float32Array(n), heap, order);
+    for (let i = 0; i < n; i++) { rec[i] = -1; }
+    for (let i = 0; i < n; i++) {
+      if (ocean[i]) continue;
+      const x = i % GW, y = (i / GW) | 0; let bs = 0;
+      for (let d = 0; d < 8; d++) { const xx = x + NB8X[d], yy = y + NB8Y[d]; if (xx < 0 || yy < 0 || xx >= GW || yy >= GH) continue; const j = yy * GW + xx, s = (Fr0[i] - Fr0[j]) / NB8D[d]; if (s > bs) { bs = s; rec[i] = j; } }
+    }
+    for (let i = 0; i < n; i++) Qc[i] = Qyr[i] * m3s;
+    for (let k = n - 1; k >= 0; k--) { const i = order[k], r = rec[i]; if (r >= 0) Qc[r] += Qc[i]; }
+    const lakeId = new Int32Array(n).fill(-1), lakes = [];
+    {
+      const minDepth = 15, minCells = Math.max(5, Math.ceil(4 / cellA)), cand = [];
+      const stack = new Int32Array(n);
+      for (let s0 = 0; s0 < n; s0++) {
+        if (lakeId[s0] !== -1 || Fs[s0] - z[s0] <= 0.05 || ocean[s0]) continue;
+        // flood the depression component (cells with Fs > z sharing the same spill height)
+        const comp = [], lev = Fs[s0]; let sp = 0; stack[sp++] = s0; lakeId[s0] = -2;
+        let maxD = 0;
+        while (sp) {
+          const i = stack[--sp]; comp.push(i); maxD = Math.max(maxD, lev - z[i]);
+          const x = i % GW, y = (i / GW) | 0;
+          for (let d = 0; d < 8; d++) { const xx = x + NB8X[d], yy = y + NB8Y[d]; if (xx < 0 || yy < 0 || xx >= GW || yy >= GH) continue; const j = yy * GW + xx; if (lakeId[j] === -1 && !ocean[j] && Fs[j] - z[j] > 0.05 && Math.abs(Fs[j] - lev) < 0.5) { lakeId[j] = -2; stack[sp++] = j; } }
+        }
+        if (maxD < minDepth || comp.length < minCells) { for (const i of comp) { lakeId[i] = -3; sed[i] += Fs[i] - z[i]; z[i] = Fs[i]; } continue; } // small pits fill with sediment
+        cand.push({ comp, lev, maxD });
+      }
+      // keep the largest basins (area × depth); the rest are filled by sediment
+      cand.sort((a, b) => Math.sqrt(b.comp.length) * b.maxD - Math.sqrt(a.comp.length) * a.maxD);
+      let landC = 0, lakeC = 0;
+      for (let i = 0; i < n; i++) if (!ocean[i]) landC++;
+      for (let ci = 0; ci < cand.length; ci++) {
+        const { comp, lev } = cand[ci];
+        lakeC += comp.length;
+        if (ci >= 30 || (ci >= 3 && lakeC > 0.012 * landC)) { for (const i of comp) { lakeId[i] = -3; sed[i] += Fs[i] - z[i]; z[i] = Fs[i]; } continue; }
+          // water balance: equilibrium area A_eq = Q_in / (E − P); the inflow is the largest accumulation in the basin
+          let qin = 0, ev = 0, pr = 0;
+          for (const i of comp) { qin = Math.max(qin, Qc[i]); ev += PETyr[i]; pr += Pyr[i]; }
+          ev /= comp.length; pr /= comp.length;
+          const Aeq = (qin * 31557600) / Math.max(1, (ev - pr) / 1000) / 1e6; // km²
+          comp.sort((a, b) => z[a] - z[b]);
+          let zl = lev, closed = false;
+          if (ev > pr && Aeq < comp.length * cellA) {
+            closed = true;
+            const k = clamp(Math.floor(Aeq / cellA), 1, comp.length - 1);
+            zl = Math.min(lev, z[comp[k]] + 0.5);
+          }
+          const id = lakes.length, cells = [];
+          for (const i of comp) {
+            if (z[i] < zl - 0.3) { lakeId[i] = id; cells.push(i); } else lakeId[i] = -3;
+          }
+          if (!cells.length) continue;
+          lakes.push({ id, z_lake: zl, closed, salt: closed && pr / Math.max(ev, 1) < 0.6, cells: cells.length, depthMax: zl - z[comp[0]], spill: lev });
       }
     }
-    for (let i = 0; i < N; i++) if (D.lagoon[i]) lake[i] = 3;
-    const Dn = dinf(F, GW, GH, (i) => land0[i] === 1);
-    const { rec } = dinfMain(Dn, GW, N);
-    const ord = F.order;
-    const A = new Float32Array(N), acc = new Float32Array(N), QS = 1e3 / 3.156e7;
-    for (let q = ord.length - 1; q >= 0; q--) {
-      const i = ord[q];
-      if (!land0[i]) continue;
-      A[i] += area; acc[i] += Q[i] * QS * area * 1e6 / 1e6; // m³/s from Q (mm/yr) over area km²
-      const a = Dn.r1[i], b = Dn.r2[i], f = Dn.w1[i];
-      if (a >= 0 && land0[a]) { A[a] += A[i] * f; acc[a] += acc[i] * f; }
-      if (b >= 0 && land0[b]) { A[b] += A[i] * (1 - f); acc[b] += acc[i] * (1 - f); }
+    return { z, ocean, lagoon, barrier, lakeId, lakes, sed, sedFlux, Pyr, PETyr, Qyr, expo, cliff, dune, ria, m3s, wAt, heap, order, A };
+  }
+
+  /* ---- Murray & Paola (1994) cellular braided river on a local strip (rows along the reach, cols across) ---- */
+  function braidStrip(nR, nC, S, rngB) {
+    const bed = new Float32Array(nR * nC), q = new Float32Array(nR * nC), flux = new Float32Array(nR * nC);
+    for (let r = 0; r < nR; r++) for (let c = 0; c < nC; c++) bed[r * nC + c] = -r * S + (rngB() - 0.5) * S * 0.8;
+    const c0 = nC >> 1;
+    for (let it = 0; it < 36; it++) {
+      q.fill(0);
+      q[c0] = 0.5; q[c0 - 1] = 0.25; q[c0 + 1] = 0.25;
+      for (let r = 0; r < nR - 1; r++) {
+        for (let c = 0; c < nC; c++) {
+          const w = q[r * nC + c];
+          if (w <= 1e-4) continue;
+          const b0 = bed[r * nC + c];
+          let s0 = 0, s1 = 0, s2 = 0;
+          if (c > 0) s0 = Math.sqrt(Math.max(0, b0 - bed[(r + 1) * nC + c - 1]) / Math.SQRT2);
+          s1 = Math.sqrt(Math.max(0, b0 - bed[(r + 1) * nC + c]));
+          if (c < nC - 1) s2 = Math.sqrt(Math.max(0, b0 - bed[(r + 1) * nC + c + 1]) / Math.SQRT2);
+          const t = s0 + s1 + s2 || 1;
+          if (c > 0) q[(r + 1) * nC + c - 1] += (w * s0) / t;
+          q[(r + 1) * nC + c] += (w * (s0 + s1 + s2 ? s1 : 1)) / t;
+          if (c < nC - 1) q[(r + 1) * nC + c + 1] += (w * s2) / t;
+        }
+        // sediment flux ∝ (q·s − θ)^1.5 ; erosion where it diverges, lateral transport (bank collapse)
+        for (let c = 0; c < nC; c++) {
+          const i = r * nC + c, j = (r + 1) * nC + c, sl = Math.max(0, bed[i] - bed[j]);
+          const qsOut = Math.pow(Math.max(0, q[i] * sl / S - 0.08), 1.5) * S * 0.12;
+          bed[i] -= qsOut; bed[j] += qsOut * 0.92;
+        }
+        for (let c = 1; c < nC - 1; c++) { const i = (r + 1) * nC + c, l = bed[i - 1] - bed[i], rr = bed[i + 1] - bed[i]; bed[i] += 0.05 * (l + rr); }
+      }
+      for (let k = 0; k < nR * nC; k++) flux[k] = flux[k] * 0.6 + q[k] * 0.4;
     }
-    // rivers: the top ~1.3 % of land cells by discharge
-    const landIdx = [];
-    for (let i = 0; i < N; i++) if (land0[i] && !lake[i]) landIdx.push(i);
-    const accs = Float32Array.from(landIdx, (i) => acc[i]).sort();
-    const Fth = Math.max(0.05, accs[Math.floor(accs.length * 0.987)] || 1);
-    D.Fth = Fth;
-    const RV = new Float32Array(N);
-    for (const i of landIdx) if (acc[i] >= Fth) RV[i] = acc[i] / Fth;
-    // Strahler order on the river network (sources first)
-    const strahler = new Uint8Array(N), maxUp = new Uint8Array(N), cntUp = new Uint8Array(N);
-    const netT = Fth * 0.04, inNet = (i) => land0[i] && !lake[i] && acc[i] >= netT;
-    for (let q = ord.length - 1; q >= 0; q--) {
-      const i = ord[q];
-      if (!inNet(i)) continue;
-      const o = maxUp[i] ? (cntUp[i] >= 2 ? maxUp[i] + 1 : maxUp[i]) : 1;
-      strahler[i] = Math.min(9, o);
-      const r = rec[i];
-      if (r >= 0 && inNet(r)) { if (o > maxUp[r]) { maxUp[r] = o; cntUp[r] = 1; } else if (o === maxUp[r]) cntUp[r]++; }
+    return flux;
+  }
+
+  /* ---- reduced-complexity DeltaRCM (Liang, Voller & Paola 2015): water / sediment parcels on a local grid ---- */
+  function deltaRCM(bed0, w, h, ix, iy, dirx, diry, rngD, iters) {
+    const bed = Float32Array.from(bed0), flux = new Float32Array(w * h), tmp = new Float32Array(w * h);
+    const DX = [1, 1, 0, -1, -1, -1, 0, 1], DY = [0, 1, 1, 1, 0, -1, -1, -1];
+    const wt = new Float32Array(8);
+    for (let it = 0; it < iters; it++) {
+      tmp.fill(0);
+      for (let p = 0; p < 40; p++) {
+        let x = ix, y = iy, px = dirx, py = diry;
+        for (let st = 0; st < w + h; st++) {
+          const i = y * w + x;
+          tmp[i] += 1;
+          let tot = 0;
+          for (let d = 0; d < 8; d++) {
+            const xx = x + DX[d], yy = y + DY[d];
+            if (xx < 0 || yy < 0 || xx >= w || yy >= h) { wt[d] = 0; continue; }
+            const dep = Math.max(0.05, -bed[yy * w + xx] + 0.3), dl = d & 1 ? Math.SQRT2 : 1;
+            const dir = (DX[d] * px + DY[d] * py) / dl;
+            wt[d] = dir > 0 ? Math.pow(dep, 1) * (0.3 + dir * dir) / dl : 0;
+            tot += wt[d];
+          }
+          if (tot <= 0) break;
+          let r = rngD() * tot, d = 0;
+          while (d < 7 && r > wt[d]) { r -= wt[d]; d++; }
+          const nx = x + DX[d], ny = y + DY[d];
+          px = 0.7 * px + 0.3 * DX[d]; py = 0.7 * py + 0.3 * DY[d];
+          const pl = Math.hypot(px, py) || 1; px /= pl; py /= pl;
+          x = nx; y = ny;
+          if (bed[y * w + x] < -6) break; // reached open water: the parcel spreads
+        }
+      }
+      // sediment: deposit where the flow spreads (low flux), scour where it concentrates (channels)
+      for (let i = 0; i < w * h; i++) {
+        flux[i] = flux[i] * 0.7 + tmp[i] * 0.3;
+        const f = tmp[i] / 40;
+        if (f > 0.02) bed[i] += f > 0.35 ? -0.08 * f : 0.22 * f * (bed[i] < 0.6 ? 1 : 0.1);
+      }
     }
-    // water cells keep H ≤ 0 (the hydrology's "water" test); in a lake H is the depth below its own surface
-    // z_lake (≥ 3 m, at most 300 m), so the lake bed lies at z_lake + H — never dropped to sea level
-    for (let i = 0; i < N; i++) {
-      if (!lake[i]) continue;
-      if (lake[i] === 3) { H[i] = Math.min(H[i], -0.002); zl[i] = 0; continue; } // lagoons: sea level
-      H[i] = -clamp(zl[i] - H[i], 0.0008, 0.075);
+    return { bed, flux };
+  }
+
+  function layer3(seed, L0, L1, L2, rng) {
+    const G = L0.gridMeta, dx = G.dx_m, dxk = dx / 1000, cellA = dxk * dxk, n = N;
+    const H = hydroLandforms(seed, L0, L1, L2);
+    const { z, ocean, lagoon, lakeId, lakes, sed, sedFlux, Pyr, PETyr, Qyr, expo, m3s, wAt, heap, order } = H;
+    const rngR = Lab.RNG(seed + 41);
+
+    /* ---- 5. routing surface (lakes at their water level) and D∞ accumulation of A (km²) and Q (m³/s) ---- */
+    const surf = Float32Array.from(z);
+    for (let i = 0; i < n; i++) if (lakeId[i] >= 0) surf[i] = lakes[lakeId[i]].z_lake;
+    const sink = new Uint8Array(n);
+    for (let i = 0; i < n; i++) sink[i] = ocean[i] || lagoon[i] ? 1 : 0;
+    const Fr = priorityFlood(surf, GW, GH, sink, 0.01, new Float32Array(n), heap, order);
+    const r1 = new Int32Array(n), r2 = new Int32Array(n), p1 = new Float32Array(n), flow_dir = new Float32Array(n), sl = new Float32Array(n);
+    dinf(Fr, GW, GH, dx, sink, r1, r2, p1, flow_dir, sl);
+    const flow_acc = new Float32Array(n), Q = new Float32Array(n);
+    for (let i = 0; i < n; i++) {
+      flow_acc[i] = cellA;
+      Q[i] = lakeId[i] >= 0 ? ((Pyr[i] - PETyr[i]) * m3s) : Qyr[i] * m3s; // lakes lose (E − P) over their surface
     }
-    D.zl = zl;
-    const land = new Uint8Array(N);
-    for (let i = 0; i < N; i++) land[i] = H[i] > 0 ? 1 : 0;
-    D.land = land;
-    // ---- vector rivers: trace from heads, Catmull-Rom smoothing, width W = 5 √Q (m) ∝ A^0.5, meanders
-    const up = new Uint8Array(N);
-    for (let i = 0; i < N; i++) if (RV[i] && rec[i] >= 0 && RV[rec[i]]) up[rec[i]]++;
-    const raw = [], mouths = [], confl = [];
-    for (let i = 0; i < N; i++) if (RV[i] && up[i] >= 2) confl.push(i);
+    for (let k = n - 1; k >= 0; k--) {
+      const i = order[k];
+      if (sink[i]) continue;
+      const q = Math.max(0, Q[i]), a = flow_acc[i];
+      if (r1[i] >= 0) { flow_acc[r1[i]] += a * p1[i]; Q[r1[i]] += q * p1[i]; }
+      if (r2[i] >= 0) { flow_acc[r2[i]] += a * (1 - p1[i]); Q[r2[i]] += q * (1 - p1[i]); }
+    }
+    for (let i = 0; i < n; i++) if (Q[i] < 0) Q[i] = 0;
+    for (const L of lakes) { L.outQ = 0; }
+    // closed (endorheic) lakes have no outflow: their accumulation stops there
+    const dOut = new Float32Array(n);
+    for (let k = 0; k < n; k++) { const i = order[k], r = r1[i]; dOut[i] = r >= 0 && !sink[i] ? dOut[r] + dxk : 0; }
+
+    /* ---- 6. river graph: D∞ sub-cell stream lines from channel heads, merging at confluences ---- */
+    const Amin = Math.max(30, 22 * cellA);
+    const isHead = new Uint8Array(n), hasUp = new Uint8Array(n);
+    for (let i = 0; i < n; i++) if (flow_acc[i] >= Amin && !sink[i] && r1[i] >= 0) hasUp[r1[i]] = 1;
     const heads = [];
-    for (let i = 0; i < N; i++) if (RV[i] && !up[i]) heads.push(i);
-    heads.sort((a, b) => F[b] - F[a]);
-    // channel width, Finnegan et al. (2005): W = k Q^(3/8) S^(-3/16) — at equal discharge a channel is narrow
-    // where steep (bedrock gorge) and wide where gentle (alluvial plain); k ≈ 6 calibrates W(1000 m³/s, S=1e-4)
-    // ≈ 450 m. S is the reach-averaged channel slope (blurred so single cells do not make it jump)
-    const Sr = blur(Float32Array.from(D.SL, (v) => v * D.kz), GW, GH, 1, 2);
-    // channel width: hydraulic geometry W = a·Q^b·S^c with the downstream exponent b = 0.5 (Leopold & Maddock 1953)
-    // instead of Finnegan's 3/8 and c = −0.2 → a wider spread between trunk streams and small tributaries
-    const Wof = (i) => Math.min(2500, 4.6 * Math.pow(Math.max(0.05, acc[i]), 0.5) * Math.pow(clamp(Sr[i], 1e-4, 0.5), -0.2));
-    // vector rivers = streamlines of the D∞ flow field from every channel head (highest first). A line ends at the
-    // sea (one point past the shore, clipped exactly at render time), passes through lakes along the dominant
-    // receivers, or joins the first river that already occupies the cell it enters (confluence vertex shared).
-    const ownX = new Float32Array(N).fill(-1), ownY = new Float32Array(N);
-    const VX = Dn.vx, VY = Dn.vy;
-    // valley-scale sinuosity on plains: a smooth sub-cell displacement field (≤ 0.34 cell, fading on slopes)
-    // warps the streamline geometry; it is a function of position only, so joining rivers still coincide
-    const jn = Lab.Noise(D.seed ^ 0x5151);
-    const warp = (x, y) => {
-      const a = 0.34 * smooth(0.03, 0.006, samp(D.SL, GW, GH, x, y) * D.kz);
-      return a > 0 ? [x + a * jn.n2(x * 0.3 + 3.3, y * 0.3), y + a * jn.n2(x * 0.3, y * 0.3 - 7.1)] : [x, y];
-    };
-    for (const h of heads) {
-      if (ownX[h] >= 0) continue;
-      let seg = [], qa = acc[h], so = strahler[h] || 1, last = h, done = false;
-      let x = h % GW, y = (h / GW) | 0;
-      for (let pass = 0; pass < 40 && !done; pass++) {
-        const stop = (c) => c < 0 || c >= N || !land[c] || lake[c] || (ownX[c] >= 0 && c !== last && seg.length > 0);
-        const push = (px, py, c) => {
-          qa = Math.max(qa, acc[c]); so = Math.max(so, strahler[c] || 1);
-          const [qx, qy] = warp(px, py);
-          if (ownX[c] < 0) { ownX[c] = qx; ownY[c] = qy; }
-          last = c;
-          seg.push([qx, qy, Wof(c) * Math.pow(Math.max(qa, 0.05) / Math.max(acc[c], 0.05), 0.5), so, 0]);
-        };
-        const c = streamline(x, y, GW, GH, VX, VY, rec, stop, push, 6000);
-        if (c < 0 || c >= N) { done = true; break; }
-        if (ownX[c] >= 0 && land[c] && !lake[c]) { // confluence: end on the existing channel's vertex
-          seg.push([ownX[c], ownY[c], seg.length ? seg[seg.length - 1][2] : Wof(c), so, 1]);
-          done = true;
-        } else if (!land[c] && !lake[c]) { // the sea: one point past the shoreline
-          const e = seg.length ? seg[seg.length - 1] : [x, y, Wof(last), so], e0 = seg.length > 2 ? seg[seg.length - 3] : e;
-          // continue one cell along the last flow direction (the render clips it exactly at the shoreline)
-          let ux = e[0] - e0[0], uy = e[1] - e0[1];
-          const ul = Math.hypot(ux, uy);
-          if (ul < 1e-6) { ux = (c % GW) - e[0]; uy = ((c / GW) | 0) - e[1]; } else { ux /= ul; uy /= ul; }
-          seg.push([e[0] + ux * 1.2, e[1] + uy * 1.2, e[2], so, 0]);
-          mouths.push({ i: last, j: c, f: RV[last], seg });
-          done = true;
-        } else { // a lake: close this run, follow the dominant receivers across it, restart on the far shore
-          if (seg.length > 1) raw.push(seg);
-          seg = [];
-          let k = c, g = 0;
-          while (k >= 0 && lake[k] && g++ < 4000) k = rec[k];
-          if (k < 0 || !land[k] || ownX[k] >= 0) { done = true; seg = []; break; }
-          x = k % GW; y = (k / GW) | 0; last = -1;
+    for (let i = 0; i < n; i++) if (flow_acc[i] >= Amin && !hasUp[i] && !sink[i] && lakeId[i] < 0) { isHead[i] = 1; heads.push(i); }
+    // open lakes: a river leaves from the outlet (the highest-discharge rim cell that drains away from the lake)
+    for (const L of lakes) {
+      if (L.closed) continue;
+      let best = -1, bq = 0;
+      for (let i = 0; i < n; i++) {
+        if (lakeId[i] !== L.id) continue;
+        const r = r1[i];
+        if (r >= 0 && lakeId[r] !== L.id && Q[r] > bq) { bq = Q[r]; best = r; }
+      }
+      if (best >= 0 && flow_acc[best] >= Amin * 0.5 && !sink[best]) { heads.push(best); L.outlet = best; L.outQ = bq; }
+    }
+    heads.sort((a, b) => dOut[b] - dOut[a]);
+    const owner = new Int32Array(n).fill(-1), ownV = new Int32Array(n).fill(-1);
+    const rivers = [];
+    const vx = new Float32Array(n), vy = new Float32Array(n);
+    for (let i = 0; i < n; i++) { if (r1[i] < 0 || sink[i]) continue; vx[i] = Math.cos(flow_dir[i]); vy[i] = -Math.sin(flow_dir[i]); }
+    const zAt = (x, y) => samp(z, GW, GH, x, y);
+    for (const h0 of heads) {
+      if (owner[h0] >= 0) continue;
+      const id = rivers.length, xs = [], ys = [];
+      let x = h0 % GW, y = (h0 / GW) | 0, mouth = 'edge', joinTo = -1, joinV = -1, lake = -1, cell = h0, same = 0;
+      for (let st = 0; st < 6 * (GW + GH); st++) {
+        const cx = clamp(Math.round(x), 0, GW - 1), cy = clamp(Math.round(y), 0, GH - 1), i = cy * GW + cx;
+        if (sink[i]) {
+          // coastline crossing: bisect between the last vertex and here on z_topo (= 0)
+          if (xs.length) { let ax = xs[xs.length - 1], ay = ys[ys.length - 1], bx = x, by = y; for (let k = 0; k < 8; k++) { const mx = (ax + bx) / 2, my = (ay + by) / 2; if (zAt(mx, my) > 0) { ax = mx; ay = my; } else { bx = mx; by = my; } } xs.push(bx); ys.push(by); }
+          mouth = 'sea'; break;
+        }
+        if (lakeId[i] >= 0 && st > 0) { mouth = 'lake'; lake = lakeId[i]; xs.push(x); ys.push(y); break; }
+        if (owner[i] >= 0 && owner[i] !== id) { mouth = 'join'; joinTo = owner[i]; joinV = ownV[i]; const R = rivers[joinTo]; xs.push(R.x[joinV]); ys.push(R.y[joinV]); break; }
+        if (owner[i] < 0) { owner[i] = id; ownV[i] = xs.length; }
+        xs.push(x); ys.push(y);
+        if (i === cell) same++; else { same = 0; cell = i; }
+        // D∞ stream line: bilinear flow vector; fall back to the main receiver when stalled or climbing
+        let ux = samp(vx, GW, GH, x, y), uy = samp(vy, GW, GH, x, y);
+        const ul = Math.hypot(ux, uy);
+        let nx2, ny2;
+        if (ul < 0.3 || same > 3) { const r = r1[i]; if (r < 0) break; nx2 = r % GW; ny2 = (r / GW) | 0; same = 0; }
+        else { nx2 = x + (ux / ul) * 0.5; ny2 = y + (uy / ul) * 0.5; }
+        const j = clamp(Math.round(ny2), 0, GH - 1) * GW + clamp(Math.round(nx2), 0, GW - 1);
+        if (j !== i && Fr[j] > Fr[i] + 0.05 && !sink[j]) { const r = r1[i]; if (r < 0) break; nx2 = r % GW; ny2 = (r / GW) | 0; }
+        if (nx2 < 0 || ny2 < 0 || nx2 > GW - 1 || ny2 > GH - 1) { mouth = 'edge'; break; }
+        x = nx2; y = ny2;
+      }
+      if (xs.length < 3) { for (let k = 0; k < n; k++) if (owner[k] === id) owner[k] = -1; continue; }
+      rivers.push({ id, x: Float32Array.from(xs), y: Float32Array.from(ys), n: xs.length, mouth, joinTo, joinV, lake, src: lakes.find((L) => L.outlet === h0) ? 'lake' : 'head' });
+    }
+
+    /* ---- 7. per-vertex hydraulics: A, Q (non-decreasing), slope, Finnegan width, depth, Strahler order ---- */
+    const cellOf = (x, y) => clamp(Math.round(y), 0, GH - 1) * GW + clamp(Math.round(x), 0, GW - 1);
+    for (const R of rivers) {
+      const m = R.n;
+      R.A = new Float32Array(m); R.Q = new Float32Array(m); R.S = new Float32Array(m); R.W = new Float32Array(m); R.h = new Float32Array(m);
+      R.zb = new Float32Array(m); R.zw = new Float32Array(m); R.ord = new Uint8Array(m); R.s = new Float32Array(m);
+      let a = 0, q = 0;
+      for (let k = 0; k < m; k++) {
+        const i = cellOf(R.x[k], R.y[k]);
+        if (!sink[i]) { a = Math.max(a, flow_acc[i]); q = Math.max(q, Q[i]); }
+        R.A[k] = a; R.Q[k] = q;
+        R.s[k] = k ? R.s[k - 1] + Math.hypot(R.x[k] - R.x[k - 1], R.y[k] - R.y[k - 1]) * dx : 0;
+      }
+      for (let k = 0; k < m; k++) {
+        const k0 = Math.max(0, k - 4), k1 = Math.min(m - 1, k + 4), d = Math.max(dx * 0.5, R.s[k1] - R.s[k0]);
+        const S = clamp((samp(Fr, GW, GH, R.x[k0], R.y[k0]) - samp(Fr, GW, GH, R.x[k1], R.y[k1])) / d, 1e-5, 0.3);
+        R.S[k] = S;
+        const Qk = Math.max(0.02, R.Q[k]);
+        R.W[k] = 4.3 * Math.pow(Qk, 0.42) * Math.pow(S, -0.22);       // Finnegan et al. (2005), widened dispersion
+        R.h[k] = Math.max(0.3, 0.27 * Math.pow(Qk, 0.39));             // Leopold & Maddock (1953)
+      }
+    }
+    // Strahler order: tributaries (traced later) first
+    const joinsOf = rivers.map(() => []);
+    for (const R of rivers) if (R.mouth === 'join') joinsOf[R.joinTo].push(R);
+    const ordEnd = new Uint8Array(rivers.length);
+    for (let r = rivers.length - 1; r >= 0; r--) {
+      const R = rivers[r], js = joinsOf[r].slice().sort((a, b) => a.joinV - b.joinV);
+      let cur = 1, jk = 0;
+      if (R.src === 'lake') { const L = lakes.find((l) => l.outlet === cellOf(R.x[0], R.y[0])); cur = L && L.inOrd ? L.inOrd : 1; }
+      for (let k = 0; k < R.n; k++) {
+        while (jk < js.length && js[jk].joinV <= k) { const o = ordEnd[js[jk].id]; cur = o === cur ? cur + 1 : Math.max(cur, o); jk++; }
+        R.ord[k] = cur;
+      }
+      ordEnd[r] = cur;
+      if (R.mouth === 'lake' && lakes[R.lake]) lakes[R.lake].inOrd = Math.max(lakes[R.lake].inOrd || 0, cur);
+    }
+
+    /* ---- 8. river mouths: up to five DeltaRCM deltas (low wave energy, high sediment), Savenije estuaries elsewhere ---- */
+    const seaRivers = rivers.filter((R) => R.mouth === 'sea' && R.Q[R.n - 1] > 1);
+    const cand = seaRivers.map((R) => {
+      const i = cellOf(R.x[R.n - 1], R.y[R.n - 1]), e = expo[cellOf(R.x[Math.max(0, R.n - 2)], R.y[Math.max(0, R.n - 2)])] || 0.3;
+      return { R, e, score: R.Q[R.n - 1] * (1 + sedFlux[i] / (cellA * 50)) * (1 - e) };
+    }).filter((c) => c.e < 0.45 && c.R.Q[c.R.n - 1] > 30).sort((a, b) => b.score - a.score).slice(0, 5);
+    const deltas = [];
+    for (const c of cand) {
+      const R = c.R, k = R.n - 1, Wm = R.W[k];
+      const Ld = clamp(70 * Wm, 3000, G.L_map_km * 1000 * 0.16);      // delta extent (m)
+      const res = 72, cs = Ld / res / dx;                                // local cell in base cells
+      let dxr = R.x[k] - R.x[Math.max(0, k - 6)], dyr = R.y[k] - R.y[Math.max(0, k - 6)];
+      const dl = Math.hypot(dxr, dyr) || 1; dxr /= dl; dyr /= dl;
+      const x0 = R.x[k] - (res * cs) / 2 + dxr * res * cs * 0.32, y0 = R.y[k] - (res * cs) / 2 + dyr * res * cs * 0.32;
+      const bed0 = new Float32Array(res * res);
+      for (let yy = 0; yy < res; yy++) for (let xx = 0; xx < res; xx++) bed0[yy * res + xx] = zAt(x0 + (xx + 0.5) * cs, y0 + (yy + 0.5) * cs);
+      const ix = clamp(Math.round((R.x[k] - x0) / cs - 0.5), 1, res - 2), iy = clamp(Math.round((R.y[k] - y0) / cs - 0.5), 1, res - 2);
+      const out = deltaRCM(bed0, res, res, ix, iy, dxr, dyr, Lab.RNG(seed + 51 + deltas.length), 46);
+      const chan = new Uint8Array(res * res), land = new Uint8Array(res * res);
+      let fm = 0; for (let i = 0; i < res * res; i++) fm = Math.max(fm, out.flux[i]);
+      for (let i = 0; i < res * res; i++) { land[i] = out.bed[i] > 0.25 ? 1 : 0; chan[i] = out.flux[i] > fm * 0.12 && out.bed[i] < 1.2 ? 1 : 0; }
+      deltas.push({ river: R.id, x0, y0, cs, w: res, h: res, bed: out.bed, chan, land, Q: R.Q[k], W: Wm });
+      R.delta = deltas.length - 1;
+      // the delta platform becomes land in z_topo (cell-average of the local land fraction)
+      for (let yy = Math.floor(y0); yy <= Math.ceil(y0 + res * cs); yy++) for (let xx = Math.floor(x0); xx <= Math.ceil(x0 + res * cs); xx++) {
+        if (xx < 0 || yy < 0 || xx >= GW || yy >= GH) continue;
+        let lf = 0, cnt = 0;
+        for (let sy = 0; sy < 3; sy++) for (let sx = 0; sx < 3; sx++) {
+          const lx = Math.floor((xx - 0.5 + (sx + 0.5) / 3 - x0) / cs), ly = Math.floor((yy - 0.5 + (sy + 0.5) / 3 - y0) / cs);
+          if (lx < 0 || ly < 0 || lx >= res || ly >= res) continue;
+          cnt++; lf += land[ly * res + lx];
+        }
+        if (cnt && lf / cnt > 0.5 && z[yy * GW + xx] < 0.8) { const i = yy * GW + xx; sed[i] += 0.8 - z[i]; z[i] = 0.8; }
+      }
+    }
+    // Savenije (2005) exponential estuary funnel W(x) = W_r + (W_m − W_r)·exp(−x / L_b) on the other sea mouths
+    for (const R of seaRivers) {
+      if (R.delta !== undefined) continue;
+      const k = R.n - 1, e = expo[cellOf(R.x[Math.max(0, k - 1)], R.y[Math.max(0, k - 1)])] || 0.3;
+      const Wr = R.W[k], tid = clamp(1 - 0.8 * e, 0.2, 1) * rngR.range(0.6, 1.2);
+      const Wm = Math.min(25000, Wr * (2 + 6 * tid)), Lb = clamp(3 * Wm, 2000, 80000);
+      if (Wm < 2 * Wr) continue;
+      R.estuary = { Wr, Wm, Lb };
+      for (let j = k; j >= 0; j--) {
+        const xd = R.s[k] - R.s[j];
+        if (xd > 4 * Lb) break;
+        R.W[j] = Math.max(R.W[j], Wr + (Wm - Wr) * Math.exp(-xd / Lb));
+      }
+    }
+
+    /* ---- 9. braided reaches (Leopold & Wolman 1957 criterion S > 0.0125·Q^−0.44) → Murray–Paola strips ---- */
+    const braids = [];
+    let braidRows = 0;
+    for (const R of rivers) {
+      let k0 = -1;
+      for (let k = 0; k <= R.n; k++) {
+        const ok = k < R.n && R.W[k] > 15 && R.S[k] > 0.0125 * Math.pow(Math.max(1, R.Q[k]), -0.44) && R.S[k] < 0.02 && sed[cellOf(R.x[k], R.y[k])] > 0.5 && !R.estuary;
+        if (ok && k0 < 0) k0 = k;
+        if (!ok && k0 >= 0) {
+          const len = k - k0;
+          if (len >= 8 && braidRows + len < 1400) {
+            const nC = 12, flux = braidStrip(len, nC, Math.max(1e-4, R.S[k0]) * dx * 0.5, Lab.RNG(seed + 61 + braids.length));
+            braids.push({ river: R.id, v0: k0, v1: k - 1, nC, flux, hw: 1.6 }); // strip half-width = 1.6 W
+            braidRows += len;
+          }
+          k0 = -1;
         }
       }
-      if (seg.length > 1) raw.push(seg);
     }
-    D.dinf = Dn;
-    const mrng = Lab.RNG(D.seed ^ 0x0b0b), oxbows = [];
-    // streamline points are half a cell apart: keep every 4th (≈ 2 cells) plus ends and confluences, then Catmull-Rom
-    const dec = (r) => r.filter((p, q) => q === 0 || q === r.length - 1 || q % 4 === 0 || p[4]).map((p) => [p[0], p[1], p[2], p[3]]);
-    // along-channel smoothing of the width (5-point window; W only grows downstream at confluences)
-    for (const r of raw) {
-      const w0 = r.map((p) => p[2]);
-      for (let q = 0; q < r.length; q++) { let a = 0, c = 0; for (let k = -2; k <= 2; k++) { const t = q + k; if (t >= 0 && t < r.length) { a += w0[t]; c++; } } r[q][2] = a / c; }
-      for (let q = 1; q < r.length; q++) r[q][2] = Math.max(r[q][2], r[q - 1][2] * 0.97);
+
+    /* ---- 10. meanders (sine-generated curves, Langbein & Leopold 1966) and cut-off ox-bows on gentle reaches ---- */
+    const oxbows = [];
+    for (const R of rivers) {
+      const m = R.n;
+      if (m < 6) continue;
+      let any = false;
+      for (let k = 0; k < m; k++) if (R.S[k] < 8e-4 && R.W[k] > 10) { any = true; break; }
+      if (!any) continue;
+      // resample to ≤ λ/8 spacing where meandering
+      const X = [], Y = [], keep = [];
+      for (let k = 0; k < m - 1; k++) {
+        const segm = (R.s[k + 1] - R.s[k]), lam = 11 * R.W[k], sub = R.S[k] < 8e-4 ? clamp(Math.ceil(segm / (lam / 8)), 1, 8) : 1;
+        for (let t = 0; t < sub; t++) { X.push(lerp(R.x[k], R.x[k + 1], t / sub)); Y.push(lerp(R.y[k], R.y[k + 1], t / sub)); keep.push(k + t / sub); }
+      }
+      X.push(R.x[m - 1]); Y.push(R.y[m - 1]); keep.push(m - 1);
+      const M = X.length, nX = new Float32Array(M), nY = new Float32Array(M);
+      let ph = rngR() * 6.28, acc = 0, lastCrest = -99;
+      for (let k = 0; k < M; k++) {
+        const kf = keep[k], k0 = Math.floor(kf), t = kf - k0, kk = Math.min(m - 1, k0 + 1);
+        const W = lerp(R.W[k0], R.W[kk], t), S = lerp(R.S[k0], R.S[kk], t);
+        const a = Math.max(0, Math.max(0, kk - 2) - 0) >= 0 ? 1.3 * W * smooth(8e-4, 2e-4, S) * smooth(0, 3, k) * smooth(0, 3, M - 1 - k) : 0;
+        const ka = Math.max(0, k - 2), kb = Math.min(M - 1, k + 2);
+        let tx = X[kb] - X[ka], ty = Y[kb] - Y[ka]; const tl = Math.hypot(tx, ty) || 1; tx /= tl; ty /= tl;
+        if (k) acc += Math.hypot(X[k] - X[k - 1], Y[k] - Y[k - 1]) * dx;
+        const lam = 11 * Math.max(W, 1), arg = (2 * Math.PI * acc) / lam + ph;
+        const off = (a * Math.sin(arg)) / dx;
+        nX[k] = X[k] - ty * off; nY[k] = Y[k] + tx * off;
+        // ox-bow: a cut-off loop beside a well-developed bend (crest of the sine)
+        if (a > 40 && Math.cos(arg) < -0.97 && k - lastCrest > 6 && rngR() < 0.18 && oxbows.length < 160) {
+          lastCrest = k;
+          const side = Math.sign(Math.sin(arg)) || 1, cx = nX[k] - ty * side * (a * 1.6) / dx, cy = nY[k] + tx * side * (a * 1.6) / dx, rr = (lam / 4.5) / dx, pts = [];
+          const a0 = Math.atan2(-tx * side, ty * side);
+          for (let q = 0; q <= 12; q++) { const an = a0 - 1.9 + (3.8 * q) / 12; pts.push(cx + Math.cos(an) * rr, cy + Math.sin(an) * rr); }
+          oxbows.push({ river: R.id, pts, W });
+        }
+      }
+      // re-index the per-vertex attributes onto the resampled polyline
+      const re = (arr, T) => { const o = new T(M); for (let k = 0; k < M; k++) { const kf = keep[k], k0 = Math.floor(kf), kk = Math.min(m - 1, k0 + 1); o[k] = T === Uint8Array ? arr[k0] : lerp(arr[k0], arr[kk], kf - k0); } return o; };
+      const map = new Int32Array(m); { let j = 0; for (let k = 0; k < M; k++) if (keep[k] === Math.floor(keep[k])) map[keep[k]] = k, j++; }
+      for (const key of ['A', 'Q', 'S', 'W', 'h', 's']) R[key] = re(R[key], Float32Array);
+      R.ord = re(R.ord, Uint8Array); R.zb = new Float32Array(M); R.zw = new Float32Array(M);
+      R.x = nX; R.y = nY; R.n = M; R.vmap = map;
     }
-    // drop fragments shorter than 1.5 cells that join nothing (restart stubs on lake shores / flats)
-    const plen = (r) => { let L = 0; for (let k = 1; k < r.length; k++) L += Math.hypot(r[k][0] - r[k - 1][0], r[k][1] - r[k - 1][1]); return L; };
-    const axes = raw.filter((r) => plen(r) >= 1.5).map((r) => catmull(dec(r), 4));
-    markBraids(D, axes, acc); // braided reaches are decided and simulated on the smooth axis, before meandering
-    D.braids = braidPlains(D, axes);
-    const rivers = axes.map((r) => meander(D, r, mrng, oxbows));
-    D.oxbows = oxbows.filter((o) => { const j = Math.round(o.pts[9][1]) * GW + Math.round(o.pts[9][0]); return j >= 0 && j < N && land[j]; });
-    riverCorridors(D, rivers, land, lake);
-    deltaPlains(D, rivers, land, lake);
-    D.deltas = deltaRCM(D, rivers);
-    // estuaries (Savenije 2005): every sea mouth without a DeltaRCM delta gets an exponential funnel
-    //   W(x) = W_r + (W_m − W_r)·exp(−x / L_b), W_m = 2.9 W_r, L_b = 0.3 L_e, L_e = max(6 km, 25 W_r)
-    // used for the drawn channel and carved below sea level where the detail grid resolves it
-    D.estuaries = [];
-    for (let ri = 0; ri < rivers.length; ri++) {
-      const r = rivers[ri], n = r.length, e = r[n - 1];
-      if (n < 3 || (e[3] < 2 && e[2] < 25)) continue;
-      if (samp(D.H, GW, GH, e[0], e[1]) > 0) continue; // ends in a lake or at the map edge
-      // distance to the mouth along the channel (base cells), measured from the shoreline crossing (the traced
-      // line itself runs on past the coast into the sea)
-      const ce = new Float32Array(n);
-      for (let k = n - 2; k >= 0; k--) ce[k] = ce[k + 1] + Math.hypot(r[k + 1][0] - r[k][0], r[k + 1][1] - r[k][1]);
-      let ks = n - 1;
-      while (ks > 0 && samp(D.H, GW, GH, r[ks][0], r[ks][1]) <= 0) ks--;
-      const c0 = ce[ks];
-      for (let k = 0; k < n; k++) ce[k] = Math.max(0, ce[k] - c0);
-      r.ce = ce;
-      if (D.deltas.some((d) => Math.hypot(d.mx - e[0], d.my - e[1]) < 4)) continue;
-      D.estuaries.push({ ri, x: e[0], y: e[1], W: e[2], Le: Math.max(6000, 25 * e[2]) });
+    // keep join indices / braid ranges valid after resampling
+    for (const R of rivers) if (R.mouth === 'join' && rivers[R.joinTo].vmap) { R.joinV = rivers[R.joinTo].vmap[R.joinV]; R.x[R.n - 1] = rivers[R.joinTo].x[R.joinV]; R.y[R.n - 1] = rivers[R.joinTo].y[R.joinV]; }
+    for (const B of braids) { const R = rivers[B.river]; if (R.vmap) { B.v0 = R.vmap[B.v0]; B.v1 = R.vmap[B.v1]; } }
+    for (const R of rivers) delete R.vmap;
+
+    /* ---- 11. bed and water levels along each river; mouths reach −2…−10 m so the river meets the sea at z_water = 0 ---- */
+    const done = new Uint8Array(rivers.length);
+    const solve = (R) => {
+      if (done[R.id]) return; done[R.id] = 1;
+      if (R.mouth === 'join') solve(rivers[R.joinTo]);
+      const m = R.n;
+      let zb = 1e9;
+      for (let k = 0; k < m; k++) { zb = Math.min(zb, samp(Fr, GW, GH, R.x[k], R.y[k]) - R.h[k]); R.zb[k] = zb; }
+      if (R.mouth === 'sea') {
+        const Wr = R.estuary ? R.estuary.Wr : R.W[m - 1], hm = clamp(R.h[m - 1] + 2, 2, 10), Lm = Math.max(3000, 20 * Wr);
+        for (let k = m - 1; k >= 0; k--) {
+          const d = R.s[m - 1] - R.s[k];
+          if (d > Lm) break;
+          const t = d / Lm;
+          R.zb[k] = Math.min(R.zb[k], lerp(-hm, R.zb[k], t * t * (3 - 2 * t)) );
+        }
+        R.zb[m - 1] = -hm;
+      } else if (R.mouth === 'lake' && lakes[R.lake]) {
+        const zl = lakes[R.lake].z_lake;
+        for (let k = 0; k < m; k++) R.zb[k] = Math.max(R.zb[k], zl - R.h[k] - 0.5) ;
+        R.zb[m - 1] = zl - R.h[m - 1] - 1;
+      } else if (R.mouth === 'join') {
+        const P = rivers[R.joinTo], zj = P.zb[R.joinV] + P.h[R.joinV] - R.h[m - 1];
+        const L = Math.max(2 * dx, 10 * R.W[m - 1]);
+        for (let k = m - 1; k >= 0; k--) { const d = R.s[m - 1] - R.s[k]; if (d > L) break; const t = d / L; R.zb[k] = lerp(Math.min(zj, R.zb[k]), R.zb[k], t); }
+      }
+      for (let k = 1; k < m; k++) R.zb[k] = Math.min(R.zb[k], R.zb[k - 1]); // monotone downstream
+      for (let k = 0; k < m; k++) R.zw[k] = Math.max(0, R.zb[k] + R.h[k]);
+    };
+    for (const R of rivers) solve(R);
+
+    /* ---- 12. carve z_topo: channel (cell-average by W/Δx), widened valley floor B = W(3 + 22f) ---- */
+    const water_type = new Uint8Array(n), z_water = new Float32Array(n).fill(NaN), rW = new Float32Array(n), rZw = new Float32Array(n).fill(NaN), rDist = new Float32Array(n).fill(1e9);
+    const floodB = new Float32Array(n);
+    for (const R of rivers) {
+      for (let k = 0; k < R.n; k++) {
+        const W = R.W[k], f = smooth(2e-3, 2e-4, R.S[k]), B = W * (3 + 22 * f), zw = R.zw[k], zb = R.zb[k];
+        const rad = Math.min(12, (B / 2 + W) / dx + 0.75), x0 = R.x[k], y0 = R.y[k];
+        for (let yy = Math.max(0, Math.floor(y0 - rad)); yy <= Math.min(GH - 1, Math.ceil(y0 + rad)); yy++)
+          for (let xx = Math.max(0, Math.floor(x0 - rad)); xx <= Math.min(GW - 1, Math.ceil(x0 + rad)); xx++) {
+            const i = yy * GW + xx, d = Math.hypot(xx - x0, yy - y0) * dx;
+            if (d < rDist[i]) { rDist[i] = d; rW[i] = W; rZw[i] = zw; floodB[i] = B; }
+            if (sink[i] || lakeId[i] >= 0) continue;
+            const cov = clamp((W / 2 + dx / 2 - d) / dx, 0, 1) * Math.min(1, W / dx); // channel share of the cell
+            if (cov > 0) { const zc = lerp(z[i], zb, cov); if (zc < z[i]) { z[i] = zc; } }
+            if (f > 0.15 && d < B / 2 && z[i] > zw + 1.5) { // valley-floor plain: relax toward the flood level
+              const k2 = f * smooth(B / 2, B / 4, d) * smooth(zw + 60, zw + 4, z[i]);
+              z[i] = lerp(z[i], zw + 1.5, k2 * 0.8);
+            }
+            if (W >= 0.6 * dx && d < W / 2 + dx * 0.35) { water_type[i] = WT.RIVER; z_water[i] = zw; z[i] = Math.min(z[i], zb); }
+          }
+      }
     }
-    bakeRivers(D, rivers, land, lake);
-    gradients(D);
-    // ---- wetlands: deltas, floodplains, lagoon and lake margins
-    const WET = new Float32Array(N);
-    for (let i = 0; i < N; i++) if (D.delta[i] && land[i]) WET[i] = 0.85;
-    const fpl = blur(Float32Array.from(RV, (r, i) => (r > 3 && D.SL[i] * D.kz < 0.01 ? 1 : 0)), GW, GH, clamp(Math.round(3.5 / km), 1, 6), 1);
-    for (let i = 0; i < N; i++) if (land[i] && H[i] < 0.03) WET[i] = Math.max(WET[i], smooth(0.12, 0.45, fpl[i]) * 0.6);
-    for (let i = 0; i < N; i++) if (D.fp[i] === 4) WET[i] = Math.max(WET[i], 0.75); else if (D.fp[i] === 2) WET[i] = Math.max(WET[i], 0.25);
+
+    /* ---- 13. unified water surface z_water / water_type ---- */
+    // remaining land below sea level stays land unless connected to the open sea; river cells keep their own level
+    oceanBFS(z, GW, GH, ocean, water_type);
+    for (let i = 0; i < n; i++) {
+      if (water_type[i] === WT.RIVER) continue;
+      if (lakeId[i] >= 0) { const L = lakes[lakeId[i]]; water_type[i] = L.salt ? WT.SALT : WT.LAKE; z_water[i] = L.z_lake; continue; }
+      if (lagoon[i] && z[i] <= 0) { water_type[i] = WT.LAGOON; z_water[i] = 0; continue; }
+      if (ocean[i]) { water_type[i] = WT.SEA; z_water[i] = 0; continue; }
+      if (z[i] <= 0 && !ocean[i]) z[i] = 0.5; // isolated sub-sea-level pockets on land are dry ground
+    }
+    for (let i = 0; i < n; i++) if (water_type[i] === WT.LAND && z[i] < 0.5) z[i] = 0.5;
+
+    /* ---- 14. slope / aspect (Horn 1981) ---- */
+    const slope = new Float32Array(n), aspect = new Float32Array(n);
+    for (let y = 0; y < GH; y++) for (let x = 0; x < GW; x++) {
+      const at = (xx, yy) => z[clamp(yy, 0, GH - 1) * GW + clamp(xx, 0, GW - 1)];
+      const gx = ((at(x + 1, y - 1) + 2 * at(x + 1, y) + at(x + 1, y + 1)) - (at(x - 1, y - 1) + 2 * at(x - 1, y) + at(x - 1, y + 1))) / (8 * dx);
+      const gyS = ((at(x - 1, y + 1) + 2 * at(x, y + 1) + at(x + 1, y + 1)) - (at(x - 1, y - 1) + 2 * at(x, y - 1) + at(x + 1, y - 1))) / (8 * dx);
+      const i = y * GW + x;
+      slope[i] = Math.atan(Math.hypot(gx, gyS));
+      let as = Math.atan2(-gx, gyS); if (as < 0) as += 2 * Math.PI; // downslope azimuth from north, clockwise
+      aspect[i] = as;
+    }
+
+    /* ---- 15. soil moisture supply S (mm/yr) from channels A_seep(W)·exp(−d / L_s(B, W)) and lake shores ---- */
+    const soil_moisture = new Float32Array(n);
+    for (let i = 0; i < n; i++) {
+      if (rDist[i] > 5e8) continue;
+      const W = rW[i], B = floodB[i], Ls = Math.max(150, 0.8 * (B + 4 * W));
+      const Aseep = 220 + 380 * clamp(Math.log10(Math.max(1, W)) / 3, 0, 1);
+      soil_moisture[i] = Aseep * Math.exp(-rDist[i] / Ls);
+    }
     {
-      const lk = new Uint8Array(N);
-      for (let i = 0; i < N; i++) lk[i] = lake[i] === 1 || lake[i] === 3 ? 1 : 0;
-      const LKD = Lab.distField(lk, GW, GH), rr = Math.max(2, 3 / km);
-      for (let i = 0; i < N; i++) if (land[i] && LKD[i] < rr && H[i] < 0.12) WET[i] = Math.max(WET[i], (1 - LKD[i] / rr) * 0.7);
+      const lm = new Uint8Array(n); for (let i = 0; i < n; i++) lm[i] = water_type[i] >= WT.LAKE && water_type[i] <= WT.LAGOON ? 1 : 0;
+      const dl = chamfer(lm, GW, GH, dxk);
+      for (let i = 0; i < n; i++) if (water_type[i] === WT.LAND) soil_moisture[i] = Math.max(soil_moisture[i], 600 * Math.exp(-dl[i] / 1.5));
     }
-    Object.assign(D, { A, acc, RV, strahler, lake, rivers, WET: blur(WET, GW, GH, 1, 1), mouths, confl, rec });
-    D.lakeF = blur(Float32Array.from(lake, (l) => (l ? 1 : 0)), GW, GH, 1, 1);
-    D.saltF = blur(Float32Array.from(lake, (l) => (l === 2 ? 1 : 0)), GW, GH, 1, 1);
-    D.lagF = blur(Float32Array.from(lake, (l) => (l === 3 ? 1 : 0)), GW, GH, 1, 1);
-    for (let i = 0; i < N; i++) if (lake[i]) D.lakeF[i] = Math.max(D.lakeF[i], 0.55);
-    // river mask (base cells) for the detail grids
-    const rvm = new Float32Array(N);
-    for (const r of rivers) for (const p of r) { const xi = Math.round(p[0]), yi = Math.round(p[1]); if (xi >= 0 && yi >= 0 && xi < GW && yi < GH) rvm[yi * GW + xi] = 1; }
-    D.RVm = blur(rvm, GW, GH, 1, 1);
-    // soil moisture S (mm/yr equivalent): seepage from rivers, lakes and wetlands into the banks
-    const src = new Float32Array(N);
-    for (let i = 0; i < N; i++) {
-      src[i] = D.seep[i]; // width-dependent river seepage (riverCorridors)
-      if (lake[i] === 1) src[i] = 520;
-      else if (lake[i] === 2) src[i] = 160;
-      else if (lake[i] === 3) src[i] = 300;
-      src[i] = Math.max(src[i], D.WET[i] * 500);
-    }
-    const rs = clamp(Math.round(3 / km), 1, 8);
-    const sb = blur(src, GW, GH, rs, 2), sw = blur(src, GW, GH, 1, 1);
-    D.S = new Float32Array(N);
-    for (let i = 0; i < N; i++) D.S[i] = land[i] ? Math.max(sb[i] * 2.4, sw[i] * 0.9, D.seep[i]) : 0;
-    // beaches: gentle, wave-washed shores and every sand spit
-    const beach = new Float32Array(N);
-    for (let i = GW; i < N - GW; i++) {
-      if (!land[i]) continue;
-      let coast = false;
-      for (let k = 0; k < 4; k++) if (H[i + NB8[k]] <= 0 && !lake[i + NB8[k]]) coast = true;
-      if (coast) beach[i] = Math.max(D.sand[i], smooth(0.12, 0.35, D.expo[i]) * smooth(0.014, 0.004, H[i]) * (1 - D.cliff[i]));
-    }
-    D.beach = beach;
-    coastalDunes(D, land, lake);
-    for (let i = 0; i < N; i++) if (D.backDune[i]) { D.WET[i] = Math.max(D.WET[i], 0.6); D.S[i] = Math.max(D.S[i], 400); }
-    D.terF = blur(Float32Array.from(D.fp, (v) => (v === 3 ? 1 : 0)), GW, GH, 1, 1);
-    D.bswF = blur(Float32Array.from(D.fp, (v, i) => (v === 4 || D.backDune[i] ? 1 : 0)), GW, GH, 1, 1);
-  }
 
-  /* ======================= STEP 6: aridity index, snow pack & biome memberships ======================= */
-  // continuous memberships; w gets NB weights summing to 1 (land only)
-  function memberships(w, Tann, Tw, Tc, dT, AI, slp, wetness, volc, perennial) {
-    w.fill(0);
-    const ice = Math.max(smooth(1.5, -1.5, Tw), smooth(-7, -11, Tann), perennial);
-    let rem = 1 - ice;
-    const vol = volc * rem; // fresh lava fields and scoria near active vents
-    rem -= vol;
-    const rock = smooth(17, 30, slp) * rem;
-    rem -= rock;
-    const wet = wetness * rem;
-    rem -= wet;
-    const cold = smooth(11.5, 8.5, Tw); // treeline ≈ 10 °C warmest-month isotherm (Köppen)
-    const tundra = rem * cold;
-    rem -= tundra;
-    const arid = smooth(0.24, 0.12, AI), humid = smooth(0.5, 0.75, AI), semi = (1 - arid) * (1 - humid);
-    const trop = smooth(13, 17, Tc);
-    const desert = rem * arid;
-    const grassAll = rem * semi;
-    let forest = rem * humid;
-    const rain = forest * trop * smooth(0.95, 1.35, AI);
-    const savW = forest * trop - rain;
-    forest -= rain + savW;
-    const boreal = Math.max(smooth(6, 2, Tann), smooth(-2, -9, Tc) * smooth(14, 26, dT));
-    w[B.ICE] = ice; w[B.VOLCANIC] = vol; w[B.ROCK] = rock; w[B.WETLAND] = wet; w[B.TUNDRA] = tundra; w[B.DESERT] = desert;
-    w[B.SAVANNA] = grassAll * trop + savW;
-    w[B.GRASS] = grassAll * (1 - trop);
-    w[B.RAINFOREST] = rain;
-    w[B.TAIGA] = forest * boreal;
-    w[B.TEMPERATE] = forest * (1 - boreal);
-    return w;
-  }
-  const wetnessOf = (S, WET, slp, z, AI) => Math.max(WET * 0.9, smooth(420, 820, S) * smooth(3, 1, slp) * smooth(500, 120, z), smooth(2.6, 4.5, AI) * smooth(2, 0.6, slp) * 0.8);
-  const slopeDeg = (gx, gy, kz) => (Math.atan(Math.hypot(gx, gy) * kz) * 180) / Math.PI;
-
-  /* ---- surface layers (v10): ① soil ② vegetation probability ③ snow, stacked from the ground up ----
-     ① soil from slope θ, rock hardness R, river / fan / delta deposits, coastal & aeolian sand, volcanics
-       → shares of fertile soil, sand & gravel, bare rock, volcanic (ash / lava) + fertility and water-holding
-     ② trees as a probability p_veg (biome suitability × soil × soil water), spread into the neighbouring
-       open land with distance (ecotone) and held down inside dry surroundings; multi-scale noise then turns the
-       probability into groves, open woodland and sparse gallery trees instead of solid fills
-     ③ snow: degree-day pack whose snowfall is raised on windward slopes (moist air forced up), stripped from
-       wind-exposed ridges (scour) and drifted into the lee just below a ridge (cornices, drift basins) */
-  const SOIL = new Float32Array(6); // scratch: fertile, coarse, rock, volcanic, fertility, water-holding
-  function soilLayer(FS, i, slp, ai) {
-    const R = FS.R ? FS.R[i] : 0.5, ash = FS.ash[i], lava = FS.lava[i], vb = FS.vbare[i];
-    const fan = smooth(0.0006, 0.006, FS.fan[i]), coast = Math.max(FS.beach[i] * 0.9, FS.sand[i], FS.dune[i]);
-    const allu = Math.max(FS.levee[i], FS.delta[i] > 0 ? 0.8 : 0, smooth(300, 800, FS.S[i]) * smooth(6, 2, slp));
-    let rock = smooth(20, 40, slp) * (0.55 + 0.45 * R) + smooth(0.72, 0.95, R) * smooth(8, 24, slp) * 0.45;
-    let volc = Math.max(lava, vb * 0.85, smooth(0.25, 0.9, ash) * 0.5);
-    let coarse = Math.max(coast, fan * 0.8, smooth(0.25, 0.08, ai) * smooth(12, 3, slp) * 0.85, smooth(8, 22, slp) * 0.45);
-    rock = Math.min(rock, 1); volc = Math.min(volc, 1 - rock); coarse = Math.min(coarse * (1 - allu * 0.7), 1 - rock - volc);
-    const fert = Math.max(0, 1 - rock - volc - coarse);
-    // fertility & water-holding capacity (0…1): alluvium and andosols best, fresh lava and rock poorest
-    const andosol = volc * (1 - smooth(0.2, 0.7, lava));
-    const fertI = fert * (0.6 + 0.4 * allu) + andosol * 0.75 + coarse * 0.22 + rock * 0.04;
-    const whc = fert * (0.85 + 0.15 * allu) + andosol * 0.6 + coarse * 0.3 + rock * 0.05;
-    SOIL[0] = fert; SOIL[1] = coarse; SOIL[2] = rock; SOIL[3] = volc; SOIL[4] = fertI; SOIL[5] = whc;
-    return SOIL;
-  }
-  // annual AI, wind-aware degree-day snow pack, soil, vegetation probability and dominant biome
-  function classify(FS, D) {
-    const n = FS.w * FS.h, fw = FS.w, fh = FS.h, w = new Float32Array(NB), kz = FS.kz;
-    const cs = FS.cs || 1, x0 = FS.x0 || 0, y0 = FS.y0 || 0, cellKm = cs * D.km;
-    FS.AI = new Float32Array(n); FS.PET = new Float32Array(n); FS.bio = new Uint8Array(n);
-    FS.snow = Array.from({ length: MONTHS }, () => new Uint8Array(n));
-    FS.perm = new Uint8Array(n);
-    FS.soilF = new Float32Array(n); FS.soilC = new Float32Array(n); FS.soilR = new Float32Array(n); FS.soilV = new Float32Array(n);
-    FS.fert = new Float32Array(n); FS.soilT = new Uint8Array(n);
-    const fpot = new Float32Array(n), dpot = new Float32Array(n);
-    const T = new Float32Array(MONTHS);
-    const Hs = FS.Hs || FS.H;
-    // wind per month at the cell (climate grid, bilinear) and relief probes for exposure / lee
-    const rr = Math.max(1, Math.round(1 / cellKm)), Lu = Math.max(1, Math.round(1.5 / cellKm));
-    const hAt = (x, y) => Hs[clamp(Math.round(y), 0, fh - 1) * fw + clamp(Math.round(x), 0, fw - 1)];
-    const sfac = new Float32Array(MONTHS), scr = new Float32Array(MONTHS), sadd = new Float32Array(MONTHS);
+    /* ---- 16. river landforms on the base grid: levees, back-swamps, terraces ---- */
+    const levee = new Float32Array(n), backswamp = new Float32Array(n), terrace = new Float32Array(n);
     for (let i = 0; i < n; i++) {
-      let pet = 0, tw = -99, tc = 99, ta = 0;
-      for (let m = 0; m < MONTHS; m++) { const t = FS.Ts[m][i]; T[m] = t; pet += petM(t); ta += t; if (t > tw) tw = t; if (t < tc) tc = t; }
-      ta /= MONTHS;
-      FS.PET[i] = pet;
-      const ai = (FS.Pann[i] + FS.S[i]) / Math.max(pet, 1);
-      FS.AI[i] = ai;
-      const xi = i % fw, yi = (i / fw) | 0, land = FS.H[i] > 0;
-      if (!land) { FS.bio[i] = FS.lake[i] > 0.5 ? B.LAKE : B.OCEAN; continue; } // (no snow pack on water)
-      // ③ snow redistribution by the wind (only where it can snow at all)
-      if (land && tc < 2) {
-        const h0 = Hs[i];
-        const conv = (h0 - (hAt(xi - rr, yi) + hAt(xi + rr, yi) + hAt(xi, yi - rr) + hAt(xi, yi + rr)) / 4) * ZU; // m, + = ridge
-        const ridge = smooth(4, 40, conv);
-        const bx = x0 + (xi + 0.5) * cs - 0.5, by = y0 + (yi + 0.5) * cs - 0.5, cx = (bx + 0.5) / CF - 0.5, cy = (by + 0.5) / CF - 0.5;
-        for (let m = 0; m < MONTHS; m++) {
-          if (T[m] > 1.5) { sfac[m] = 1; scr[m] = 0; sadd[m] = 0; continue; }
-          const W = D.wind[m], u = samp(W.u, CW, CH, cx, cy), v = samp(W.v, CW, CH, cx, cy), sp = Math.hypot(u, v) + 1e-6;
-          const sw = ((u * FS.GX[i] + v * FS.GY[i]) / sp) * kz; // slope along the wind (+ = uphill / windward)
-          const moist = smooth(15, 120, FS.Ps[m][i]);
-          const wind = smooth(0.006, 0.08, sw), lee = smooth(0.006, 0.08, -sw);
-          const ux = clamp(Math.round(xi - (u / sp) * Lu), 0, fw - 1), uy = clamp(Math.round(yi - (v / sp) * Lu), 0, fh - 1);
-          const up = (Hs[uy * fw + ux] - h0) * ZU; // relief just upwind (m)
-          const drift = lee * smooth(8, 60, up) * smooth(3, 8, sp);
-          const scour = smooth(6, 13, sp * (1 + 0.8 * ridge)) * (0.35 + 0.65 * ridge);
-          sfac[m] = (1 + 1.1 * wind * moist) * (1 - 0.8 * scour);
-          scr[m] = scour;
-          // lee drift: snow blown over the ridge settles where the wind slows (fed by the upwind snowfall)
-          sadd[m] = drift * 0.7 * FS.Ps[m][uy * fw + ux] * smooth(1.5, -1.5, FS.Ts[m][uy * fw + ux]);
-        }
-      } else for (let m = 0; m < MONTHS; m++) { sfac[m] = 1; scr[m] = 0; sadd[m] = 0; }
-      // snow pack: two passes over the year reach the periodic state
-      let swe = 0, minS = 1e9;
-      for (let pass = 0; pass < 2; pass++)
-        for (let m = 0; m < MONTHS; m++) {
-          const t = T[m], p = FS.Ps[m][i];
-          swe += p * smooth(1.5, -1.5, t) * sfac[m] + sadd[m];
-          swe = Math.max(0, swe - 3.5 * 30.4 * Math.max(0, t + 0.5)) * (1 - 0.25 * scr[m]); // + wind-borne loss
-          if (pass) { FS.snow[m][i] = Math.round(255 * smooth(4, 45, swe)); if (swe < minS) minS = swe; }
-        }
-      const perennial = smooth(30, 120, minS);
-      FS.perm[i] = Math.round(255 * perennial);
-      if (!land) { FS.bio[i] = FS.lake[i] > 0.5 ? B.LAKE : B.OCEAN; continue; }
-      const slp = slopeDeg(FS.GX[i], FS.GY[i], kz);
-      // ① soil
-      soilLayer(FS, i, slp, ai);
-      const sf = SOIL[0], sc = SOIL[1], sr = SOIL[2], sv = SOIL[3], fertI = SOIL[4], whc = SOIL[5];
-      FS.soilF[i] = sf; FS.soilC[i] = sc; FS.soilR[i] = sr; FS.soilV[i] = sv; FS.fert[i] = fertI;
-      FS.soilT[i] = sr >= sf && sr >= sc && sr >= sv ? 2 : sv >= sf && sv >= sc ? 3 : sc > sf ? 1 : 0;
-      const aiE = ai * (1 + 0.25 * FS.ash[i]); // volcanic (andosol) soils hold water and nutrients
-      const volc = Math.max(FS.lava[i], FS.vbare[i] * 0.85);
-      memberships(w, ta, tw, tc, tw - tc, aiE, slp, wetnessOf(FS.S[i], FS.WET[i], slp, FS.H[i] * ZU, ai), volc, perennial);
-      let bi = 0, bv = -1;
-      for (let k = 2; k < NB; k++) if (w[k] > bv) { bv = w[k]; bi = k; }
-      FS.bio[i] = bi;
-      // ② tree suitability limited by the soil (fertility, water-holding), and the dryness of the cell
-      // (+ scattered groves in semi-humid grassland: a low base probability the noise turns into clumps)
-      const forest = w[B.TAIGA] + w[B.TEMPERATE] + w[B.RAINFOREST] + 0.25 * w[B.SAVANNA] + 0.16 * w[B.GRASS] * smooth(0.3, 0.65, ai);
-      fpot[i] = forest * (0.3 + 0.7 * smooth(0.12, 0.65, fertI)) * (0.45 + 0.55 * smooth(0.08, 0.55, whc));
-      dpot[i] = w[B.DESERT] + 0.6 * w[B.ROCK] + 0.5 * w[B.VOLCANIC] + 0.35 * smooth(0.45, 0.2, ai) * w[B.GRASS];
+      if (water_type[i] !== WT.LAND || rDist[i] > 5e8) continue;
+      const W = rW[i], B = floodB[i], d = rDist[i], hab = z[i] - rZw[i];
+      const fpl = smooth(B / 2 + dx * 0.5, B / 4, d) * smooth(8, 2, hab);
+      levee[i] = fpl * smooth(4 * W + dx * 0.5, W, d);
+      backswamp[i] = fpl * smooth(1.5 * W, 6 * W, d) * smooth(0.2, 0.6, B / Math.max(dx, 1));
+      terrace[i] = smooth(B / 2 + 4000, B / 2, d) * smooth(6, 12, hab) * smooth(70, 35, hab) * smooth(0.08, 0.03, slope[i]);
     }
-    // ② neighbourhood: forest seeds into open land with distance (≈ 2.5 km), dry surroundings (≈ 6 km) hold
-    // riverside and oasis woods down; then multi-scale noise (patches ≈ 4 km, crowns ≈ 0.7 km) → cover
-    const rF = clamp(Math.round(2.5 / cellKm), 1, 12), rD = clamp(Math.round(6 / cellKm), 1, 24);
-    const Fn = blur(fpot, fw, fh, rF, 2), Dn = blur(dpot, fw, fh, rD, 2);
-    const nz = Lab.Noise(D.seed + 777), nz2 = Lab.Noise(D.seed + 778);
-    const kmc = D.km; // km per base cell
-    const f1 = kmc / 4, f2 = kmc / 0.7, g1 = smooth(2.2, 0.9, 4 / cellKm), g2 = smooth(2.2, 0.9, 0.7 / cellKm); // (octaves the grid cannot resolve fade to their mean)
-    FS.pveg = new Float32Array(n); FS.veg = new Float32Array(n);
-    for (let i = 0; i < n; i++) {
-      if (FS.H[i] <= 0) continue;
-      const own = fpot[i], nb = Fn[i], dry = clamp(Dn[i], 0, 1);
-      // ecotone: open land beside forest receives trees with distance (blurred potential ≈ distance decay)
-      let p = Math.max(own, 0.8 * nb * smooth(0.12, 0.4, FS.AI[i]));
-      p *= 1 - 0.8 * dry * (1 - smooth(0.6, 0.95, own) * 0.5); // dry surroundings suppress (gallery woods stay sparse)
-      p = clamp(p, 0, 1);
-      FS.pveg[i] = p;
-      const xi = i % fw, yi = (i / fw) | 0, bx = x0 + (xi + 0.5) * cs - 0.5, by = y0 + (yi + 0.5) * cs - 0.5;
-      const n1 = 0.5 + 0.5 * nz.n2(bx * f1, by * f1), n2 = 0.5 + 0.5 * nz2.n2(bx * f2 + 13.7, by * f2 - 5.1);
-      const nv = 0.5 + (n1 - 0.5) * (1 - g1) * 1.25 + (n2 - 0.5) * (1 - g2) * 0.75;
-      const edge = 0.08 + 0.17 * (1 - p) * p * 4; // soft threshold, widest in the middle of the range
-      const thr = smooth(1 - p - edge, 1 - p + edge, nv);
-      const resolve = Math.max(1 - g1, 1 - g2); // 0 on coarse grids → expected cover p
-      FS.veg[i] = p <= 0.01 ? 0 : p >= 0.99 ? 1 : p + (thr - p) * resolve;
-    }
-  }
 
-  /* 12-month appearance: per cell colour + texture weights (stride 10):
-     r g b | forest canopy | desert | rock | snow | wet pools | autumn variegation | frozen water */
-  const STRIDE = 10;
-  const PAL = {
-    ice: [224, 230, 238], rock: [124, 114, 104], desert: [196, 170, 126], rain: [36, 70, 38], lava: [58, 52, 52], scoria: [104, 84, 74],
-    taiga: [[44, 62, 48], [38, 62, 42], [42, 60, 46], [48, 60, 54]],
-    tFresh: [116, 150, 76], tDeep: [56, 88, 44], tAut: [160, 104, 46], tBare: [104, 94, 80],
-    gGreen: [118, 146, 72], gDry: [170, 154, 106], gDorm: [138, 126, 98],
-    sGreen: [124, 134, 72], sDry: [180, 158, 108],
-    tuGreen: [116, 126, 86], tuAut: [150, 108, 76], tuDorm: [122, 114, 98],
-    wGreen: [78, 108, 62], wBrown: [118, 104, 72], wFrozen: [150, 150, 140],
-  };
-  const mixc = (o, a, b, t) => { o[0] = a[0] + (b[0] - a[0]) * t; o[1] = a[1] + (b[1] - a[1]) * t; o[2] = a[2] + (b[2] - a[2]) * t; return o; };
-  const SOILC = { fert: [104, 86, 64], gravel: [148, 138, 118], rockc: [124, 114, 104] };
-  function appearance(FS, mi) {
-    const n = FS.w * FS.h, out = new Float32Array(n * STRIDE), w = new Float32Array(NB), kz = FS.kz;
-    const tmp = [0, 0, 0], tmp2 = [0, 0, 0], acc = [0, 0, 0, 0, 0];
-    const FC = [0, 0, 0], HC = [0, 0, 0], SC = [0, 0, 0];
-    // one month: the three layers are coloured separately — soil (bare ground), herb layer, tree crowns —
-    // and stacked by cover: ground = mix(soil, herbs, herb cover); surface = mix(ground, crowns, tree cover)
-    const one = (m, i, veg, hcov, ta) => {
-      const T = FS.Ts[m][i], P = FS.Ps[m][i];
-      const ph3 = m >= 2 && m <= 6 ? 0 : m >= 7 && m <= 10 ? 1 : 2; // 0 green-up/summer, 1 senescence, 2 dormancy
-      const ais = (P + FS.S[i] / 12) / Math.max(petM(T), 0.4);
-      const grow = smooth(2, 10, T) * smooth(0.25, 0.85, ais);
-      let au = 0;
-      // tree crowns
-      let fs = 0; FC[0] = FC[1] = FC[2] = 0;
-      const addF = (col, k) => { FC[0] += col[0] * k; FC[1] += col[1] * k; FC[2] += col[2] * k; fs += k; };
-      const tempCol = () => {
-        if (ph3 === 0) return T < 13 ? mixc(tmp, PAL.tBare, PAL.tFresh, smooth(5, 11, T)) : mixc(tmp, PAL.tFresh, PAL.tDeep, smooth(13, 19, T));
-        if (ph3 === 2) return mixc(tmp, PAL.tBare, PAL.tDeep, smooth(9, 14, T)); // leafless unless the winter is subtropical
-        const sen = smooth(17, 9, T), fall = smooth(6, 2, T);
-        au = sen * (1 - fall);
-        return mixc(tmp2, mixc(tmp, PAL.tDeep, PAL.tAut, sen), PAL.tBare, fall);
-      };
-      if (w[B.RAINFOREST]) addF(PAL.rain, w[B.RAINFOREST]);
-      if (w[B.TAIGA]) addF(PAL.taiga[MSEASON[m]], w[B.TAIGA]);
-      if (w[B.TEMPERATE]) addF(tempCol(), w[B.TEMPERATE]);
-      if (w[B.SAVANNA]) addF(PAL.rain, w[B.SAVANNA] * 0.3);
-      if (fs < 0.05) {
-        // trees that seeded in from neighbouring forest (ecotone): the regional forest type by climate
-        const bo = smooth(6, 2, ta), tr = smooth(13, 17, ta + 6);
-        FC[0] = FC[1] = FC[2] = 0; fs = 0;
-        addF(PAL.taiga[MSEASON[m]], bo); addF(tempCol(), (1 - bo) * (1 - tr)); addF(PAL.rain, (1 - bo) * tr);
+    /* ---- 17. lapse-rate correction of temperature for the evolved surface; 18. volcanic ash & lava ---- */
+    const temp_m = new Float32Array(MONTHS * n);
+    for (let i = 0; i < n; i++) {
+      const s0 = Math.max(0, L1.z_base[i]), s1 = Math.max(0, water_type[i] >= WT.LAKE && water_type[i] <= WT.SALT ? z_water[i] : z[i]);
+      const d = -0.0065 * (s1 - s0);
+      for (let m = 0; m < MONTHS; m++) temp_m[m * n + i] = L2.temp_m[m * n + i] + d;
+    }
+    const ash = new Float32Array(n), lava = new Float32Array(n);
+    for (const v of L1.volcanoes) {
+      let wu = 0, wv = 0;
+      for (let m = 0; m < MONTHS; m++) { const w = wAt(v.x, v.y, m); wu += w[0]; wv += w[1]; }
+      const wl = Math.hypot(wu, wv) || 1, ex = wu / wl, ey = -wv / wl; // downwind in grid coordinates
+      const La = (30 + 70 * v.act) / dxk, Rv = v.R_km / dxk, rC = Math.ceil(La * 1.6 + Rv);
+      for (let yy = Math.max(0, Math.floor(v.y - rC)); yy <= Math.min(GH - 1, Math.ceil(v.y + rC)); yy++)
+        for (let xx = Math.max(0, Math.floor(v.x - rC)); xx <= Math.min(GW - 1, Math.ceil(v.x + rC)); xx++) {
+          const ddx = xx + 0.5 - v.x, ddy = yy + 0.5 - v.y, al = ddx * ex + ddy * ey, cr = Math.abs(-ddx * ey + ddy * ex), r = Math.hypot(ddx, ddy);
+          const plume = al > 0 ? Math.exp(-al / La) * Math.exp(-((cr / (0.3 * al + Rv)) ** 2)) : 0;
+          ash[yy * GW + xx] = Math.max(ash[yy * GW + xx], v.act * Math.max(plume, Math.exp(-r / (Rv * 1.2))));
+        }
+      if (v.act > 0.45) { // lava flows follow the steepest descent from the summit
+        const nFlows = 1 + (rngR() < 0.5 ? 1 : 0);
+        for (let f = 0; f < nFlows; f++) {
+          let i = cellOf(v.x + rngR.range(-1, 1), v.y + rngR.range(-1, 1)), len = 0;
+          const L = (v.R_km * rngR.range(1.2, 2.6)) / dxk;
+          while (len < L && i >= 0 && water_type[i] === WT.LAND) {
+            lava[i] = Math.max(lava[i], v.act);
+            const x = i % GW, y = (i / GW) | 0; let lo = z[i], nj = -1;
+            for (let d = 0; d < 8; d++) { const xx = x + NB8X[d], yy = y + NB8Y[d]; if (xx < 0 || yy < 0 || xx >= GW || yy >= GH) continue; const j = yy * GW + xx; if (z[j] < lo && !lava[j]) { lo = z[j]; nj = j; } }
+            if (nj < 0) break;
+            i = nj; len++;
+          }
+        }
       }
-      FC[0] /= fs; FC[1] /= fs; FC[2] /= fs;
-      // herb layer (grasses, sedges, tundra mats, wetland reeds; also the forest floor)
-      let hs = 0; HC[0] = HC[1] = HC[2] = 0;
-      const addH = (col, k) => { HC[0] += col[0] * k; HC[1] += col[1] * k; HC[2] += col[2] * k; hs += k; };
-      const grassC = T < 1 ? PAL.gDorm : mixc(tmp2, PAL.gDry, PAL.gGreen, grow);
-      addH(grassC, w[B.GRASS] + 0.6 * (w[B.TAIGA] + w[B.TEMPERATE] + w[B.RAINFOREST]) + 0.05);
-      if (w[B.SAVANNA]) addH(mixc(tmp, PAL.sDry, PAL.sGreen, smooth(0.25, 0.9, ais)), w[B.SAVANNA]);
-      if (w[B.TUNDRA]) addH(T > 3 ? (ph3 === 1 && T < 9 ? PAL.tuAut : PAL.tuGreen) : PAL.tuDorm, w[B.TUNDRA]);
-      if (w[B.WETLAND]) addH(T < -1 ? PAL.wFrozen : mixc(tmp, PAL.wBrown, PAL.wGreen, grow), w[B.WETLAND] * 1.5);
-      HC[0] /= hs; HC[1] /= hs; HC[2] /= hs;
-      // soil (bare ground) by composition
-      const sf = FS.soilF[i], sc = FS.soilC[i], sr = FS.soilR[i], sv = FS.soilV[i], st = sf + sc + sr + sv || 1;
-      const coarseC = mixc(tmp, SOILC.gravel, PAL.desert, smooth(0.5, 0.15, FS.AI[i]) * 0.8 + 0.2 * smooth(0.3, 0.8, FS.beach[i] + FS.sand[i]));
-      const volcC = mixc(tmp2, PAL.scoria, PAL.lava, smooth(0.2, 0.7, FS.lava[i]));
-      for (let c = 0; c < 3; c++) SC[c] = (SOILC.fert[c] * sf + coarseC[c] * sc + PAL.rock[c] * sr + volcC[c] * sv) / st;
-      // stack
-      let r = SC[0] + (HC[0] - SC[0]) * hcov, g = SC[1] + (HC[1] - SC[1]) * hcov, b = SC[2] + (HC[2] - SC[2]) * hcov;
-      r += (FC[0] - r) * veg; g += (FC[1] - g) * veg; b += (FC[2] - b) * veg;
-      if (w[B.ICE]) { r += (PAL.ice[0] - r) * w[B.ICE]; g += (PAL.ice[1] - g) * w[B.ICE]; b += (PAL.ice[2] - b) * w[B.ICE]; }
-      // volcanic ash soils: lusher vegetation
-      const a = FS.ash[i] * 0.12 * (1 - sv);
-      acc[0] += r * (1 - a); acc[1] += g * (1 + a * 0.4); acc[2] += b * (1 - a); acc[3] += au * veg * (w[B.TEMPERATE] > 0.05 || fs > 0 ? 1 : 0);
+    }
+
+    return {
+      z_topo: z, z_water, water_type, slope, aspect, sediment_depth: sed, soil_moisture, flow_acc, flow_dir, Q,
+      riverGraph: { rivers, braids, deltas, oxbows }, lakes,
+      coastal_feats: { expo, cliff: H.cliff, dune: H.dune, ria: H.ria, barrier: H.barrier, levee, backswamp, terrace },
+      temp_m, ash, lava, Pyr, PETyr, Fr, riverDist: rDist, riverW: rW, Qyr, lakeId: Int32Array.from(lakeId, (v) => (v >= 0 ? v : -1)),
     };
-    for (let i = 0; i < n; i++) {
-      const o = i * STRIDE;
-      if (FS.H[i] <= 0) {
-        const lk = FS.lake[i] > 0.5;
-        if (mi < 12) {
-          const Tl = (FS.Ts[mi][i] + FS.Ts[(mi + 11) % 12][i]) / 2; // ice lags the air temperature
-          out[o + 9] = lk ? smooth(0, -3, Tl) : smooth(-6, -10, Tl);
-        } else {
-          let tc = 99;
-          for (let m = 0; m < MONTHS; m++) tc = Math.min(tc, FS.Ts[m][i]);
-          out[o + 9] = lk ? smooth(-3, -10, tc) * 0.6 : smooth(-12, -18, tc) * 0.6;
+  }
+
+  /* ======================= LAYER 4 — soil, PFT vegetation, wind-blown snow, ice ======================= */
+  const BIOME = [
+    { name: '海洋', col: [28, 52, 84] }, { name: '湖沼', col: [62, 128, 150] }, { name: '氷河・万年雪', col: [236, 242, 248] },
+    { name: 'ツンドラ・高山帯', col: [150, 160, 132] }, { name: 'タイガ（針葉樹林）', col: [40, 94, 76] },
+    { name: '温帯落葉広葉樹林・混交林', col: [96, 160, 66] }, { name: '照葉樹林（温帯常緑）', col: [44, 124, 70] },
+    { name: '熱帯雨林', col: [16, 110, 46] }, { name: '草原・ステップ', col: [196, 204, 104] }, { name: 'サバンナ・乾燥林', col: [214, 172, 84] },
+    { name: '砂漠・荒野', col: [236, 214, 156] }, { name: '湿地', col: [70, 150, 146] }, { name: '岩肌・断崖', col: [134, 116, 108] },
+    { name: '火山荒原（溶岩）', col: [78, 64, 66] },
+  ];
+  /* S: { w, h, dxm, x0, y0, cs (base cells per cell), z, zw, wt, slope, T (12n), P (12n), PET (12n), sm, sed, R, ash, lava,
+          dune, levee, backswamp, seed, kmBase } — the same function runs on the base grid and on zoom detail grids. */
+  function erfA(x) { const t = 1 / (1 + 0.3275911 * Math.abs(x)), y = 1 - ((((1.061405429 * t - 1.453152027) * t + 1.421413741) * t - 0.284496736) * t + 0.254829592) * t * Math.exp(-x * x); return x >= 0 ? y : -y; }
+  function pddOf(T) { const s = 4.5; return (s / Math.sqrt(2 * Math.PI)) * Math.exp(-(T * T) / (2 * s * s)) + (T / 2) * (1 + erfA(T / (s * Math.SQRT2))); }
+  function surfaceLayer(S, L2) {
+    const n = S.w * S.h, w = S.w, h = S.h, cellKm = S.dxm / 1000;
+    const soil_comp = new Float32Array(4 * n), soil_fert = new Float32Array(n), soil_whc = new Float32Array(n), aridity_AI = new Float32Array(n);
+    const pft_cover = new Float32Array(6 * n), phenology_m = new Float32Array(24 * n), snow_swe_m = new Float32Array(12 * n), ice_cover_m = new Float32Array(12 * n);
+    const tcA = new Float32Array(n), biome_id = new Uint8Array(n), tree0 = new Float32Array(n), dpot = new Float32Array(n), pk0 = new Float32Array(6 * n), perm = new Uint8Array(n);
+    const T = S.T, P = S.P, PET = S.PET;
+    const windAt = (m, bx, by, o) => {
+      const cx = (bx + 0.5) / CF - 0.5, cy = (by + 0.5) / CF - 0.5;
+      o[0] = samp(L2.wind_m.subarray(2 * m * NC, (2 * m + 1) * NC), Wc, Hc, cx, cy);
+      o[1] = samp(L2.wind_m.subarray((2 * m + 1) * NC, (2 * m + 2) * NC), Wc, Hc, cx, cy);
+    };
+    // per-month wind on this grid at a coarse stride (wind varies on the climate grid only)
+    const st = Math.max(1, Math.round(CF / S.cs)), gw = Math.ceil(w / st) + 1, gh = Math.ceil(h / st) + 1;
+    const WU = new Float32Array(12 * gw * gh), WV = new Float32Array(12 * gw * gh), o2 = [0, 0];
+    for (let m = 0; m < 12; m++) for (let gy = 0; gy < gh; gy++) for (let gx = 0; gx < gw; gx++) {
+      windAt(m, S.x0 + (Math.min(w - 1, gx * st) + 0.5) * S.cs - 0.5, S.y0 + (Math.min(h - 1, gy * st) + 0.5) * S.cs - 0.5, o2);
+      WU[(m * gh + gy) * gw + gx] = o2[0]; WV[(m * gh + gy) * gw + gx] = o2[1];
+    }
+    const rr = Math.max(1, Math.round(1000 / S.dxm)), Lu = Math.max(1, Math.round(1500 / S.dxm));
+    const zAt = (x, y) => S.z[clamp(y, 0, h - 1) * w + clamp(x, 0, w - 1)];
+    const sfac = new Float32Array(12), sadd = new Float32Array(12), scr = new Float32Array(12), Tm = new Float32Array(12);
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+      const i = y * w + x, land = S.wt[i] === WT.LAND;
+      let tw = -99, tc = 99, ta = 0, pyr = 0, pet = 0;
+      for (let m = 0; m < 12; m++) { const t = T[m * n + i]; Tm[m] = t; ta += t; if (t > tw) tw = t; if (t < tc) tc = t; pyr += P[m * n + i]; pet += PET[m * n + i]; }
+      ta /= 12; tcA[i] = tc;
+      const ai = ((pyr + S.sm[i]) / Math.max(pet, 1)) * (1 + 0.25 * S.ash[i]);
+      aridity_AI[i] = ai;
+      // ---- ice on water (lakes, lagoons, rivers freeze; the sea at much lower air temperature)
+      if (!land) {
+        for (let m = 0; m < 12; m++) {
+          const ta2 = (Tm[m] + Tm[(m + 11) % 12]) / 2;
+          ice_cover_m[m * n + i] = S.wt[i] === WT.SEA ? smooth(-8, -16, Tm[m]) : smooth(-1, -6, ta2);
         }
+        biome_id[i] = S.wt[i] === WT.SEA ? 0 : 1;
         continue;
       }
-      let tw = -99, tc = 99, ta = 0;
-      for (let m = 0; m < MONTHS; m++) { const t = FS.Ts[m][i]; ta += t; if (t > tw) tw = t; if (t < tc) tc = t; }
-      ta /= MONTHS;
-      const slp = slopeDeg(FS.GX[i], FS.GY[i], kz);
-      const ai = FS.AI[i] * (1 + 0.25 * FS.ash[i]);
-      const wetn = wetnessOf(FS.S[i], FS.WET[i], slp, FS.H[i] * ZU, FS.AI[i]);
-      const perennial = FS.perm[i] / 255;
-      memberships(w, ta, tw, tc, tw - tc, ai, slp, wetn, Math.max(FS.lava[i], FS.vbare[i] * 0.85), perennial);
-      const veg = FS.veg[i] * (1 - w[B.ICE]);
-      // herb cover: climate (water) × soil (fertility, water-holding), thinned on rock / scree and fresh lava
-      const herbPot = (w[B.GRASS] + w[B.SAVANNA] + w[B.TUNDRA] + w[B.WETLAND] + 0.9 * (w[B.TAIGA] + w[B.TEMPERATE] + w[B.RAINFOREST])) / Math.max(0.05, 1 - w[B.ICE]);
-      const hcov = clamp(herbPot * smooth(0.05, 0.4, FS.AI[i]) * (0.25 + 0.75 * smooth(0.05, 0.5, FS.fert[i])) * (1 - 0.85 * FS.soilR[i]) * (1 - 0.9 * FS.lava[i]), 0, 1);
-      acc[0] = acc[1] = acc[2] = acc[3] = 0;
-      let snow, leaf;
-      if (mi < 12) {
-        one(mi, i, veg, hcov, ta);
-        snow = Math.max(w[B.ICE] * 0.9, FS.snow[mi][i] / 255);
-        leaf = smooth(2, 8, FS.Ts[mi][i]);
-      } else {
-        for (const m of [0, 3, 6, 9]) one(m, i, veg, hcov, ta);
-        acc[0] /= 4; acc[1] /= 4; acc[2] /= 4; acc[3] = 0;
-        snow = Math.max(w[B.ICE] * 0.9, perennial);
-        leaf = 1;
+      const th = S.slope[i] / DEG, R = S.R[i];
+      // ---- L1 soil (Jenny 1941: climate, organisms, relief, parent material, time)
+      const allu = Math.max(S.levee ? S.levee[i] : 0, smooth(1, 8, S.sed[i]) * smooth(6, 2, th), smooth(300, 800, S.sm[i]) * smooth(6, 2, th));
+      let rock = smooth(20, 40, th) * (0.55 + 0.45 * R) + smooth(0.72, 0.95, R) * smooth(8, 24, th) * 0.45;
+      let volc = Math.max(S.lava[i], smooth(0.25, 0.9, S.ash[i]) * 0.5);
+      const fan = smooth(2, 15, S.sed[i]) * smooth(1, 4, th) * smooth(12, 5, th);
+      let coarse = Math.max(S.dune ? S.dune[i] : 0, fan * 0.8, smooth(0.25, 0.08, ai) * smooth(12, 3, th) * 0.85, smooth(8, 22, th) * 0.45);
+      rock = Math.min(rock, 1); volc = Math.min(volc, 1 - rock); coarse = Math.min(coarse * (1 - allu * 0.7), 1 - rock - volc);
+      const fert = Math.max(0, 1 - rock - volc - coarse);
+      soil_comp[i] = fert; soil_comp[n + i] = coarse; soil_comp[2 * n + i] = rock; soil_comp[3 * n + i] = volc;
+      const andosol = volc * (1 - smooth(0.2, 0.7, S.lava[i]));
+      const fI = fert * (0.6 + 0.4 * allu) + andosol * 0.75 + coarse * 0.22 + rock * 0.04;
+      const whc = fert * (0.85 + 0.15 * allu) + andosol * 0.6 + coarse * 0.3 + rock * 0.05;
+      soil_fert[i] = fI; soil_whc[i] = whc;
+      // ---- L3 wind-shaped snow pack (degree-day melt, Hock 2003; redistribution, Liston & Sturm 1998; Sx, Winstral 2002)
+      const h0 = S.z[i];
+      const conv = h0 - (zAt(x - rr, y) + zAt(x + rr, y) + zAt(x, y - rr) + zAt(x, y + rr)) / 4; // m, + = ridge
+      const ridge = smooth(4, 40, conv);
+      const gx = (zAt(x + 1, y) - zAt(x - 1, y)) / (2 * S.dxm), gyN = -(zAt(x, y + 1) - zAt(x, y - 1)) / (2 * S.dxm);
+      if (tc < 2) {
+        // bilinear wind (no coarse-cell steps in the drift / scour pattern)
+        const gxf = Math.min(gw - 1.001, x / st), gyf = Math.min(gh - 1.001, y / st), gx0 = gxf | 0, gy0 = gyf | 0, tx = gxf - gx0, ty = gyf - gy0;
+        const wi = gy0 * gw + gx0, b00 = (1 - tx) * (1 - ty), b10 = tx * (1 - ty), b01 = (1 - tx) * ty, b11 = tx * ty;
+        for (let m = 0; m < 12; m++) {
+          if (Tm[m] > 1.5) { sfac[m] = 1; sadd[m] = 0; scr[m] = 0; continue; }
+          const o = m * gw * gh + wi;
+          const u = WU[o] * b00 + WU[o + 1] * b10 + WU[o + gw] * b01 + WU[o + gw + 1] * b11;
+          const v = WV[o] * b00 + WV[o + 1] * b10 + WV[o + gw] * b01 + WV[o + gw + 1] * b11, sp = Math.hypot(u, v) + 1e-6;
+          const sw = (u * gx + v * gyN) / sp;                      // Ŵ·∇z (+ = windward slope)
+          const pm = P[m * n + i];
+          const ux = clamp(Math.round(x - (u / sp) * Lu), 0, w - 1), uy = clamp(Math.round(y + (v / sp) * Lu), 0, h - 1);
+          const Sx = S.z[uy * w + ux] - h0;                          // upwind relief (m)
+          const lee = smooth(0.006, 0.08, -sw);
+          const drift = lee * smooth(8, 60, Sx) * smooth(3, 8, sp);
+          const scour = smooth(6, 13, sp * (1 + 0.8 * ridge)) * (0.35 + 0.65 * ridge);
+          sfac[m] = (1 + 1.1 * smooth(0.006, 0.08, sw) * smooth(15, 120, pm)) * (1 - 0.8 * scour);
+          scr[m] = scour;
+          sadd[m] = drift * 0.7 * P[m * n + uy * w + ux] * smooth(1.5, -1.5, T[m * n + uy * w + ux]);
+        }
+        let swe = 0, mn = 1e9;
+        for (let pass = 0; pass < 2; pass++) for (let m = 0; m < 12; m++) {
+          const t = Tm[m];
+          swe += P[m * n + i] * smooth(1.5, -1.5, t) * sfac[m] + sadd[m];
+          swe -= 4.5 * pddOf(t) * MDAY[m];                    // positive degree days with σ = 4.5 °C daily spread (Calov & Greve 2005)
+          swe = Math.max(0, swe) * (1 - 0.25 * scr[m]);
+          if (pass) { snow_swe_m[m * n + i] = swe; mn = Math.min(mn, swe); }
+        }
+        if (mn > 5) perm[i] = 1;
       }
-      const decid = w[B.TEMPERATE] / Math.max(0.05, w[B.TEMPERATE] + w[B.TAIGA] + w[B.RAINFOREST]);
-      const bare = (1 - veg) * (1 - hcov);
-      out[o] = acc[0]; out[o + 1] = acc[1]; out[o + 2] = acc[2];
-      out[o + 3] = veg * (1 - decid * 0.45 * (1 - leaf)); // crown texture (bare deciduous crowns read thinner)
-      out[o + 4] = FS.soilC[i] * bare + w[B.SAVANNA] * 0.2 * (1 - veg); // sand / gravel texture
-      out[o + 5] = (FS.soilR[i] + FS.soilV[i] * 0.6) * bare + w[B.TUNDRA] * 0.2; // rock texture
-      out[o + 6] = snow;
-      out[o + 7] = w[B.WETLAND];
-      out[o + 8] = acc[3];
+      // ---- L2 plant functional types: base suitability p_k^(0) (Prentice et al. 1992 style bioclimatic limits)
+      const tl = smooth(9.5, 11.5, tw);                                   // tree line ≈ warmest month 10 °C
+      const soilT = (0.3 + 0.7 * smooth(0.12, 0.65, fI)) * (0.45 + 0.55 * smooth(0.08, 0.55, whc));
+      const p0 = smooth(-1, 6, tc) * smooth(0.55, 1.0, ai) * smooth(14, 20, tw);
+      const p1 = smooth(14, 17, tw) * smooth(-30, -12, tc) * Math.max(smooth(8, 0, tc) * smooth(0.45, 0.8, ai), smooth(2, 10, tc) * smooth(0.3, 0.5, ai) * smooth(1.2, 0.6, ai));
+      const p2 = smooth(6, -4, tc) * smooth(0.3, 0.6, ai) + 0.3 * smooth(0.3, 0.5, ai) * smooth(10, 16, tw) * smooth(8, 2, tc);
+      const wet = Math.max(smooth(500, 1200, S.sm[i]) * smooth(3, 0.5, th), S.backswamp ? S.backswamp[i] : 0) * smooth(0, 5, tw);
+      const p3 = smooth(0.04, 0.3, ai) * smooth(5, 9, tw);
+      const p5 = smooth(1, 4, tw) * smooth(12.5, 9, tw) * smooth(0.05, 0.2, ai);
+      const pt = Math.min(1, (p0 + p1 + clamp(p2, 0, 1)) * tl * soilT * (1 - wet * 0.6)) * (perm[i] ? 0 : 1);
+      const sum = p0 + p1 + clamp(p2, 0, 1) || 1;
+      pk0[i] = p0 / sum; pk0[n + i] = p1 / sum; pk0[2 * n + i] = clamp(p2, 0, 1) / sum;
+      pk0[3 * n + i] = p3; pk0[4 * n + i] = wet; pk0[5 * n + i] = p5;
+      tree0[i] = pt;
+      dpot[i] = Math.max(smooth(0.25, 0.06, ai), rock * 0.8, S.lava[i]);
+      // ---- phenology: leaf activity (winter cold / dry-season deciduousness) and herb dryness
+      for (let m = 0; m < 12; m++) {
+        const t = Tm[m], pr = P[m * n + i], pe = Math.max(PET[m * n + i], 1);
+        const cold = smooth(3, 11, t), dry = smooth(0.15, 0.7, (pr + S.sm[i] / 12) / pe);
+        phenology_m[(2 * m) * n + i] = Math.min(cold, tc > 8 ? dry * 0.8 + 0.2 : 1);
+        phenology_m[(2 * m + 1) * n + i] = Math.max(1 - smooth(0.25, 0.8, (pr + S.sm[i] / 12) / pe), smooth(2, -3, t) * 0.7);
+      }
+      for (let m = 0; m < 12; m++) ice_cover_m[m * n + i] = perm[i] ? 1 : 0;
     }
+    // ---- distance ecotone (Risser 1995): F_n (≈ 2.5 km) and D_n (≈ 6 km) neighbourhoods
+    const nb = (src, km) => { const r = km / cellKm; if (r < 0.35) return src; const b = blur(src, w, h, Math.max(1, Math.round(r)), 2); if (r >= 1) return b; for (let i = 0; i < n; i++) b[i] = lerp(src[i], b[i], (r - 0.35) / 0.65); return b; };
+    const Fn = nb(tree0, 2.5), Dn = nb(dpot, 6);
+    for (let i = 0; i < n; i++) {
+      if (S.wt[i] !== WT.LAND) continue;
+      const own = tree0[i], ai = aridity_AI[i];
+      let pt = Math.max(own, 0.8 * Fn[i] * smooth(0.12, 0.4, ai)) * (1 - 0.8 * clamp(Dn[i], 0, 1) * (1 - 0.5 * smooth(0.6, 0.95, own)));
+      pt = clamp(pt, 0, 1) * (perm[i] ? 0 : 1);
+      for (let k = 0; k < 3; k++) pft_cover[k * n + i] = pt * pk0[k * n + i];
+      const open = 1 - pt, wetC = Math.min(open, pk0[4 * n + i]), tun = Math.min(open - wetC, pk0[5 * n + i]);
+      const gr = Math.min(open - wetC - tun, pk0[3 * n + i] * (1 - pt * 0.3));
+      pft_cover[3 * n + i] = Math.max(0, gr); pft_cover[4 * n + i] = wetC; pft_cover[5 * n + i] = Math.max(0, tun);
+      // ---- biome label (overlay / hover only; never used to paint the aerial image)
+      const c0 = pft_cover[i], c1 = pft_cover[n + i], c2 = pft_cover[2 * n + i], c3 = pft_cover[3 * n + i], c5 = pft_cover[5 * n + i];
+      let b;
+      if (perm[i]) b = 2;
+      else if (S.lava[i] > 0.5) b = 13;
+      else if (wetC > 0.35) b = 11;
+      else if (soil_comp[2 * n + i] > 0.6 && pt < 0.25) b = 12;
+      else if (pt > 0.45) {
+        b = c2 >= c0 && c2 >= c1 ? 4 : c0 >= c1 ? (tcA[i] > 15 ? 7 : 6) : 5;
+      } else if (c5 > 0.3) b = 3;
+      else if (ai < 0.15 && pt < 0.15) b = 10;
+      else if (pt > 0.15 && ai < 0.75 && (c0 + c1) > c2) b = 9;
+      else b = c3 > 0.15 ? 8 : ai < 0.3 ? 10 : 8;
+      biome_id[i] = b;
+    }
+    return { soil_comp, soil_fert, soil_whc, aridity_AI, pft_cover, phenology_m, snow_swe_m, ice_cover_m, biome_id, perm };
+  }
+
+  /* ======================= zoom LOD: viewport-limited re-simulation (Layer 6 §3) =======================
+     Region (base-cell coords) → fine grid fw × fh. z_topo and climate fields are Catmull–Rom upsampled; micro
+     relief fades to 0 at sea level and on lakes so the shore never moves; D∞ adds tributaries with A ≥ 2.5 km²
+     that join the base river graph; Layer 4 then runs on the fine grid. Read-only on W. */
+  function* detailGen(W, rx0, ry0, rw, rh, fw, fh) {
+    const cs = rw / fw, n = fw * fh, dxB = W.gridMeta.dx_m, dxm = dxB * cs, cellKm = dxm / 1000, cellA = cellKm * cellKm;
+    const nz = Lab.Noise(W.seed + 101);
+    const bx = (x) => rx0 + (x + 0.5) * cs - 0.5, by = (y) => ry0 + (y + 0.5) * cs - 0.5;
+    const z = new Float32Array(n), zw = new Float32Array(n).fill(NaN), wt = new Uint8Array(n), lakeF = new Int32Array(n).fill(-1);
+    const zBase = new Float32Array(n);
+    // ---- terrain: bicubic + attenuated micro relief (wavelengths between the base cell and the fine cell)
+    const ampS = (1 - smooth(0.6, 1, cs));
+    for (let y = 0; y < fh; y++) for (let x = 0; x < fw; x++) {
+      const X = bx(x), Y = by(y), i = y * fw + x;
+      const zb = cubic(W.z_topo, GW, GH, X, Y);
+      zBase[i] = zb;
+      const bi = clamp(Math.round(Y), 0, GH - 1) * GW + clamp(Math.round(X), 0, GW - 1), bt = W.water_type[bi];
+      const lakeLike = bt === WT.LAKE || bt === WT.SALT || bt === WT.LAGOON;
+      const sl = W.slope[bi], amp = ampS * (4 + 0.22 * Math.tan(sl) * dxB) * smooth(0, 40, Math.abs(zb)) * (lakeLike ? 0 : 1);
+      const kx = (X * dxB) / 1000, ky = (Y * dxB) / 1000; // km
+      const f0 = 1 / Math.max(0.2, dxB / 1000);
+      z[i] = zb + amp * (nz.fbm(kx * f0 * 1.3, ky * f0 * 1.3, 4) * 0.8 + nz.ridged(kx * f0 * 2.7, ky * f0 * 2.7, 3) * 0.4 - 0.2);
+    }
+    yield 1;
+    // ---- water: the shore is where z_topo meets the base water surface (lakes keep z_lake, sea 0)
+    for (let y = 0; y < fh; y++) for (let x = 0; x < fw; x++) {
+      const i = y * fw + x, X = bx(x), Y = by(y);
+      const bxI = clamp(Math.round(X), 0, GW - 1), byI = clamp(Math.round(Y), 0, GH - 1);
+      // nearest lake / sea among the 3×3 base neighbours
+      let lk = -1, lz = 0, seaN = false;
+      for (let dy = -1; dy <= 1; dy++) for (let dx2 = -1; dx2 <= 1; dx2++) {
+        const xx = clamp(bxI + dx2, 0, GW - 1), yy = clamp(byI + dy, 0, GH - 1), j = yy * GW + xx, t = W.water_type[j];
+        if ((t === WT.LAKE || t === WT.SALT) && W.lakeId[j] >= 0) { lk = W.lakeId[j]; lz = W.z_water[j]; }
+        if (t === WT.SEA || t === WT.LAGOON) seaN = true;
+      }
+      if (lk >= 0 && z[i] < lz) { wt[i] = W.lakes[lk].salt ? WT.SALT : WT.LAKE; zw[i] = lz; lakeF[i] = lk; continue; }
+      if (z[i] <= 0 && seaN) { const t = W.water_type[byI * GW + bxI]; wt[i] = t === WT.LAGOON ? WT.LAGOON : WT.SEA; zw[i] = 0; continue; }
+      if (z[i] <= 0) z[i] = 0.5;
+    }
+    yield 2;
+    // ---- base rivers at fine resolution: carve the channel (true width) and the valley floor
+    const rDist = new Float32Array(n).fill(1e9), rW = new Float32Array(n), rZw = new Float32Array(n), rB = new Float32Array(n);
+    const stamp = (x0, y0, W0, zb0, zw0, S0) => {
+      const fx = (x0 - rx0 + 0.5) / cs - 0.5, fy = (y0 - ry0 + 0.5) / cs - 0.5;
+      const f = smooth(2e-3, 2e-4, S0), B = W0 * (3 + 22 * f), rad = Math.min(40, (B / 2 + W0) / dxm + 1);
+      if (fx < -rad || fy < -rad || fx > fw + rad || fy > fh + rad) return;
+      for (let yy = Math.max(0, Math.floor(fy - rad)); yy <= Math.min(fh - 1, Math.ceil(fy + rad)); yy++)
+        for (let xx = Math.max(0, Math.floor(fx - rad)); xx <= Math.min(fw - 1, Math.ceil(fx + rad)); xx++) {
+          const i = yy * fw + xx, d = Math.hypot(xx - fx, yy - fy) * dxm;
+          if (d < rDist[i]) { rDist[i] = d; rW[i] = W0; rZw[i] = zw0; rB[i] = B; }
+          if (wt[i] === WT.LAKE || wt[i] === WT.SALT) continue;
+          if (wt[i] === WT.SEA && zw0 <= 0.01) continue;
+          const cov = clamp((W0 / 2 + dxm / 2 - d) / dxm, 0, 1) * Math.min(1, W0 / dxm);
+          if (cov > 0) z[i] = Math.min(z[i], lerp(z[i], zb0, cov));
+          if (f > 0.15 && d < B / 2 && z[i] > zw0 + 1.5) z[i] = lerp(z[i], zw0 + 1.5, f * smooth(B / 2, B / 4, d) * smooth(zw0 + 60, zw0 + 4, z[i]) * 0.8);
+          if (W0 >= 0.6 * dxm && d < W0 / 2 + dxm * 0.35 && wt[i] !== WT.SEA) { wt[i] = WT.RIVER; zw[i] = zw0; z[i] = Math.min(z[i], zb0); }
+        }
+    };
+    const pad = 4;
+    for (const R of W.riverGraph.rivers) {
+      for (let k = 0; k < R.n; k++) {
+        if (R.x[k] < rx0 - pad || R.y[k] < ry0 - pad || R.x[k] > rx0 + rw + pad || R.y[k] > ry0 + rh + pad) continue;
+        stamp(R.x[k], R.y[k], R.W[k], R.zb[k], R.zw[k], R.S[k]);
+        if (k < R.n - 1) { // fill gaps between vertices at fine resolution
+          const sp = Math.hypot(R.x[k + 1] - R.x[k], R.y[k + 1] - R.y[k]) / cs, sub = Math.min(12, Math.floor(sp / 0.7));
+          for (let t = 1; t <= sub; t++) { const u = t / (sub + 1); stamp(lerp(R.x[k], R.x[k + 1], u), lerp(R.y[k], R.y[k + 1], u), lerp(R.W[k], R.W[k + 1], u), lerp(R.zb[k], R.zb[k + 1], u), lerp(R.zw[k], R.zw[k + 1], u), R.S[k]); }
+        }
+      }
+    }
+    yield 3;
+    // ---- D∞ tributaries with A ≥ 2.5 km² that join the base network
+    const sink = new Uint8Array(n);
+    for (let i = 0; i < n; i++) sink[i] = wt[i] !== WT.LAND || rDist[i] < Math.max(rW[i] / 2, dxm * 0.7) ? 1 : 0;
+    const order = new Int32Array(n);
+    const Fd = priorityFlood(z, fw, fh, sink, 0.005, new Float32Array(n), Heap(n), order);
+    const r1 = new Int32Array(n), r2 = new Int32Array(n), p1 = new Float32Array(n), th = new Float32Array(n), sl = new Float32Array(n);
+    dinf(Fd, fw, fh, dxm, sink, r1, r2, p1, th, sl);
+    const A = new Float32Array(n), Qd = new Float32Array(n);
+    for (let y = 0; y < fh; y++) for (let x = 0; x < fw; x++) {
+      const i = y * fw + x; A[i] = cellA; Qd[i] = samp(W.Qyr, GW, GH, bx(x), by(y)) * ((cellA * 1e6) / 1000 / 31557600);
+    }
+    for (let k = n - 1; k >= 0; k--) {
+      const i = order[k]; if (sink[i]) continue;
+      if (r1[i] >= 0) { A[r1[i]] += A[i] * p1[i]; Qd[r1[i]] += Qd[i] * p1[i]; }
+      if (r2[i] >= 0) { A[r2[i]] += A[i] * (1 - p1[i]); Qd[r2[i]] += Qd[i] * (1 - p1[i]); }
+    }
+    const Amin = Math.max(2.5, 24 * cellA), hasUp = new Uint8Array(n), heads = [];
+    for (let i = 0; i < n; i++) if (A[i] >= Amin && !sink[i] && r1[i] >= 0) hasUp[r1[i]] = 1;
+    for (let i = 0; i < n; i++) if (A[i] >= Amin && !hasUp[i] && !sink[i]) heads.push(i);
+    const own = new Int32Array(n).fill(-1), trib = [];
+    const vx = new Float32Array(n), vy = new Float32Array(n);
+    for (let i = 0; i < n; i++) if (r1[i] >= 0 && !sink[i]) { vx[i] = Math.cos(th[i]); vy[i] = -Math.sin(th[i]); }
+    heads.sort((a, b) => A[a] - A[b]);
+    for (const h0 of heads) {
+      if (own[h0] >= 0) continue;
+      const id = trib.length, xs = [], ys = [], as = [], qs = [];
+      let x = h0 % fw, y = (h0 / fw) | 0, same = 0, cell = h0;
+      for (let st = 0; st < 4 * (fw + fh); st++) {
+        const i = clamp(Math.round(y), 0, fh - 1) * fw + clamp(Math.round(x), 0, fw - 1);
+        xs.push(rx0 + (x + 0.5) * cs - 0.5); ys.push(ry0 + (y + 0.5) * cs - 0.5); as.push(A[i]); qs.push(Qd[i]);
+        if (sink[i] || (own[i] >= 0 && own[i] !== id)) break;
+        own[i] = id;
+        if (i === cell) same++; else { same = 0; cell = i; }
+        let ux = samp(vx, fw, fh, x, y), uy = samp(vy, fw, fh, x, y); const ul = Math.hypot(ux, uy);
+        if (ul < 0.3 || same > 3) { const r = r1[i]; if (r < 0) break; x = r % fw; y = (r / fw) | 0; same = 0; }
+        else { x += (ux / ul) * 0.5; y += (uy / ul) * 0.5; }
+        if (x < 0 || y < 0 || x > fw - 1 || y > fh - 1) break;
+      }
+      if (xs.length < 4) continue;
+      const m = xs.length, R = { x: Float32Array.from(xs), y: Float32Array.from(ys), n: m, A: Float32Array.from(as), Q: Float32Array.from(qs), W: new Float32Array(m), detail: true };
+      for (let k = 0; k < m; k++) {
+        const k0 = Math.max(0, k - 3), k1 = Math.min(m - 1, k + 3);
+        const S = clamp((samp(Fd, fw, fh, (R.x[k0] - rx0 + 0.5) / cs - 0.5, (R.y[k0] - ry0 + 0.5) / cs - 0.5) - samp(Fd, fw, fh, (R.x[k1] - rx0 + 0.5) / cs - 0.5, (R.y[k1] - ry0 + 0.5) / cs - 0.5)) / Math.max(dxm, (k1 - k0) * 0.5 * dxm), 1e-4, 0.4);
+        R.W[k] = 4.3 * Math.pow(Math.max(0.01, R.Q[k]), 0.42) * Math.pow(S, -0.22);
+      }
+      trib.push(R);
+    }
+    yield 4;
+    // ---- fine-grid fields for Layer 4
+    const T = new Float32Array(12 * n), P = new Float32Array(12 * n), PET = new Float32Array(12 * n);
+    const sm = new Float32Array(n), sed = new Float32Array(n), Rr = new Float32Array(n), ash = new Float32Array(n), lava = new Float32Array(n), dune = new Float32Array(n), levee = new Float32Array(n), bsw = new Float32Array(n);
+    for (let y = 0; y < fh; y++) for (let x = 0; x < fw; x++) {
+      const i = y * fw + x, X = bx(x), Y = by(y);
+      const surfF = wt[i] === WT.LAKE || wt[i] === WT.SALT ? zw[i] : z[i], dz = Math.max(0, surfF) - Math.max(0, zBase[i]);
+      for (let m = 0; m < 12; m++) {
+        const t = cubic(W.temp_m.subarray(m * N, (m + 1) * N), GW, GH, X, Y) - 0.0065 * dz;
+        T[m * n + i] = t; P[m * n + i] = Math.max(0, cubic(W.precip_m.subarray(m * N, (m + 1) * N), GW, GH, X, Y));
+        PET[m * n + i] = (58.93 / 12) * clamp(t, 0, 30);
+      }
+      sed[i] = Math.max(0, samp(W.sediment_depth, GW, GH, X, Y)); Rr[i] = samp(W.rock_hard, GW, GH, X, Y);
+      ash[i] = samp(W.ash, GW, GH, X, Y); lava[i] = samp(W.lava, GW, GH, X, Y); dune[i] = samp(W.coastal_feats.dune, GW, GH, X, Y);
+      // soil moisture from channels at this resolution (base rivers + new tributaries) and lakes
+      if (rDist[i] < 5e8) {
+        const Wc0 = rW[i], Ls = Math.max(150, 0.8 * (rB[i] + 4 * Wc0));
+        sm[i] = (220 + 380 * clamp(Math.log10(Math.max(1, Wc0)) / 3, 0, 1)) * Math.exp(-rDist[i] / Ls);
+        const f = rB[i] / Math.max(1, Wc0) > 10 ? 1 : 0, hab = z[i] - rZw[i];
+        levee[i] = f * smooth(4 * Wc0 + dxm, Wc0, rDist[i]) * smooth(8, 2, hab);
+        bsw[i] = f * smooth(1.5 * Wc0, 6 * Wc0, rDist[i]) * smooth(rB[i] / 2, rB[i] / 4, rDist[i]) * smooth(6, 1, hab);
+      }
+      sm[i] = Math.max(sm[i], samp(W.soil_moisture, GW, GH, X, Y) * 0.6);
+    }
+    for (const R of trib) for (let k = 0; k < R.n; k++) {
+      const fx = (R.x[k] - rx0 + 0.5) / cs - 0.5, fy = (R.y[k] - ry0 + 0.5) / cs - 0.5, Wd = R.W[k], Ls = Math.max(150, 0.8 * 7 * Wd), rad = Math.min(10, (3 * Ls) / dxm);
+      for (let yy = Math.max(0, Math.floor(fy - rad)); yy <= Math.min(fh - 1, Math.ceil(fy + rad)); yy++)
+        for (let xx = Math.max(0, Math.floor(fx - rad)); xx <= Math.min(fw - 1, Math.ceil(fx + rad)); xx++) {
+          const i = yy * fw + xx, d = Math.hypot(xx - fx, yy - fy) * dxm;
+          sm[i] = Math.max(sm[i], (220 + 380 * clamp(Math.log10(Math.max(1, Wd)) / 3, 0, 1)) * Math.exp(-d / Ls));
+        }
+    }
+    const slope = new Float32Array(n);
+    for (let y = 0; y < fh; y++) for (let x = 0; x < fw; x++) {
+      const at = (xx, yy) => z[clamp(yy, 0, fh - 1) * fw + clamp(xx, 0, fw - 1)];
+      const gx = ((at(x + 1, y - 1) + 2 * at(x + 1, y) + at(x + 1, y + 1)) - (at(x - 1, y - 1) + 2 * at(x - 1, y) + at(x - 1, y + 1))) / (8 * dxm);
+      const gy = ((at(x - 1, y + 1) + 2 * at(x, y + 1) + at(x + 1, y + 1)) - (at(x - 1, y - 1) + 2 * at(x, y - 1) + at(x + 1, y - 1))) / (8 * dxm);
+      slope[y * fw + x] = Math.atan(Math.hypot(gx, gy));
+    }
+    yield 5;
+    const L4 = surfaceLayer({ w: fw, h: fh, dxm, x0: rx0, y0: ry0, cs, z, zw, wt, slope, T, P, PET, sm, sed, R: Rr, ash, lava, dune, levee, backswamp: bsw }, W);
+    return Object.assign({ rx0, ry0, rw, rh, w: fw, h: fh, cs, dxm, z_topo: z, z_water: zw, water_type: wt, lakeF, slope, temp_m: T, precip_m: P, soil_moisture: sm, tribs: trib, flow_accF: A }, L4);
+  }
+  function detailRun(W, r) { const g = detailGen(W, r.x, r.y, r.w, r.h, r.fw, r.fh); for (;;) { const s = g.next(); if (s.done) return s.value; } }
+
+  /* ======================= natural-feature names (labels; settlements are Layer 5, reserved) ======================= */
+  const SYL_A = ['ka', 'lo', 'mi', 'ra', 'ven', 'sol', 'tar', 'el', 'dor', 'ny', 'qua', 'bri', 'ost', 'mar', 'zel', 'ki', 'vor', 'lun', 'san', 'tir', 'ae', 'gal', 'hel', 'ro'];
+  const SYL_B = ['ria', 'thos', 'ven', 'mor', 'dal', 'ra', 'nis', 'gard', 'lon', 'tea', 'vik', 'mir', 'sus', 'land', 'ore', 'ka', 'ten', 'bel'];
+  function nameGen(rng) {
+    const used = new Set();
+    return () => {
+      for (let t = 0; t < 30; t++) {
+        let s = rng.pick(SYL_A) + (rng() < 0.55 ? rng.pick(SYL_A) : '') + rng.pick(SYL_B);
+        s = s[0].toUpperCase() + s.slice(1);
+        if (!used.has(s) && s.length <= 11) { used.add(s); return s; }
+      }
+      return 'Nova' + used.size;
+    };
+  }
+  function naturalNames(W, rng) {
+    const nm = nameGen(rng), out = [], z = W.z_topo, wt = W.water_type;
+    // peaks: highest local maxima, well apart
+    const peaks = [];
+    for (let y = 3; y < GH - 3; y += 2) for (let x = 3; x < GW - 3; x += 2) {
+      const i = y * GW + x;
+      if (wt[i] !== WT.LAND || z[i] < 600) continue;
+      let top = true;
+      for (let d = 0; d < 8 && top; d++) if (z[(y + NB8Y[d] * 2) * GW + x + NB8X[d] * 2] > z[i]) top = false;
+      if (top) peaks.push(i);
+    }
+    peaks.sort((a, b) => z[b] - z[a]);
+    const far = (x, y, d) => out.every((p) => Math.hypot(p.x - x, p.y - y) > d);
+    for (const i of peaks) {
+      if (out.length >= 6) break;
+      const x = i % GW, y = (i / GW) | 0;
+      if (!far(x, y, 40)) continue;
+      out.push({ kind: 'peak', name: 'Mt. ' + nm(), x, y, h: Math.round(z[i]) });
+    }
+    for (const v of W.volcanoes.slice(0, 4)) if (far(v.x, v.y, 18)) out.push({ kind: 'volcano', name: 'Mt. ' + nm(), x: v.x, y: v.y, h: Math.round(z[clamp(Math.round(v.y), 0, GH - 1) * GW + clamp(Math.round(v.x), 0, GW - 1)]) });
+    for (const L of W.lakes.slice(0, 4)) {
+      let sx = 0, sy = 0, c = 0;
+      for (let i = 0; i < N; i += 1) if (W.lakeId[i] === L.id) { sx += i % GW; sy += (i / GW) | 0; c++; }
+      if (c > 3) out.push({ kind: 'lake', name: 'Lake ' + nm(), x: sx / c, y: sy / c });
+    }
+    // seas: far-from-land points of the sea
+    const sea = new Uint8Array(N); for (let i = 0; i < N; i++) sea[i] = wt[i] === WT.SEA ? 0 : 1;
+    const dl = chamfer(sea, GW, GH, 1);
+    for (let k = 0; k < 3; k++) {
+      let best = -1, bd = 12;
+      for (let i = 0; i < N; i += 3) { const x = i % GW, y = (i / GW) | 0; if (dl[i] > bd && far(x, y, 90)) { bd = dl[i]; best = i; } }
+      if (best < 0) break;
+      out.push({ kind: 'sea', name: (k ? 'Sinus ' : 'Mare ') + nm(), x: best % GW, y: (best / GW) | 0 });
+    }
+    // great rivers: label at 60 % of the longest trunks
+    const rv = W.riverGraph.rivers.filter((R) => R.mouth === 'sea').sort((a, b) => b.Q[b.n - 1] - a.Q[a.n - 1]).slice(0, 3);
+    for (const R of rv) { const k = Math.floor(R.n * 0.6); if (far(R.x[k], R.y[k], 20)) out.push({ kind: 'river', name: nm() + ' R.', x: R.x[k], y: R.y[k] }); }
+    // a region name for the largest land mass
+    let lx = 0, ly = 0, lc = 0; for (let i = 0; i < N; i += 7) if (wt[i] === WT.LAND) { lx += i % GW; ly += (i / GW) | 0; lc++; }
+    if (lc && far(lx / lc, ly / lc, 30)) out.push({ kind: 'region', name: nm().toUpperCase(), x: lx / lc, y: ly / lc });
     return out;
   }
-  /* ======================= settlements, roads, sea routes, names ======================= */
-  function nameGen(rng) {
-    const A = ['ar', 'bel', 'cor', 'dun', 'el', 'fen', 'gal', 'hal', 'is', 'kar', 'lor', 'mar', 'nor', 'os', 'per', 'quel', 'ros', 'sal', 'tor', 'ul', 'ven', 'wyn', 'yr', 'zan', 'tha', 'mir', 'ser', 'cal', 'dor', 'ves'];
-    const Bv = ['a', 'e', 'i', 'o', 'an', 'en', 'ar', 'or', 'il', 'un', 'as'];
-    const E = ['ia', 'ova', 'heim', 'port', 'mouth', 'ford', 'burg', 'is', 'ar', 'enne', 'ica', 'ona', 'um', 'avia'];
-    const cap = (s) => s[0].toUpperCase() + s.slice(1);
-    const word = () => cap(rng.pick(A) + (rng.chance(0.5) ? rng.pick(Bv) : '') + rng.pick(E));
-    return {
-      town: word,
-      peak: () => 'Mt. ' + cap(rng.pick(A) + rng.pick(['on', 'ar', 'eth', 'ir', 'ul'])),
-      island: () => word().toUpperCase(),
-      sea: () => rng.pick(['MARE ', 'OCEANVS ', 'SINVS ', 'MARE ']) + (rng.pick(A) + rng.pick(['icum', 'anum', 'ivm', 'eum'])).toUpperCase(),
-    };
-  }
-  function settle(D) {
-    const { H, land, RV, lake, SL, rng } = D;
-    const sea = new Uint8Array(N);
-    for (let i = 0; i < N; i++) sea[i] = land[i] || lake[i] ? 0 : 1;
-    D.WD = Lab.distField(land, GW, GH);
-    D.LD = Lab.distField(sea, GW, GH);
-    const LD = D.LD, WD = D.WD;
-    const names = nameGen(rng);
-    const feats = [];
-    for (const m of D.mouths) feats.push([m.i, 3 + Math.min(m.f, 20) * 0.08]);
-    for (const i of D.confl) feats.push([i, 2.2 + Math.min(RV[i], 20) * 0.06]);
-    for (let t = 0; t < 2500; t++) {
-      const i = rng.int(0, N - 1);
-      if (!land[i] || LD[i] > 2) continue;
-      const x = i % GW, y = (i / GW) | 0;
-      let lc = 0, tot = 0;
-      for (let r = -9; r <= 9; r += 3)
-        for (let q = -9; q <= 9; q += 3) { lc += land[clamp(y + r, 0, GH - 1) * GW + clamp(x + q, 0, GW - 1)]; tot++; }
-      if (lc / tot > 0.6) feats.push([i, 1.4 + (lc / tot - 0.6) * 5]);
-    }
-    // habitable: low, gentle, not frozen / barren unless water is at hand
-    const good = (j) => land[j] && H[j] < 0.26 && SL[j] < 0.012 && !RV[j] && !lake[j] && D.bio[j] !== B.ICE && D.bio[j] !== B.ROCK && D.bio[j] !== B.VOLCANIC && !D.lagoon[j] && (D.AI[j] > 0.25 || D.S[j] > 150);
-    const cand = [];
-    for (const [i, w] of feats) {
-      const x = i % GW, y = (i / GW) | 0;
-      let best = -1, bs = 1e9;
-      for (let r = -4; r <= 4; r++)
-        for (let q = -4; q <= 4; q++) {
-          const xx = x + q, yy = y + r;
-          if (xx < 3 || yy < 3 || xx >= GW - 3 || yy >= GH - 3) continue;
-          const j = yy * GW + xx;
-          if (!good(j)) continue;
-          const sc = SL[j] * 60 + H[j] * 2 + Math.hypot(q, r) * 0.08 - (D.bio[j] === B.TUNDRA ? -0.6 : 0);
-          if (sc < bs) { bs = sc; best = j; }
-        }
-      if (best >= 0) cand.push([w - bs * 0.5 + rng() * 0.3, best]);
-    }
-    for (let t = 0; t < 1500; t++) {
-      const j = rng.int(0, N - 1);
-      if (good(j) && LD[j] < 6) cand.push([0.5 + rng() * 0.3 - SL[j] * 30, j]);
-    }
-    cand.sort((a, b) => b[0] - a[0]);
-    const cities = [];
-    for (const [, i] of cand) {
-      const x = i % GW, y = (i / GW) | 0;
-      if (cities.every((c) => Math.hypot(c.x - x, c.y - y) > 34)) {
-        cities.push({ x, y, i, name: names.town(), size: cities.length === 0 ? 1.6 : rng.range(0.7, 1.2), port: LD[i] < 5, ang: rng() * Math.PI, cap: cities.length === 0 });
-        if (cities.length >= 7) break;
-      }
-    }
-    const U = new Float32Array(N), CI = new Uint8Array(N);
-    for (let i = 0; i < N; i++) {
-      if (!land[i]) continue;
-      const x = i % GW, y = (i / GW) | 0;
-      let best = 0, bi = 0;
-      cities.forEach((c, ci) => {
-        const r = 4.5 * c.size, dd = (c.x - x) ** 2 + (c.y - y) ** 2;
-        const v = Math.exp(-dd / (2 * r * r));
-        if (v > best) { best = v; bi = ci; }
-      });
-      U[i] = best * clamp(1 - SL[i] * 40, 0, 1);
-      CI[i] = bi;
-    }
-    const RW = GW / 2, RH = GH / 2;
-    const coarseCost = (j) => {
-      const i = ((j / RW) | 0) * 2 * GW + (j % RW) * 2;
-      if (!land[i]) return Infinity;
-      return 1 + SL[i] * 400 + Math.max(0, H[i]) * 6;
-    };
-    const roads = [], connected = [0];
-    for (let a = 1; a < cities.length; a++) {
-      let best = -1, bd = 1e9;
-      for (const b of connected) { const d = Math.hypot(cities[a].x - cities[b].x, cities[a].y - cities[b].y); if (d < bd) { bd = d; best = b; } }
-      const ci = (c) => ((c.y / 2) | 0) * RW + ((c.x / 2) | 0);
-      const p = Lab.astar(RW, RH, coarseCost, ci(cities[a]), ci(cities[best]));
-      if (p) roads.push(Lab.chaikin(p.map((j) => [(j % RW) * 2 + 0.5, ((j / RW) | 0) * 2 + 0.5]), 2));
-      connected.push(a);
-    }
-    const seaCost = (j) => {
-      const i = ((j / RW) | 0) * 2 * GW + (j % RW) * 2;
-      if (land[i]) return Infinity;
-      return 1 + (WD[i] < 4 ? 3 : 0);
-    };
-    const routes = [], ports = cities.filter((c) => c.port);
-    const seaNear = (c) => {
-      let best = -1, bd = 1e9;
-      for (let r = -8; r <= 8; r++)
-        for (let q = -8; q <= 8; q++) {
-          const j = clamp(((c.y / 2) | 0) + r, 0, RH - 1) * RW + clamp(((c.x / 2) | 0) + q, 0, RW - 1);
-          if (seaCost(j) < Infinity && q * q + r * r < bd) { bd = q * q + r * r; best = j; }
-        }
-      return best;
-    };
-    for (let a = 0; a < ports.length; a++) {
-      const s = seaNear(ports[a]);
-      if (s < 0) continue;
-      const targets = [];
-      if (a + 1 < ports.length) targets.push(seaNear(ports[a + 1]));
-      if (a < 2) {
-        const ex = rng.chance(0.5) ? rng.int(2, RW - 3) : rng.pick([1, RW - 2]);
-        const ey = ex === 1 || ex === RW - 2 ? rng.int(2, RH - 3) : rng.pick([1, RH - 2]);
-        targets.push(ey * RW + ex);
-      }
-      for (const g of targets) {
-        if (g < 0 || seaCost(g) === Infinity) continue;
-        const p = Lab.astar(RW, RH, seaCost, s, g);
-        if (p && p.length > 6) routes.push(Lab.chaikin(p.map((j) => [(j % RW) * 2 + 0.5, ((j / RW) | 0) * 2 + 0.5]), 3));
-      }
-    }
-    Object.assign(D, { cities, roads, routes, names, U, CI });
-    // initial place names: settlements, highest summits, the land mass, open seas
-    const places = cities.map((c) => ({ x: c.x, y: c.y, name: c.name, kind: c.cap ? 'capital' : 'town' }));
-    const peaks = [];
-    for (let y = 8; y < GH - 8; y += 2)
-      for (let x = 8; x < GW - 8; x += 2) {
-        const h = H[y * GW + x];
-        if (h < 0.45) continue;
-        let top = true;
-        for (let q = -6; q <= 6 && top; q += 2) for (let p = -6; p <= 6; p += 2) if (H[(y + q) * GW + x + p] > h) { top = false; break; }
-        if (top && peaks.every((p) => Math.hypot(p[0] - x, p[1] - y) > 40)) peaks.push([x, y, h]);
-      }
-    peaks.sort((a, b) => b[2] - a[2]);
-    const volc = D.tect.volc.slice().sort((a, b) => b.act - a.act).slice(0, 3);
-    for (const v of volc) if (D.H[Math.round(v.y) * GW + Math.round(v.x)] > 0) places.push({ x: v.x, y: v.y, name: names.peak(), kind: 'volcano' });
-    for (const [x, y] of peaks.filter((p) => volc.every((v) => Math.hypot(v.x - p[0], v.y - p[1]) > 20)).slice(0, 3)) places.push({ x, y, name: names.peak(), kind: 'peak' });
-    let li = -1, lv = 0;
-    for (let i = 0; i < N; i++) if (LD[i] > lv) { lv = LD[i]; li = i; }
-    if (li >= 0) places.push({ x: li % GW, y: ((li / GW) | 0) + 9, name: names.island(), kind: 'region' });
-    const used = [];
-    for (let k = 0; k < 2; k++) {
-      let bi = -1, bd = 0;
-      for (let y = 24; y < GH - 24; y += 3)
-        for (let x = 40; x < GW - 40; x += 3) {
-          const i = y * GW + x, far = used.length ? Math.min(...used.map(([ux, uy]) => Math.hypot(ux - x, uy - y))) : 99;
-          const v = Math.min(WD[i], 16) + Math.min(far, 70) * 0.12;
-          if (WD[i] > 8 && far > 60 && v > bd) { bd = v; bi = i; }
-        }
-      if (bi < 0) break;
-      used.push([bi % GW, (bi / GW) | 0]);
-      places.push({ x: bi % GW, y: (bi / GW) | 0, name: names.sea(), kind: 'sea' });
-    }
-    D.places0 = places;
-  }
 
-
-  /* ======================= public: full generation (seed-fixed layer) ======================= */
+  /* ======================= public API ======================= */
   function generate(seed, opt) {
-    const t0 = performance.now(), tm = {};
-    const mark = (k) => { tm[k] = Math.round(performance.now() - t0); };
-    const U0 = uplift(seed, opt.terrain, opt.dyn);
-    const lr = LMAP[U0.type], Lx = Math.round(U0.rng.range(lr[0], lr[1]) / 10) * 10;
-    const km = Lx / GW;
-    const D = { seed, type: U0.type, rng: U0.rng, H: U0.H, w: GW, h: GH, x0: 0, y0: 0, cs: 1, km, Lx };
-    // effective slope factor: dz/dx (m/m) per H-gradient, with the DEM-resolution scaling of slope (∝ res^-0.4)
-    D.kz = clamp(4 * Math.pow(km, -0.6), 1.4, 8);
-    D.latSpan = (GH * km) / 111;
-    D.phiC = opt.lat < 0.5 ? 8 + 68 * opt.lat : 42 + 48 * (opt.lat - 0.5);
-    // relief scales with the land mass (a 100 km island rarely tops ~3 km)
-    const hs = { island: 0.62, archi: 0.72, bay: 0.72, coast: 0.62, strait: 0.62 }[D.type];
-    for (let i = 0; i < N; i++) if (D.H[i] > 0) D.H[i] *= hs;
-    D.hScale = hs;
-    D.R = U0.R;
-    tectonics(D, opt);
-    mark('tectonics');
-    erode(D.H, seed, opt.dyn, D.R);
-    mark('erosion');
-    const refresh = () => {
-      D.land = new Uint8Array(N);
-      for (let i = 0; i < N; i++) D.land[i] = D.H[i] > 0 ? 1 : 0;
-      D.Dsea = Lab.distField(Uint8Array.from(D.land, (l) => 1 - l), GW, GH);
-      gradients(D);
-    };
-    refresh();
-    D.lake = new Uint8Array(N);
-    // padded macro relief for the climate solvers (same seed, continued beyond the window)
-    D.Uat = (x, y) => { const h = U0.at(x, y); return h > 0 ? h * hs : h; };
-    const P = buildPad(D);
-    globalWind(D, P);
-    mark('global wind');
-    currents(D, P);
-    mark('currents');
-    monthlyT(D, opt);
-    mark('heat');
-    windAndRain(D, P);
-    mark('wind+rain');
-    hydrology(D);
-    mark('hydro');
-    refresh();
-    for (let i = 0; i < N; i++) if (D.lake[i]) D.land[i] = 0;
-    D.Hs = surfaceOf(D.H, D.zl, D.lake);
-    D.Eb = Float32Array.from(D.H, (h, i) => (D.lake[i] && D.zl[i] > 0 ? D.zl[i] + h : h)); // bed elevation (lake floors) // surface elevation (lake water level, sea 0 / bathymetry)
-    // lake surface spread a few cells beyond each shore (bicubic resampling of the detail grid needs it there)
-    D.zlX = Float32Array.from(D.zl);
-    for (let pass = 0; pass < 3; pass++) {
-      const z0 = Float32Array.from(D.zlX);
-      for (let y = 0; y < GH; y++)
-        for (let x = 0; x < GW; x++) {
-          const i = y * GW + x;
-          if (z0[i] > 0) continue;
-          let m = 0;
-          for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) { const xx = x + dx, yy = y + dy; if (xx >= 0 && yy >= 0 && xx < GW && yy < GH) m = Math.max(m, z0[yy * GW + xx]); }
-          D.zlX[i] = m;
-        }
-    }
-    monthlyT(D, opt); // the relief changed (incision, deltas, cliffs): refresh lapse-rate & aspect terms
-    volcanicFields(D);
-    Object.assign(D, { lagF: D.lagF });
-    classify(D, D);
-    mark('biome');
-    settle(D);
-    mark('settle');
-    D.timing = tm;
-    return D;
+    opt = opt || {};
+    const t0 = performance.now(), rng = Lab.RNG(seed);
+    const pick = opt.terrain && LMAP[opt.terrain] ? opt.terrain : TTYPES[rng.int(0, TTYPES.length - 1)];
+    const lat = opt.lat === undefined ? 38 : opt.lat, dyn = opt.dyn === undefined ? 0.5 : opt.dyn;
+    const tm = {};
+    let t = performance.now();
+    const L0 = layer0(pick, lat, rng); tm.L0 = performance.now() - t; t = performance.now();
+    const L1 = layer1(seed, pick, dyn, L0, rng); tm.L1 = performance.now() - t; t = performance.now();
+    const L2 = layer2(seed, L0, L1); tm.L2 = performance.now() - t; t = performance.now();
+    const L3 = layer3(seed, L0, L1, L2, rng); tm.L3 = performance.now() - t; t = performance.now();
+    const L4 = surfaceLayer({
+      w: GW, h: GH, dxm: L0.gridMeta.dx_m, x0: 0, y0: 0, cs: 1, z: L3.z_topo, zw: L3.z_water, wt: L3.water_type, slope: L3.slope,
+      T: L3.temp_m, P: L2.precip_m, PET: L2.pet_m, sm: L3.soil_moisture, sed: L3.sediment_depth, R: L1.rock_hard, ash: L3.ash, lava: L3.lava,
+      dune: L3.coastal_feats.dune, levee: L3.coastal_feats.levee, backswamp: L3.coastal_feats.backswamp,
+    }, L2);
+    tm.L4 = performance.now() - t;
+    const W = Object.assign({ seed, type: pick, dyn, lat }, L0, L1, L2, L3, L4);
+    W.temp_m = L3.temp_m; // Layer 3's lapse-corrected temperature is the one exposed downstream
+    W.temp_atm_m = L2.temp_m;
+    W.names = naturalNames(W, Lab.RNG(seed + 91));
+    W.timing = tm; tm.total = performance.now() - t0;
+    return W;
   }
 
-  /* ======================= viewport detail grid (zoom-dependent layer) ======================= */
-  // Region (rx0, ry0, rw, rh) in base-cell coords at fw × fh cells. Everything seed-fixed (relief skeleton,
-  // climate, rivers, coast) is resampled with C1-smooth bicubic weights (separable, shared by all fields → no
-  // bilinear creases / block patterns); only sub-cell relief noise and small tributaries above a fixed
-  // drainage-area threshold are added here.
-  function* detailGen(D, rx0, ry0, rw, rh, fw, fh) {
-    const n = fw * fh, cs = rw / fw;
-    const FS = { w: fw, h: fh, x0: rx0, y0: ry0, cs, detail: true, kz: D.kz, km: D.km };
-    const nzA = Lab.Noise(D.seed + 4242), nzB = Lab.Noise(D.seed + 4343);
-    const nOct = clamp(Math.floor(Math.log2(2 / (2.2 * cs))) + 1, 1, 7);
-    const bxs = new Float32Array(fw), bys = new Float32Array(fh);
-    for (let i = 0; i < fw; i++) bxs[i] = rx0 + (i + 0.5) * cs - 0.5;
-    for (let j = 0; j < fh; j++) bys[j] = ry0 + (j + 0.5) * cs - 0.5;
-    // separable Catmull-Rom weights + clamped indices per column / row
-    const cw = (t) => [((-t + 2) * t - 1) * t * 0.5, ((3 * t - 5) * t * t + 2) * 0.5, ((-3 * t + 4) * t + 1) * t * 0.5, (t - 1) * t * t * 0.5];
-    const XI = new Int32Array(fw * 4), XW = new Float32Array(fw * 4), YI = new Int32Array(fh * 4), YW = new Float32Array(fh * 4);
-    for (let i = 0; i < fw; i++) {
-      const x = clamp(bxs[i], 0, GW - 1), xi = Math.floor(x), w4 = cw(x - xi);
-      for (let k = 0; k < 4; k++) { XI[i * 4 + k] = clamp(xi - 1 + k, 0, GW - 1); XW[i * 4 + k] = w4[k]; }
-    }
-    for (let j = 0; j < fh; j++) {
-      const y = clamp(bys[j], 0, GH - 1), yi = Math.floor(y), w4 = cw(y - yi);
-      for (let k = 0; k < 4; k++) { YI[j * 4 + k] = clamp(yi - 1 + k, 0, GH - 1) * GW; YW[j * 4 + k] = w4[k]; }
-    }
-    const bc = (a, i, j) => {
-      let s = 0;
-      for (let q = 0; q < 4; q++) {
-        const r = YI[j * 4 + q], wy = YW[j * 4 + q];
-        s += wy * (a[r + XI[i * 4]] * XW[i * 4] + a[r + XI[i * 4 + 1]] * XW[i * 4 + 1] + a[r + XI[i * 4 + 2]] * XW[i * 4 + 2] + a[r + XI[i * 4 + 3]] * XW[i * 4 + 3]);
-      }
-      return s;
-    };
-    const fields = ['R', 'lakeF', 'saltF', 'lagF', 'WET', 'S', 'U', 'RVm', 'ash', 'lava', 'vbare', 'cliff', 'beach', 'fan', 'expo', 'Q', 'delta', 'sand', 'levee', 'dune', 'terF', 'bswF'];
-    for (const f of fields) FS[f] = new Float32Array(n);
-    const H = new Float32Array(n), Hb = new Float32Array(n), CI = new Uint8Array(n), ZL = new Float32Array(n);
-    const deltaF = Float32Array.from(D.delta), sandF = Float32Array.from(D.sand);
-    const src = { ...D, delta: deltaF, sand: sandF };
-    // distance to the seed-fixed vector rivers (fine cells) — channels & floodplains follow them exactly
-    const rmask = new Uint8Array(n), rW = new Float32Array(n), cellM0 = cs * D.km * 1000;
-    const CV = new Float32Array(n), WV = new Float32Array(n), MB = new Float32Array(n).fill(9);
-    for (const r of D.rivers) {
-      for (let k = 1; k < r.length; k++) {
-        const ax = (r[k - 1][0] + 0.5 - rx0) / cs - 0.5, ay = (r[k - 1][1] + 0.5 - ry0) / cs - 0.5;
-        const bx = (r[k][0] + 0.5 - rx0) / cs - 0.5, by = (r[k][1] + 0.5 - ry0) / cs - 0.5;
-        if (Math.max(ax, bx) < -2 || Math.min(ax, bx) > fw + 1 || Math.max(ay, by) < -2 || Math.min(ay, by) > fh + 1) continue;
-        const steps = Math.ceil(Math.hypot(bx - ax, by - ay)) + 1;
-        for (let s = 0; s <= steps; s++) {
-          const xi = Math.round(ax + ((bx - ax) * s) / steps), yi = Math.round(ay + ((by - ay) * s) / steps);
-          if (xi < 0 || yi < 0 || xi >= fw || yi >= fh) continue;
-          rmask[yi * fw + xi] = 1; rW[yi * fw + xi] = Math.max(rW[yi * fw + xi], r[k][2]);
-        }
-        // channel baked into the fine relief: bed cut d = 1.2·√W + 2 m over the channel core (half-width
-        // max(0.6 cell, W/2)), a valley of half-width 3 W lowered by 0.35 d, and toward a sea mouth the bed target
-        // falls below sea level, linearly over L_m = max(2 km, 12 W): the river opens into the sea in the terrain
-        const W = r[k][2];
-        if (W < 8) continue;
-        const dep = (1.2 * Math.sqrt(W) + 2) / ZU, Rc = Math.max(0.6, (0.5 * W) / cellM0), Rv = clamp((3 * W) / cellM0, Rc + 0.5, 14);
-        const dl = r.ce ? r.ce[k] * D.km * 1000 : 1e9, Lm = Math.max(3000, 20 * W), mouth = dl < Lm;
-        const zt = mouth ? -dep * (1 - dl / Lm) + 0.0006 * (dl / Lm) : 9;
-        const sp = Math.max(0.7, Rv / 3), ns = Math.max(1, Math.ceil(Math.hypot(bx - ax, by - ay) / sp)), Ri = Math.ceil(Rv);
-        for (let s = 1; s <= ns; s++) {
-          const cx = ax + ((bx - ax) * s) / ns, cy = ay + ((by - ay) * s) / ns;
-          if (cx < -Ri || cy < -Ri || cx > fw + Ri || cy > fh + Ri) continue;
-          for (let yy = Math.max(0, Math.floor(cy - Rv)); yy <= Math.min(fh - 1, Math.ceil(cy + Rv)); yy++)
-            for (let xx = Math.max(0, Math.floor(cx - Rv)); xx <= Math.min(fw - 1, Math.ceil(cx + Rv)); xx++) {
-              const d = Math.hypot(xx - cx, yy - cy);
-              if (d > Rv) continue;
-              const q = yy * fw + xx, c = d <= Rc ? dep : dep * 0.35 * (1 - ((d - Rc) / (Rv - Rc)) ** 2);
-              if (c > CV[q]) CV[q] = c;
-              if (W > WV[q]) WV[q] = W;
-              if (mouth && d <= Rc + 0.5 && zt < MB[q]) MB[q] = zt;
-            }
-        }
-      }
-    }
-    // estuary funnels (Savenije): bed carved below sea level over the tidal reach x < 0.64 L_e (W ≥ 1.26 W_r)
-    const est = new Float32Array(n);
-    for (const E of D.estuaries || []) {
-      const r = D.rivers[E.ri], ce = r.ce, kmU = D.km * 1000, Lb = 0.3 * E.Le;
-      for (let k = r.length - 1; k >= 0; k--) {
-        const dl = ce[k] * kmU;
-        if (dl > 0.64 * E.Le) break;
-        const f = Math.exp(-dl / Lb), R = (E.W * (1 + 1.9 * f)) / 2 / cellM0; // half-width (fine cells)
-        const cx = (r[k][0] + 0.5 - rx0) / cs - 0.5, cy = (r[k][1] + 0.5 - ry0) / cs - 0.5, Rc = Math.ceil(R);
-        if (cx < -Rc - 1 || cy < -Rc - 1 || cx > fw + Rc || cy > fh + Rc) continue;
-        for (let yy = Math.max(0, Math.floor(cy - Rc)); yy <= Math.min(fh - 1, Math.ceil(cy + Rc)); yy++)
-          for (let xx = Math.max(0, Math.floor(cx - Rc)); xx <= Math.min(fw - 1, Math.ceil(cx + Rc)); xx++) {
-            const d = Math.hypot(xx - cx, yy - cy);
-            if (d <= R + 0.5) { const q = yy * fw + xx, v = f * smooth(R + 0.5, R - 0.5, d); if (v > est[q]) est[q] = v; }
-          }
-      }
-    }
-    yield 'relief';
-    const dRiv = Lab.distField(rmask, fw, fh);
-    const cellM = cs * D.km * 1000; // metres per fine cell
-    for (let j = 0; j < fh; j++) {
-      const by = bys[j];
-      if ((j & 15) === 15) yield 'relief';
-      for (let i = 0; i < fw; i++) {
-        const bx = bxs[i], k = j * fw + i;
-        for (const f of fields) FS[f][k] = bc(src[f], i, j);
-        CI[k] = D.CI[clamp(Math.round(by), 0, GH - 1) * GW + clamp(Math.round(bx), 0, GW - 1)];
-        // bed elevation: lake floors at z_lake − depth (resampled together with the surrounding land, so a highland
-        // lake sits in a shallow basin instead of a pit down to sea level)
-        const hb = bc(D.Eb, i, j);
-        Hb[k] = hb;
-        if (FS.lakeF[k] > 0.5) {
-          const zs = bc(D.zlX, i, j);
-          if (zs > 0.0004) { ZL[k] = zs; H[k] = Math.min(-0.0008, hb - zs); }
-          else H[k] = Math.min(-0.002, hb);
-          continue;
-        }
-        const sl = samp(D.SL, GW, GH, bx, by);
-        const mtn = smooth(0.12, 0.55, hb);
-        const dm = dRiv[k] * cellM, wr = Math.max(30, WV[k] || rW[k] || 60);
-        const flood = Math.exp(-((dm / (wr * 8 + cellM)) ** 2)); // floodplain around the fixed channels (wider in v10)
-        const rough = (0.18 + 2.2 * smooth(0.002, 0.03, sl) + 1.4 * mtn) * (1 - 0.9 * flood) * (1 - 0.6 * FS.beach[k]);
-        let sum = 0, amp = 0.0055, f = 0.5, vall = 0;
-        for (let o = 0; o < nOct; o++) {
-          const a = nzA.n2(bx * f, by * f);
-          const r = 0.5 - Math.abs(nzB.n2(bx * f + 3.1, by * f + 7.7));
-          sum += amp * (a * (1 - mtn) + r * mtn * 1.7);
-          vall += (sl + 0.0015) * (1 / f) * 0.5 * (Math.abs(nzA.n2(bx * f + 11.3, by * f - 4.1)) - 0.3);
-          amp *= 0.56; f *= 2;
-        }
-        // near the shoreline the sub-cell noise is scaled down with |hb|, so the coast follows the smooth bicubic
-        // zero line of the base relief plus a small fractal wiggle (no blocky distance-field contours on low,
-        // gently sloping coasts)
-        const ld = samp(D.LD, GW, GH, bx, by), wd = samp(D.WD, GW, GH, bx, by);
-        const cz = ld < 2.5 && wd < 2.5 ? clamp(0.3 + Math.abs(hb) / 0.006, 0, 1) : 1;
-        let h = hb + (sum * rough + vall * (1 - flood)) * cz;
-        // channel incision along the fixed rivers, never below sea level on land (the coast stays where it is)
-        let inc = Math.max(CV[k], 0.002 * Math.exp(-((dm / Math.max(wr, cellM * 0.7)) ** 2)));
-        if (hb > 0) inc = Math.min(inc, Math.max(0, h - 0.0008));
-        h -= inc;
-        if (ld > 2.5 || (hb > 0.004 && ld > 0.6)) h = Math.max(h, 0.0015 + Math.max(0, hb) * 0.3);
-        else if (wd > 1.5) h = Math.min(h, -0.003);
-        if (FS.sand[k] > 0.5 && hb > -0.002) h = Math.max(h, 0.001);
-        if (est[k] > 0.12 && ld < 2.5) h = Math.min(h, -(0.0003 + 0.0022 * est[k])); // estuary funnel bed (2–10 m)
-        if (MB[k] < 9 && ld < 3) h = Math.min(h, MB[k]); // channel bed sloping into the sea at the mouth
-        H[k] = h;
-      }
-    }
-    FS.H = H; FS.lake = FS.lakeF; FS.CI = CI; FS.zl = ZL; FS.Hs = surfaceOf(H, ZL, FS.lakeF);
-    const GX = new Float32Array(n), GY = new Float32Array(n);
-    for (let j = 0; j < fh; j++)
-      for (let i = 0; i < fw; i++) {
-        const k = j * fw + i;
-        const Hs = FS.Hs;
-        const xl = Math.max(0, Hs[j * fw + Math.max(0, i - 1)]), xr = Math.max(0, Hs[j * fw + Math.min(fw - 1, i + 1)]);
-        const yu = Math.max(0, Hs[Math.max(0, j - 1) * fw + i]), yd = Math.max(0, Hs[Math.min(fh - 1, j + 1) * fw + i]);
-        GX[k] = (xr - xl) / (2 * cs);
-        GY[k] = (yd - yu) / (2 * cs);
-      }
-    FS.GX = GX; FS.GY = GY;
-    // fine climate: bicubic monthly fields + sub-grid lapse rate, aspect and windward corrections
-    FS.Ts = Array.from({ length: MONTHS }, () => new Float32Array(n));
-    FS.Ps = Array.from({ length: MONTHS }, () => new Float32Array(n));
-    FS.Pann = new Float32Array(n); FS.Tann = new Float32Array(n);
-    const kz = D.kz;
-    const KM = Array.from({ length: MONTHS }, (_, m) => 4.75 - 1.25 * Math.cos(ph(m) - (2 * Math.PI * 6.2) / 12));
-    for (let j = 0; j < fh; j++) {
-      const by = bys[j], phi = latAt(D, by);
-      if ((j & 7) === 7) yield 'climate';
-      const sv = KM.map((_, m) => sunVec(phi, declM(m)));
-      for (let i = 0; i < fw; i++) {
-        const bx = bxs[i], k = j * fw + i;
-        const zf = Math.max(0, FS.Hs[k]) * ZU, zb = Math.max(0, ZL[k] > 0 ? ZL[k] : Hb[k]) * ZU;
-        const gbx = bc(D.GX, i, j), gby = bc(D.GY, i, j);
-        const nfy = -GY[k] * kz, nff = 1 / Math.sqrt(GX[k] * GX[k] * kz * kz + nfy * nfy + 1);
-        const nby = -gby * kz, nbb = 1 / Math.sqrt(gbx * gbx * kz * kz + nby * nby + 1);
-        const cx = (bx + 0.5) / CF - 0.5, cy = (by + 0.5) / CF - 0.5;
-        const land = H[k] > 0;
-        let ta = 0, pa = 0;
-        for (let m = 0; m < MONTHS; m++) {
-          const [cb, sb] = sv[m];
-          const dIns = land ? (nfy * cb + sb) * nff - (nby * cb + sb) * nbb : 0;
-          const t = bc(D.Ts[m], i, j) - 0.0065 * (zf - zb) + dIns * KM[m];
-          FS.Ts[m][k] = t; ta += t;
-          const W = D.wind[m], wu = samp(W.u, CW, CH, cx, cy), wv = samp(W.v, CW, CH, cx, cy);
-          const dl = (wu * (GX[k] - gbx) + wv * (GY[k] - gby)) * kz;
-          const p = Math.max(0, bc(D.Ps[m], i, j)) * clamp(1 + dl * 1.6, 0.45, 2.2);
-          FS.Ps[m][k] = p; pa += p;
-        }
-        FS.Tann[k] = ta / MONTHS; FS.Pann[k] = pa;
-      }
-    }
-    yield 'drainage';
-    // fine drainage: jittered routing surface, priority-flood, D8 → tributaries above a FIXED drainage area
-    const Hr = new Float32Array(n), jit = 0.002 * cs;
-    for (let k = 0; k < n; k++) Hr[k] = H[k] + jit * nzB.n2(bxs[k % fw] * 3.7, bys[(k / fw) | 0] * 3.7) + jit * 0.5 * Lab.hash2(Math.round(bxs[k % fw] * 50), Math.round(bys[(k / fw) | 0] * 50));
-    {
-      const out = new Uint8Array(n);
-      for (let k = 0; k < n; k++) {
-        const x = k % fw, y = (k / fw) | 0;
-        out[k] = H[k] <= 0 || x === 0 || y === 0 || x === fw - 1 || y === fh - 1 ? 1 : 0;
-      }
-      const Fd = pfFill(Hr, fw, fh, out, 1e-7);
-      for (let k = 0; k < n; k++) Hr[k] = Fd[k];
-      Hr.order = Fd.order;
-    }
-    const land = [];
-    for (let k = 0; k < n; k++) if (H[k] > 0) land.push(k);
-    const ord = [];
-    for (let q = Hr.order.length - 1; q >= 0; q--) if (H[Hr.order[q]] > 0) ord.push(Hr.order[q]);
-    // D∞ (Tarboton 1997) on the filled fine surface: flow angle per cell, area split between the two receivers
-    const Dn = dinf(Hr, fw, fh, (i) => H[i] > 0, null);
-    const rec = dinfMain(Dn, fw, n).rec;
-    const fineA = (cs * D.km) ** 2; // km² per fine cell
-    const acc = new Float32Array(n);
-    for (const k of ord) {
-      acc[k] += fineA * clamp(FS.Q[k] / 600, 0.15, 2); // runoff-weighted area (km²)
-      const a = Dn.r1[k], b2 = Dn.r2[k], w1 = Dn.w1[k];
-      if (a >= 0 && H[a] > 0) acc[a] += acc[k] * w1;
-      if (b2 >= 0 && H[b2] > 0) acc[b2] += acc[k] * (1 - w1);
-    }
-    // stream initiation: a fixed physical area (km²); the cell-count floor only hides what the grid cannot resolve
-    const A_T = 2.5;
-    const thr = Math.max(A_T, 36 * fineA);
-    FS.streamThr = thr;
-    const isS = new Uint8Array(n), mainC = new Uint8Array(n);
-    // no channels across filled pits / flats: there the priority-flood routing is artificial (parallel straight runs)
-    for (const k of land) {
-      mainC[k] = dRiv[k] * cellM <= Math.max(60, rW[k] * 1.5) + cellM * 1.5 ? 1 : 0; // corridor of a fixed river
-      if (acc[k] >= thr && Hr[k] - H[k] < 2e-5 && !mainC[k]) isS[k] = 1;
-    }
-    const upc = new Uint8Array(n);
-    for (const k of land) if (isS[k] && rec[k] >= 0 && isS[rec[k]]) upc[rec[k]]++;
-    const owner = new Int32Array(n).fill(-1), streams = [];
-    const ssrc = new Float32Array(n);
-    // sub-cell streamlines of the D∞ field (half-cell steps) → tributaries bend continuously and meet at natural
-    // angles; real channel width (m): Finnegan W = 6 Q^(3/8) S^(-3/16), Q ≈ runoff-weighted area × 600 mm/yr
-    const Pt = (x, y, a) => {
-      const bx = rx0 + (x + 0.5) * cs - 0.5, by = ry0 + (y + 0.5) * cs - 0.5;
-      const Qs = Math.max(0.005, a * 0.019), Sl = clamp(samp(D.SL, GW, GH, bx, by) * D.kz, 1e-4, 0.5);
-      return [bx, by, 4.6 * Math.pow(Qs, 0.5) * Math.pow(Sl, -0.2), 1];
-    };
-    for (const k of ord) {
-      if (!isS[k] || upc[k] || owner[k] >= 0) continue;
-      const id = streams.length, pts = [];
-      let qa = 0;
-      streamline(k % fw, (k / fw) | 0, fw, fh, Dn.vx, Dn.vy, rec,
-        (c, x, y) => {
-          if (H[c] <= 0 || mainC[c] || (owner[c] >= 0 && owner[c] !== id)) { pts.push(Pt(x, y, Math.max(qa, acc[c]))); return true; }
-          return false;
-        },
-        (x, y, c) => {
-          qa = Math.max(qa, acc[c]);
-          if (owner[c] < 0) owner[c] = id;
-          ssrc[c] = Math.min(1, Math.log(1 + qa / thr) / 2.5);
-          pts.push(Pt(x, y, qa));
-        }, 8000);
-      if (pts.length > 10) streams.push(catmull(pts.filter((_, q) => q % 3 === 0 || q === pts.length - 1), 3));
-      else streams.push([]); // (keeps ids aligned with owner)
-    }
-    for (let q = streams.length - 1; q >= 0; q--) if (!streams[q].length) streams.splice(q, 1);
-    FS.streams = streams;
-    yield 'soil';
-    const sb = blur(ssrc, fw, fh, 2, 2);
-    for (let k = 0; k < n; k++) FS.S[k] += sb[k] * 300;
-    const lm = new Uint8Array(n), sm2 = new Uint8Array(n);
-    for (let k = 0; k < n; k++) { lm[k] = H[k] > 0 ? 1 : 0; sm2[k] = H[k] > 0 || FS.lakeF[k] > 0.5 ? 0 : 1; }
-    const wd = Lab.distField(lm, fw, fh), ld = Lab.distField(sm2, fw, fh);
-    for (let k = 0; k < n; k++) { wd[k] *= cs; ld[k] *= cs; }
-    FS.WD = wd; FS.LD = ld;
-    yield 'classify';
-    classify(FS, D);
-    return FS;
-  }
-  function detail(D, rx0, ry0, rw, rh, fw, fh) {
-    const g = detailGen(D, rx0, ry0, rw, rh, fw, fh);
-    for (;;) { const r = g.next(); if (r.done) return r.value; }
-  }
+  // annual / monthly accessors (m = 0…11, 12 = annual mean / sum)
+  function tempAt(W, i, m) { if (m < 12) return W.temp_m[m * N + i]; let s = 0; for (let k = 0; k < 12; k++) s += W.temp_m[k * N + i]; return s / 12; }
+  function precAt(W, i, m) { if (m < 12) return W.precip_m[m * N + i]; let s = 0; for (let k = 0; k < 12; k++) s += W.precip_m[k * N + i]; return s; }
 
-  // wind sample at base coords for month index (0..11, 12 = annual mean)
-  function windAt(D, mi, x, y) {
-    const W = mi < 12 ? D.wind[mi] : D.windAnn;
-    const cx = (x + 0.5) / CF - 0.5, cy = (y + 0.5) / CF - 0.5;
-    return [samp(W.u, CW, CH, cx, cy), samp(W.v, CW, CH, cx, cy)];
-  }
-  function currentAt(D, x, y, m) {
-    const cx = (x + 0.5) / CF - 0.5, cy = (y + 0.5) / CF - 0.5;
-    // m = month index (0–11) → that month's currents & SST anomaly; otherwise the annual mean
-    const ok = m !== undefined && m < 12 && D.curM;
-    const C = ok ? D.curM[m] : D.cur, T = ok ? D.dTseaM[m] : D.dTsea, U = ok ? D.upwM[m] : D.upw;
-    return [samp(C.u, CW, CH, cx, cy), samp(C.v, CW, CH, cx, cy), samp(T, CW, CH, cx, cy), samp(U, CW, CH, cx, cy)];
-  }
-
-  Lab.MapSim = { GW, GH, N, CF, CW, CH, ZU, ZTOP, STRIDE, MONTHS, ANNUAL, MJP, MSEASON, B, BIOMES, BT, BT_JP, generate, detail, detailGen, appearance, windAt, currentAt, samp, cubic, slopeDeg, petM, latAt, blur };
+  Lab.MapSim = {
+    GW, GH, N, CF, Wc, Hc, NC, MONTHS, MJP, WT, WT_JP, BT, BT_JP, PFT_JP, SOIL_JP, BIOME, VTYPE_JP, TTYPE_JP, LMAP,
+    generate, detail: (W, r) => detailRun(W, r), detailGen, tempAt, precAt, samp, cubic, blur, clamp, smooth, lerp,
+  };
 })();
