@@ -1,4 +1,4 @@
-/* EXPERIMENT 1 — 架空地図 ver 2.1 (renderer + UI).  Single source of truth: SIMULATION_SPEC_V2.md
+/* EXPERIMENT 1 — 架空地図 ver 2.2 (renderer + UI).  Single source of truth: SIMULATION_SPEC_V2.md
    Reads the one-way Layer 0–4 DAG produced by map_sim.js (Lab.MapSim.generate) and never writes it back.
    Layer 6 renders it three ways that share one state (view, month, place names):
      航空写真 — physical optical composite from soil_comp / pft_cover / phenology / snow / ice + Horn hillshade + haze,
@@ -75,7 +75,7 @@
   const animOn = () => isAer() && (st.vec.wind || st.vec.curr);
 
   const scene = {
-    id: 'map', tab: '架空地図', name: '架空地図シミュレーター ver 2.1', desc: '', controls: [], ownUI: true,
+    id: 'map', tab: '架空地図', name: '架空地図シミュレーター ver 2.2', desc: '', controls: [], ownUI: true,
     _dbg: () => ({ W, view, st, det, places, rect, mode }),
     init(stage) {
       host = stage;
@@ -902,7 +902,7 @@
     return best;
   }
 
-  /* ======================= Layer 6: photoreal aerial composite (ver 2.1) ======================= */
+  /* ======================= Layer 6: photoreal aerial composite (ver 2.2) ======================= */
   // Texture tiles in OUTPUT-PIXEL space (so the finest grain is always ≈ 1 screen pixel):
   //  TF = 6-octave fBm with a periodic domain warp (canopy / micro-relief, mean ≈ 0.5)
   //  TR = ridged periodic noise (rock joints, cracks) · TG = white noise (grain) · TS2 = periodic sand-ripple phase
@@ -936,7 +936,9 @@
   const TREE = [1, 1, 1, 0, 0.4, 0]; // how strongly a PFT follows the wet valleys (trees) vs the dry ridges (grass, tundra)
   // Horn (1981) hillshade on any grid; light from azimuth `azD` (deg), altitude 45°; returns ≈1 on flat ground
   function hornShade(z, w, h, dxm, surfOf, azD) {
-    const out = new Float32Array(w * h), ex = clamp(Math.pow(dxm / 120, 0.42), 1, 4.5);
+    const out = new Float32Array(w * h), km = dxm / 1000, kz = clamp(4 * Math.pow(km, -0.6), 1.4, 8);
+    // kz (Layer 0, V1): effective gradient E = kz·Δx_km/4 ≥ 1; the display exaggeration never drops below it
+    const ex = Math.max((kz * km) / 4, clamp(Math.pow(dxm / 120, 0.42), 1, 4.5));
     const zen = Math.PI / 4, az = ((azD === undefined ? 315 : azD) * Math.PI) / 180, cz = Math.cos(zen), sz = Math.sin(zen);
     const at = (x, y) => surfOf(clamp(y, 0, h - 1) * w + clamp(x, 0, w - 1));
     for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
@@ -962,10 +964,11 @@
       O.ice[i] = m >= 12 ? F.ice_cover_m[6 * n + i] : F.ice_cover_m[mm * n + i];
       if (t !== WT.LAND && (t === WT.SEA || zw - z > 0 || t === WT.RIVER)) {
         const d = Math.max(0, (t === WT.SEA || t === WT.LAGOON ? 0 : zw) - z);
-        O.wat[i] = -clamp(Math.max(d, 3), 3, 30);
+        // signed surface from the continuous elevation: z_topo − water level (the shore is its zero crossing)
+        O.wat[i] = t === WT.RIVER ? -3 : -clamp(d, 0.6, 12); // shore-softened (≤ 12 m): the zero crossing lies between land and water cells
         O.dep[i] = t === WT.RIVER ? 2 : Math.max(0.3, d);
         O.wk[i] = t === WT.SEA ? 1 : t === WT.LAGOON ? 4 : t === WT.SALT ? 3 : t === WT.RIVER ? 5 : 2;
-      } else O.wat[i] = clamp(Math.max(z - (Number.isFinite(zw) ? zw : 0), 3), 3, 30); // signed: + land height / − water depth (m)
+      } else O.wat[i] = NaN; // land: filled below from the neighbouring water level
       let sr = 0, sg = 0, sb = 0, sw = 0;
       for (let k = 0; k < 4; k++) { const v = F.soil_comp[k * n + i]; sr += v * SOIL_C[k][0]; sg += v * SOIL_C[k][1]; sb += v * SOIL_C[k][2]; sw += v; }
       if (sw > 1e-3) { sr /= sw; sg /= sw; sb /= sw; O.rock[i] = F.soil_comp[2 * n + i] / sw; O.sand[i] = F.soil_comp[n + i] / sw; } else { sr = 150; sg = 136; sb = 112; }
@@ -979,10 +982,27 @@
       O.snow[i] = t === WT.LAND || t === WT.RIVER ? Math.max(aRaw, F.perm && F.perm[i] ? 0.97 : 0) * (0.08 + 0.92 * sf) : 0;
       O.surf[i] = expo ? expo[i] : 0.4;
     }
+    // land: height above the water level of the nearest water among the 8 neighbours (sea 0, lake z_lake), so that
+    // the zero crossing of the bicubic surface follows the continuous z_topo — never the cell staircase
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+      const i = y * w + x;
+      if (!Number.isNaN(O.wat[i])) continue;
+      let lv = 0, found = false;
+      for (let dy = -1; dy <= 1 && !found; dy++) for (let dx = -1; dx <= 1; dx++) {
+        const xx = x + dx, yy = y + dy; if (xx < 0 || yy < 0 || xx >= w || yy >= h) continue;
+        const j = yy * w + xx, tj = F.water_type[j];
+        if (tj === WT.LAKE || tj === WT.SALT) { lv = F.z_water[j]; found = true; break; }
+        if (tj === WT.SEA || tj === WT.LAGOON) { lv = 0; found = true; break; }
+      }
+      O.wat[i] = clamp(F.z_topo[i] - lv, 0.6, 12);
+    }
     // multi-scale terrain descriptors
     O.shade = hornShade(F.z_topo, w, h, F.dxm, surfZ);
     const sunEq = hornShade(F.z_topo, w, h, F.dxm, surfZ, W.lat >= 0 ? 180 : 0); // midday sun from the equator side
-    const zc = S.blur(Float32Array.from({ length: n }, (_, j) => surfZ(j)), w, h, 2, 1);
+    // curvature is measured at ≥ 1 base cell on zoom-detail grids: second derivatives of the bicubic upsampling jump
+    // at base-cell borders and would print a checkerboard; the fine term only keeps the micro relief
+    const bcs = F.bcs || 1, rC = Math.max(2, Math.round(1.2 / bcs)), kF = 0.35 * Math.min(1, 1.5 * bcs);
+    const zc = S.blur(Float32Array.from({ length: n }, (_, j) => surfZ(j)), w, h, rC, 2);
     O.curv = new Float32Array(n); O.vm = new Float32Array(n);
     for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
       const i = y * w + x, xl = Math.max(0, x - 1), xr = Math.min(w - 1, x + 1), yu = Math.max(0, y - 1), yd = Math.min(h - 1, y + 1);
@@ -990,15 +1010,31 @@
       const mean = (nb[0] + nb[1] + nb[2] + nb[3]) / 4, mad = (Math.abs(nb[0] - z0) + Math.abs(nb[1] - z0) + Math.abs(nb[2] - z0) + Math.abs(nb[3] - z0)) / 4;
       // concave (valley) > 0, convex (ridge) < 0 — fine scale relative to the local relief, plus the 2-cell scale
       const cF = (mean - z0) / (mad + 2), cC = (zc[i] - z0) / (Math.abs(zc[i] - z0) + mad + 6);
-      O.curv[i] = clamp(0.35 * cF + 0.85 * cC, -1, 1);
+      O.curv[i] = clamp(kF * cF + 0.85 * cC, -1, 1);
       const wet = acc ? clamp(Math.log10(Math.max(1, acc[i] / cellA)) / 2.6, 0, 1) : 0;
       const sm = F.soil_moisture ? smooth(40, 420, F.soil_moisture[i]) : 0;
       // vegetation terrain modulation: wet hollows / channels (+), sun-baked equator-facing slopes and ridges (−)
       O.vm[i] = 0.45 * wet + 0.35 * sm - 0.55 * (sunEq[i] - 1);
     }
-    O.curv = S.blur(O.curv, w, h, 1, 1); // no single-cell pits / spikes
+    O.curv = S.blur(O.curv, w, h, Math.max(1, Math.round(0.5 / bcs)), 1); // no single-cell pits / spikes
     for (let i = 0; i < n; i++) O.vm[i] = clamp(O.vm[i] + 0.55 * O.curv[i], -1, 1);
     O.snow = S.blur(O.snow, w, h, 1, 1);
+    // chamfer distance (cells) to the opposite medium (land ↔ water): a lower bound for the shore distance where the
+    // signed surface is flat (shallow flats) so surf and beaches stay at their true width
+    O.sd = new Float32Array(n);
+    {
+      const D = O.sd, BIG = 1e6;
+      for (let i = 0; i < n; i++) {
+        const x = i % w, y = (i / w) | 0, me = O.wat[i] > 0;
+        let edge = false;
+        for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) { const xx = x + dx, yy = y + dy; if (xx >= 0 && yy >= 0 && xx < w && yy < h && (O.wat[yy * w + xx] > 0) !== me) { edge = true; break; } }
+        D[i] = edge ? 0.5 : BIG;
+      }
+      const a = 1, b = 1.4142;
+      for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { const i = y * w + x; let v = D[i]; if (x > 0) v = Math.min(v, D[i - 1] + a); if (y > 0) { v = Math.min(v, D[i - w] + a); if (x > 0) v = Math.min(v, D[i - w - 1] + b); if (x < w - 1) v = Math.min(v, D[i - w + 1] + b); } D[i] = v; }
+      for (let y = h - 1; y >= 0; y--) for (let x = w - 1; x >= 0; x--) { const i = y * w + x; let v = D[i]; if (x < w - 1) v = Math.min(v, D[i + 1] + a); if (y < h - 1) { v = Math.min(v, D[i + w] + a); if (x < w - 1) v = Math.min(v, D[i + w + 1] + b); if (x > 0) v = Math.min(v, D[i + w - 1] + b); } D[i] = v; }
+    }
+    O.seaW = S.blur(Float32Array.from(O.wk, (k) => (k === 1 || k === 4 ? 1 : 0)), w, h, Math.max(2, Math.round(1.5 / (F.bcs || 1))), 2);
     // gradient magnitude of the signed water surface → per-pixel distance to the shoreline (cells)
     O.g = new Float32Array(n);
     for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
@@ -1012,7 +1048,7 @@
   const KSEA = [0.22, 0.045, 0.028], KLAKE = [0.3, 0.09, 0.08];
   function waterRGB(kind, d, out) {
     let K, bot, col;
-    if (kind === 1 || kind === 4) { K = KSEA; bot = [196, 182, 146]; const g = smooth(40, 2600, d); col = [lerp(14, 6, g), lerp(70, 26, g), lerp(96, 58, g)]; }
+    if (kind === 1 || kind === 4) { d = Math.max(d, 2.2); /* optical depth ≥ 2.2 m: emerald / turquoise shallows, never white */ K = KSEA; bot = [196, 182, 146]; const g = smooth(40, 2600, d); col = [lerp(14, 6, g), lerp(70, 26, g), lerp(96, 58, g)]; }
     else if (kind === 3) { K = [0.12, 0.08, 0.07]; bot = [228, 226, 214]; col = [96, 140, 144]; }
     else if (kind === 5) { out[0] = 66; out[1] = 94; out[2] = 96; return out; }
     else { K = KLAKE; bot = [120, 116, 86]; col = [16, 52, 64]; }
@@ -1034,8 +1070,12 @@
         const w00 = (1 - tx) * (1 - ty), w10 = tx * (1 - ty), w01 = (1 - tx) * ty, w11 = tx * ty;
         const L = (a, o) => a[o + i00] * w00 + a[o + i10] * w10 + a[o + i01] * w01 + a[o + i11] * w11;
         const L3 = (a, c) => a[i00 * 3 + c] * w00 + a[i10 * 3 + c] * w10 + a[i01 * 3 + c] * w01 + a[i11 * 3 + c] * w11;
-        const wv = L(O.wat, 0), dCell = wv / L(O.g, 0), dm = dCell * F.dxm; // signed distance to the shore (m), + land
-        const wf = smooth(1.5, -1.5, wv); // shoreline = zero crossing of the signed surface
+        let wv = L(O.wat, 0);
+        const mixed = (O.wat[i00] > 0) !== (O.wat[i11] > 0) || (O.wat[i10] > 0) !== (O.wat[i01] > 0) || (O.wat[i00] > 0) !== (O.wat[i10] > 0);
+        if (mixed) wv = S.cubic(O.wat, w, h, fx, fy); // Catmull–Rom bicubic at the shore → sub-pixel, curved coastlines
+        const dEst = (wv / L(O.g, 0)) * F.dxm, dLow = Math.max(0, L(O.sd, 0) - 1) * F.dxm;
+        const dm = (wv >= 0 ? 1 : -1) * Math.max(Math.abs(dEst), dLow); // signed distance to the shore (m), + land
+        const wf = clamp(0.5 - dm / Math.max(1, mpp), 0, 1); // shoreline = zero crossing, anti-aliased over one output pixel
         // pixel-space textures
         const tf = tex(TF, px * kTile, py * kTile), tf2 = texL(TF, px * 0.37 + 61, py * 0.37 + 17), tg = tex(gr, px, py), tr = tex(TR, px, py);
         let r = 0, g = 0, b = 0;
@@ -1074,22 +1114,22 @@
             const a = M * 0.95;
             r += (cr - r) * a; g += (cg - g) * a; b += (cb - b) * a;
           }
-          // multi-scale shading: directional Horn hillshade × valley ambient occlusion, ridge highlights
           const ao = 1 - 0.24 * hollow, hl = 1 + 0.1 * ridge;
-          const sf = (0.4 + 0.64 * sh) * ao * hl;
-          r *= sf; g *= sf; b *= sf;
-          // snow: saturating cover, shed by steep slopes; soft, fractal edge (no sticker); blue in the shade
+          // snow FIRST (capped brightness: sunlit 238/243/248, shaded blue 145/168/195; fractal edge), shading AFTER
           let sn = L(O.snow, 0);
           if (sn > 0.004) {
             sn = clamp(sn + (tf - 0.5) * 1.6 * sn * (1 - sn) * 2 + (hollow - ridge) * 0.25 * sn * (1 - sn) * 2, 0, 1);
-            const lit = clamp(0.45 + 0.6 * sh, 0, 1.15), sr = lerp(150, 246, lit), sg = lerp(168, 248, lit), sbb = lerp(204, 252, Math.min(1, lit));
-            r = lerp(r, sr * ao, sn); g = lerp(g, sg * ao, sn); b = lerp(b, sbb * ao, sn);
+            const lit = clamp(0.2 + 0.75 * sh, 0, 1);
+            r = lerp(r, lerp(145, 238, lit), sn); g = lerp(g, lerp(168, 243, lit), sn); b = lerp(b, lerp(195, 248, lit), sn);
           }
+          // multi-scale shading on everything incl. snow: directional Horn hillshade (kz) × valley AO × ridge highlight
+          const sf = Math.min(lerp(1.6, 1.04, sn), (0.38 + 0.68 * sh) * ao * hl);
+          r *= sf; g *= sf; b *= sf;
           // beach: sandy strip on the land side of exposed, low shores (true width, ≥ sub-pixel blend)
-          const seaC = (O.wk[i00] === 1 || O.wk[i00] === 4 || O.wk[i10] === 1 || O.wk[i10] === 4 || O.wk[i01] === 1 || O.wk[i01] === 4 || O.wk[i11] === 1 || O.wk[i11] === 4);
-          if (seaC && dm >= 0 && dm < 400 + mpp) {
+          const seaG = smooth(0.02, 0.25, L(O.seaW, 0)); // smooth sea-shore gate (no cell staircase on the beach edge)
+          if (seaG > 0 && dm >= 0 && dm < 400 + mpp) {
             const bw = (40 + 180 * sand) * smooth(0.1, 0.5, L(O.surf, 0) + sand);
-            if (bw > 1) { const cov = clamp((bw - dm) / mpp + 0.5, 0, 1) * clamp(bw / mpp * 2, 0, 1) * (1 - L(O.snow, 0)); r = lerp(r, 206 * (0.9 + 0.2 * tg), cov); g = lerp(g, 192 * (0.9 + 0.2 * tg), cov); b = lerp(b, 156 * (0.9 + 0.2 * tg), cov); }
+            if (bw > 1) { const cov = seaG * clamp((bw - dm) / mpp + 0.5, 0, 1) * clamp(bw / mpp * 2, 0, 1) * (1 - L(O.snow, 0)); r = lerp(r, 206 * (0.9 + 0.2 * tg), cov); g = lerp(g, 192 * (0.9 + 0.2 * tg), cov); b = lerp(b, 156 * (0.9 + 0.2 * tg), cov); }
           }
         }
         if (wf > 0.001) {
@@ -1299,6 +1339,22 @@
             }
           }
           X.push(R.x[b0]); Y.push(R.y[b0]); Wd.push(R.W[b0]); Z.push(R.zw[b0]); wmax = Math.max(wmax, R.W[b0]);
+          // small (uncarved, W ≤ 0.6 Δx) and island rivers end exactly on the continuous coastline: first crossing of
+          // the bicubic z_topo(x, y) ≤ 0 along the line, refined by bisection; the last cell fades into the shallows
+          if (R.mouth === 'sea' && b0 === R.n - 1 && wmax <= 0.6 * W.gridMeta.dx_m) {
+            const zAt = (x, y) => S.cubic(W.z_topo, GW, GH, x, y);
+            let cut = -1;
+            for (let k = 1; k < X.length; k++) if (zAt(X[k], Y[k]) <= 0 && zAt(X[k - 1], Y[k - 1]) > 0) { cut = k; break; }
+            if (cut > 0) {
+              let lo = 0, hi = 1;
+              for (let it = 0; it < 14; it++) { const mdl = (lo + hi) / 2; if (zAt(lerp(X[cut - 1], X[cut], mdl), lerp(Y[cut - 1], Y[cut], mdl)) > 0) lo = mdl; else hi = mdl; }
+              X[cut] = lerp(X[cut - 1], X[cut], hi); Y[cut] = lerp(Y[cut - 1], Y[cut], hi); Wd[cut] = lerp(Wd[cut - 1], Wd[cut], hi);
+              X.length = Y.length = Wd.length = Z.length = cut + 1;
+            }
+            // colour fade (Z → 0 drives the mouth gradient) over the last ≈ 1.2 cells
+            let acc = 0;
+            for (let k = X.length - 1; k > 0 && acc < 1.2; k--) { Z[k] = Math.min(Z[k], 1.5 * acc / 1.2); acc += Math.hypot(X[k] - X[k - 1], Y[k] - Y[k - 1]); }
+          }
           const pts = []; for (let i = 0; i < X.length; i++) pts.push(X[i], Y[i]);
           secs.push({ X: Float32Array.from(X), Y: Float32Array.from(Y), Wd: Float32Array.from(Wd), Z: Float32Array.from(Z), wmax, bb: bboxOf(pts), sea: R.mouth === 'sea' && b0 === R.n - 1 });
         }
@@ -1649,37 +1705,55 @@
 
   /* ---- animated particles: wind (white) / currents (warm red · cold blue), on the selected month ---- */
   let particles = null, trails = null, vcv = null;
+  // display speed of current particles: the map's 90th-percentile surface current moves ≈ 60 px/s
+  let curScale = null;
+  function curPxs() {
+    if (curScale && curScale.W === W) return curScale.v;
+    const a = [];
+    for (let i = 0; i < NC; i += 3) { const s_ = Math.hypot(W.curr_m[6 * 2 * NC + i], W.curr_m[(6 * 2 + 1) * NC + i]); if (s_ > 1e-4) a.push(s_); }
+    a.sort((p, q) => p - q);
+    const p90 = a.length ? a[(a.length * 0.9) | 0] : 0.1;
+    curScale = { W, v: clamp(60 / Math.max(p90, 0.01), 90, 2400) };
+    return curScale.v;
+  }
   function drawAnim(dt) {
     if (!vcv || vcv.width !== cv2.width || vcv.height !== cv2.height) { vcv = Lab.canvas(cv2.width, cv2.height); needDraw = true; }
     if (needDraw) { draw2D(vcv.getContext('2d')); trails = null; }
     if (!trails || trails.width !== cv2.width) trails = Lab.canvas(cv2.width, cv2.height);
     const tc = trails.getContext('2d'), s = dpr, v = visRegion();
-    const nP = mode === 'phone' ? 900 : 1800, m = st.month >= 12 ? 6 : st.month;
+    const m = st.month >= 12 ? 6 : st.month, kf = mode === 'phone' ? 0.6 : 1;
     const kinds = [];
     if (st.vec.wind) kinds.push('wind');
     if (st.vec.curr) kinds.push('curr');
+    const isSea = (x, y) => W.water_type[cellIdx(x, y)] === WT.SEA;
     const spawn = (p) => {
-      for (let t = 0; t < 12; t++) {
+      for (let t = 0; t < 16; t++) {
         p.x = v.x + Math.random() * v.w; p.y = v.y + Math.random() * v.h;
-        if (p.k !== 'curr' || W.water_type[cellIdx(p.x, p.y)] === WT.SEA) break;
+        if (p.k !== 'curr' || isSea(p.x, p.y)) break;
       }
-      p.age = 0; p.life = 1.5 + Math.random() * 3;
+      p.age = 0; p.life = 1.5 + Math.random() * 3; p.dead = p.k === 'curr' && !isSea(p.x, p.y);
     };
-    if (!particles || particles.kinds !== kinds.join()) {
-      particles = []; particles.kinds = kinds.join();
-      for (let i = 0; i < nP; i++) { const p = { k: kinds[i % kinds.length] }; spawn(p); p.age = Math.random() * p.life; particles.push(p); }
+    // particle budget: currents 1 400, winds 1 200 (phone × 0.6)
+    const key = kinds.join() + kf;
+    if (!particles || particles.kinds !== key) {
+      particles = []; particles.kinds = key;
+      for (const k of kinds) { const nK = Math.round((k === 'curr' ? 1400 : 1200) * kf); for (let i = 0; i < nK; i++) { const p = { k }; spawn(p); p.age = Math.random() * p.life; particles.push(p); } }
     }
+    // trails on an off-screen canvas: residual decay 0.93 per 60 Hz frame (frame-rate independent)
     tc.globalCompositeOperation = 'destination-out';
-    tc.fillStyle = `rgba(0,0,0,${clamp(dt * 3.2, 0.04, 0.4)})`;
+    tc.fillStyle = `rgba(0,0,0,${clamp(1 - Math.pow(0.93, dt * 60), 0.03, 0.5)})`;
     tc.fillRect(0, 0, trails.width, trails.height);
     tc.globalCompositeOperation = 'source-over';
-    tc.lineCap = 'round';
+    tc.lineCap = 'round'; tc.lineJoin = 'round';
     const ppc = pxPerCell();
-    const paths = { w: new Path2D(), hot: new Path2D(), cold: new Path2D(), cur: new Path2D() };
+    // buckets: wind by speed (alpha / width), currents by SST anomaly (warm red→orange, cold cyan→blue, neutral) × speed
+    const WB = 4, CB = 7, wP = [], cP = [];
+    for (let b = 0; b < WB; b++) wP.push(new Path2D());
+    for (let b = 0; b < CB * 2; b++) cP.push(new Path2D());
     for (const p of particles) {
-      const off = p.k === 'wind' ? m * 2 * NC : m * 2 * NC;
+      const off = m * 2 * NC;
       const A = p.k === 'wind' ? W.wind_m : W.curr_m;
-      const pxs = p.k === 'wind' ? 6 : 90, kk = (pxs * dt) / ppc; // screen px per second per (m/s)
+      const pxs = p.k === 'wind' ? 7 : curPxs(), kk = (pxs * dt) / ppc; // screen px per second per (m/s)
       const ox = p.x, oy = p.y;
       // RK2 (midpoint) streamline advection on the non-divergent field: particles follow curved gyres without drifting outward
       const u1 = sampC(A, off, ox, oy), v1 = sampC(A, off + NC, ox, oy);
@@ -1687,19 +1761,33 @@
       const u = sampC(A, off, mx, my), vv = sampC(A, off + NC, mx, my);
       p.x = ox + u * kk; p.y = oy - vv * kk;
       p.age += dt;
-      const bad = p.k === 'curr' && W.water_type[cellIdx(p.x, p.y)] !== WT.SEA;
+      // a current particle that touches land dies at once and respawns at sea (no visible landfall)
+      const bad = p.k === 'curr' && (p.dead || !isSea(p.x, p.y) || !isSea(mx, my));
       if (p.age > p.life || bad || p.x < v.x || p.y < v.y || p.x > v.x + v.w || p.y > v.y + v.h) { spawn(p); continue; }
       const [ax, ay] = toScr(ox, oy), [bx, by] = toScr(p.x, p.y);
-      let P2 = paths.w;
-      if (p.k === 'curr') { const dT = sampC(W.sst_anom_m, m * NC, p.x, p.y); P2 = dT > 0.6 ? paths.hot : dT < -0.6 ? paths.cold : paths.cur; }
+      const sp = Math.hypot(u, vv);
+      let P2;
+      if (p.k === 'wind') P2 = wP[clamp(Math.floor(sp / 4), 0, WB - 1)];
+      else {
+        const dT = sampC(W.sst_anom_m, m * NC, p.x, p.y);
+        const cls = dT > 0.5 ? 1 + clamp(Math.floor((dT - 0.5) / 1.2), 0, 2) : dT < -0.5 ? 4 + clamp(Math.floor((-dT - 0.5) / 1.2), 0, 2) : 0;
+        P2 = cP[cls * 2 + (sp > 0.25 ? 1 : 0)];
+      }
       P2.moveTo(ax * s, ay * s); P2.lineTo(bx * s, by * s);
     }
-    tc.lineWidth = 1.2 * s;
-    tc.strokeStyle = 'rgba(255,255,255,0.85)'; tc.stroke(paths.w);
-    tc.lineWidth = 1.6 * s;
-    tc.strokeStyle = 'rgba(255,92,70,0.95)'; tc.stroke(paths.hot);
-    tc.strokeStyle = 'rgba(90,160,255,0.95)'; tc.stroke(paths.cold);
-    tc.strokeStyle = 'rgba(200,230,255,0.8)'; tc.stroke(paths.cur);
+    // winds: white streamlines, opacity and width with speed, a very thin dark rim (visible on snow and desert)
+    for (let b = 0; b < WB; b++) {
+      const lw = (1.2 + 0.2 * b) * s, al = 0.45 + 0.17 * b;
+      tc.lineWidth = lw + 1.1 * s; tc.strokeStyle = `rgba(10,16,22,${(al * 0.35).toFixed(3)})`; tc.stroke(wP[b]);
+      tc.lineWidth = lw; tc.strokeStyle = `rgba(255,255,255,${al.toFixed(3)})`; tc.stroke(wP[b]);
+    }
+    // currents: warm #ff5e3a…#ff9f43, cold #00d2ff…#2e86de, neutral pale white; width 1.6–2.4 px with speed
+    const CC = [[232, 240, 246], [255, 159, 67], [255, 126, 61], [255, 94, 58], [0, 210, 255], [23, 172, 239], [46, 134, 222]];
+    for (let cls = 0; cls < CB; cls++) for (let f = 0; f < 2; f++) {
+      const c = CC[cls], lw = (f ? 2.4 : 1.6) * s;
+      tc.lineWidth = lw + 1 * s; tc.strokeStyle = 'rgba(6,14,24,0.28)'; tc.stroke(cP[cls * 2 + f]);
+      tc.lineWidth = lw; tc.strokeStyle = `rgba(${c[0]},${c[1]},${c[2]},${cls ? 0.95 : 0.75})`; tc.stroke(cP[cls * 2 + f]);
+    }
     c2.setTransform(1, 0, 0, 1, 0, 0);
     c2.drawImage(vcv, 0, 0);
     c2.save(); c2.beginPath(); c2.rect(rect.x * s, rect.y * s, rect.w * s, rect.h * s); c2.clip();
@@ -2647,7 +2735,7 @@
     gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW);
     hexInfo = { cols, rows, totW, totH, HT, TY, S3 };
     tagVer = -1;
-    sysEl.innerHTML = `<b>TERRAIN ANALYSIS OS</b> &nbsp;v2.1<br>SECTOR ${seedHex().toUpperCase()} · HEX ${cols}×${rows} · ${Math.round(W.gridMeta.L_map_km)} KM<br>COLUMN = MAX(Z_TOPO, Z_WATER) · LAT ${fmtLat(W.lat)}<br>MONTH ${m < 12 ? String(m + 1).padStart(2, '0') : 'ANNUAL'} · SNOW MARKED · SEA ${st.seaDepth ? 'BATHYMETRY' : 'FLAT'}`;
+    sysEl.innerHTML = `<b>TERRAIN ANALYSIS OS</b> &nbsp;v2.2<br>SECTOR ${seedHex().toUpperCase()} · HEX ${cols}×${rows} · ${Math.round(W.gridMeta.L_map_km)} KM<br>COLUMN = MAX(Z_TOPO, Z_WATER) · LAT ${fmtLat(W.lat)}<br>MONTH ${m < 12 ? String(m + 1).padStart(2, '0') : 'ANNUAL'} · SNOW MARKED · SEA ${st.seaDepth ? 'BATHYMETRY' : 'FLAT'}`;
   }
   // floating labels follow the shared place list (rebuilt whenever a name is added / edited / moved)
   function hexTags() {
