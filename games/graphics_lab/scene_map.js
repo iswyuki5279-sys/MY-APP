@@ -18,12 +18,14 @@
   const serif = '"Palatino Linotype","Book Antiqua",Palatino,Georgia,"Times New Roman",serif';
   const sans = 'system-ui,-apple-system,"Hiragino Sans","Noto Sans JP",sans-serif';
   const st = {
-    style: 'aerial', month: 6, base: 'none', baseAlpha: 0.72, vec: {}, abstr: 0.25, relief: 1, seaDepth: true, vres: 'mid', tags: true,
+    style: 'aerial', month: 6, base: 'none', baseAlpha: 0.72, vec: {}, abstr: 0.25, relief: 1, seaDepth: true, seaClear: true, vres: 'mid', tags: true,
     terrain: 'random', dyn: 0.5, lat: 42, edit: false, play: false, panel: true, tab: 'view', ringMin: false, sheet: 'c', drawer: false,
   };
   const isAer = () => st.style === 'aerial', isOld = () => st.style === 'old', isHex = () => st.style === 'hex';
   const mi = () => st.month; // 0..11, 12 = annual
-  const seasonOf = (m) => (m >= 12 ? '年' : ['春', '夏', '秋', '冬'][MSEASON[m]]);
+  // seasons follow the hemisphere of the map centre (φc < 0: January = summer, July = winter)
+  const seasonIdx = (m) => (MSEASON[m] + ((D ? D.phiC : st.lat) < 0 ? 2 : 0)) % 4;
+  const seasonOf = (m) => (m >= 12 ? '年' : ['春', '夏', '秋', '冬'][seasonIdx(m)]);
   const monthLabel = (m) => (m >= 12 ? '年平均' : `${MJ[m]} · ${seasonOf(m)}`);
 
   /* ---------------- declarative registries — Layer 5 entries reserved with enabled:false ---------------- */
@@ -76,7 +78,7 @@
   const ui = {}; // DOM references
   const kmPerCell = () => (D ? D.km : 1);
   const latAtY = (y) => (D ? S.latAt(D, y) : 0);
-  const fmtLat = (v) => `${Math.abs(v).toFixed(0)}°${v >= 0 ? 'N' : 'S'}`;
+  const fmtLat = (v) => { const r = Math.round(v); return r === 0 ? '0°（赤道）' : `${Math.abs(r)}°${r > 0 ? 'N' : 'S'}`; };
   const cellIdx = (x, y) => clamp(Math.round(y), 0, GH - 1) * GW + clamp(Math.round(x), 0, GW - 1);
   const wake = () => { needDraw = true; if (Lab.wake) Lab.wake(); };
   const animOn = () => isAer() && (st.vec.wind || st.vec.curr);
@@ -356,7 +358,7 @@
     const H = (ui.vHex = el('div', 'mp-vgrp', null, sec));
     el('h4', null, '3Dヘックス', H);
     mkRange({ label: '3D起伏の強さ', min: 0.2, max: 2.5, step: 0.05, get: () => st.relief, fmt: (v) => '×' + v.toFixed(2), input: (v) => { st.relief = v; } }, H);
-    mkToggle('海の深さを反映', 'オンで大陸棚・海溝などの海底地形を柱の高さで表示。オフでは海面を平らにします。', () => st.seaDepth, (v) => { st.seaDepth = v; voxDirty = true; ensureStyle(); }, H);
+    mkToggle('海の透過（クリア表示）', 'オン：海面（0 m）から海底まで透ける水柱と、海底地形（大陸棚・大陸斜面・海溝・海嶺）、最深部にそろえた共通の底面を持つジオラマ表示。オフ：ver 3.0 と同じ不透明な海柱（海底の起伏を柱の高さで表示）。', () => st.seaClear, (v) => { st.seaClear = v; voxDirty = true; ensureStyle(); }, H);
     const r = el('div', 'mp-row', null, H); lbl('3D解像度', null, el('div', 'mp-rhead', null, r));
     mkSeg([['lo', '粗'], ['mid', '中'], ['hi', '密']], () => st.vres, (v) => { st.vres = v; voxDirty = true; Lab.busy(ensureStyle); syncUI(); }, r);
     mkToggle('地名タグ表示', null, () => st.tags, (v) => { st.tags = v; tagVer = -1; }, H);
@@ -369,7 +371,7 @@
     mkSeg(TERRAINS, () => st.terrain, (v) => { st.terrain = v; syncUI(); regenKeepSeed(); }, sel, 'mp-wrap');
     mkRange({ label: 'ダイナミック地形', tip: '0.00〜1.00。高いほど標高の分散が大きく、高峰はより高く、低地はより低く広くなります（起伏のコントラスト）。台地・盆地が現れやすくなります。', min: 0, max: 1, step: 0.05, get: () => st.dyn, fmt: (v) => v.toFixed(2), change: (v) => { st.dyn = v; regenKeepSeed(); } }, box);
     mkRange({
-      label: '中心緯度', tip: '低緯度（熱帯）↔ 中緯度（温帯）↔ 高緯度（亜寒帯）。図の中心緯度を変え、季節風・海流・気温・植生を再計算します。', min: 8, max: 90, step: 1, get: () => st.lat,
+      label: '中心緯度', tip: '南緯 75° 〜 北緯 75°（0° ＝ 赤道）。図の中心緯度を変え、季節風・海流・気温・植生を再計算します。南半球では季節が反転し（1 月＝夏）、低気圧は時計回り、エクマン輸送は風の左向きになります。', min: -75, max: 75, step: 1, get: () => st.lat,
       fmt: (v) => { const span = D ? D.latSpan / 2 : 0; return `${fmtLat(v)}${span ? `（南北 ±${span.toFixed(span < 1 ? 2 : 1)}°）` : ''}`; },
       change: (v) => { st.lat = v; regenKeepSeed(); },
     }, box);
@@ -1699,7 +1701,7 @@
     for (let km = x0; sx(km) < X + Wd; km += step) c.fillText(`${+km.toFixed(1)}`, sx(km) + 3 * s, Y + 30 * s);
     for (let km = y0; sy(km) < Y + Hd; km += step) c.fillText(`${+km.toFixed(1)}`, X + 4 * s, sy(km) + 3 * s);
     c.textBaseline = 'alphabetic';
-    c.fillText(`SAT-TAC // ORTHO // MONTH ${mi() < 12 ? String(mi() + 1).padStart(2, '0') : 'ANNUAL MEAN'} // LAT ${D.phiC.toFixed(1)}N // GRID ${step} KM // ${D.seed.toString(16).toUpperCase().padStart(8, '0')}`, X + 12 * s, Y + Hd - 10 * s);
+    c.fillText(`SAT-TAC // ORTHO // MONTH ${mi() < 12 ? String(mi() + 1).padStart(2, '0') : 'ANNUAL MEAN'} // LAT ${Math.abs(D.phiC).toFixed(1)}${D.phiC >= 0 ? 'N' : 'S'} // GRID ${step} KM // ${D.seed.toString(16).toUpperCase().padStart(8, '0')}`, X + 12 * s, Y + Hd - 10 * s);
     const bar = step * kmPx * dpr, bx = X + Wd - bar - 22 * s, by = Y + Hd - 14 * s;
     c.fillRect(bx, by, bar, 1.4 * s);
     c.fillRect(bx, by - 4 * s, 1.2 * s, 5 * s);
@@ -2622,12 +2624,15 @@
       curMaxD = D;
     }
     const x0 = view.x * GW - 0.5, y0 = view.y * GH - 0.5, ww = GW / view.z, hh = GH / view.z;
-    const sea = (x, y) => S.samp(D.H, GW, GH, x, y) <= 0;
+    // final coastline mask (base grid: sea = H ≤ 0 and not a lake) — current particles never enter land
+    const sea = (x, y) => { const i = cellIdx(x, y); return D.H[i] <= 0 && !D.lake[i]; };
     const spawn = (p) => {
-      for (let tries = 0; tries < 8; tries++) {
+      p.dead = false;
+      for (let tries = 0; tries < 24; tries++) {
         p.x = x0 + Math.random() * ww;
         p.y = y0 + Math.random() * hh;
         if (p.k !== 'curr' || sea(p.x, p.y)) break;
+        if (tries === 23) p.dead = true; // no sea in view: stay invisible, retry next frame
       }
       p.age = 0;
       p.life = 1.2 + Math.random() * 2.6;
@@ -2642,30 +2647,37 @@
     }
     const t = trailCtx;
     t.globalCompositeOperation = 'destination-in';
-    t.fillStyle = `rgba(0,0,0,${Math.pow(st.vec.curr && !st.vec.wind ? 0.93 : 0.9, dt * 60).toFixed(3)})`;
+    t.fillStyle = `rgba(0,0,0,${Math.pow(st.vec.curr ? 0.92 : 0.9, dt * 60).toFixed(3)})`; // trail fade per 60 Hz frame
     t.fillRect(0, 0, trail.width, trail.height);
     t.globalCompositeOperation = 'source-over';
     t.lineCap = 'round';
-    const paths = [new Path2D(), new Path2D(), new Path2D(), new Path2D()]; // wind, current neutral / warm / cold
+    const paths = [0, 1, 2, 3, 4, 5].map(() => new Path2D()); // wind | current: neutral, warm, strong warm, cold, strong cold
     const spW = 2.6 / Math.pow(view.z, 0.75), spC = 3.2 / curMax / Math.pow(view.z, 0.75);
     for (const p of particles) {
+      if (p.dead || (p.k === 'curr' && !sea(p.x, p.y))) { spawn(p); continue; }
       let u, v, bucket = 0;
       const cur = p.k === 'curr';
       if (cur) {
         const r = S.currentAt(D, p.x, p.y, m);
         u = r[0] * spC; v = r[1] * spC;
-        bucket = r[2] > 0.6 ? 2 : r[2] < -0.6 ? 3 : 1;
+        bucket = r[2] > 2 ? 3 : r[2] > 0.5 ? 2 : r[2] < -2 ? 5 : r[2] < -0.5 ? 4 : 1; // ΔT_sea of the month
       } else { [u, v] = S.windAt(D, m, p.x, p.y); u *= spW; v *= spW; }
       const nx = p.x + u * dt, ny = p.y + v * dt;
       p.age += dt;
       if (p.age > p.life || nx < x0 || ny < y0 || nx > x0 + ww || ny > y0 + hh || (cur && !sea(nx, ny))) { spawn(p); continue; }
       const [ax, ay] = toScr(p.x, p.y), [bx, by] = toScr(nx, ny);
-      paths[bucket].moveTo(ax * dpr, ay * dpr);
-      paths[bucket].lineTo(bx * dpr, by * dpr);
+      if (Math.abs(bx - ax) + Math.abs(by - ay) > 0.3) { // calm spots: no round-cap dots
+        paths[bucket].moveTo(ax * dpr, ay * dpr);
+        paths[bucket].lineTo(bx * dpr, by * dpr);
+      }
       p.x = nx; p.y = ny;
     }
-    const CC = ['rgba(255,255,255,0.88)', 'rgba(236,240,244,0.85)', 'rgba(255,120,60,0.95)', 'rgba(90,200,255,0.95)'];
-    paths.forEach((pa, j) => { t.lineWidth = (j ? 1.5 : 1.15) * dpr; t.strokeStyle = CC[j]; t.stroke(pa); });
+    // wind: white streak over a thin dark under-stroke (readable over snow and desert)
+    t.lineWidth = 2.7 * dpr; t.strokeStyle = 'rgba(8,12,18,0.42)'; t.stroke(paths[0]);
+    t.lineWidth = 1.2 * dpr; t.strokeStyle = 'rgba(255,255,255,0.92)'; t.stroke(paths[0]);
+    // currents: warm #ff9f43 → #ff5e3a, cold #00d2ff → #2e86de, neutral pale; 1.5–2.2 px
+    const CC = [null, ['rgba(232,238,244,0.78)', 1.5], ['#ff9f43', 1.8], ['#ff5e3a', 2.2], ['#00d2ff', 1.8], ['#2e86de', 2.2]];
+    for (let j = 1; j < 6; j++) { t.lineWidth = CC[j][1] * dpr; t.strokeStyle = CC[j][0]; t.stroke(paths[j]); }
     c2.setTransform(1, 0, 0, 1, 0, 0);
     c2.drawImage(scr, 0, 0);
     c2.save();
@@ -2787,6 +2799,9 @@
   function closeEditor() { if (!editEl) return; editEl.style.display = 'none'; edit = null; selPlace = null; needDraw = true; }
   /* ======================= HEX TERRAIN — instanced WebGL ======================= */
   let inst = null, PG = {}, prismBuf, prismCount = 0, instBuf, instCount = 0, triBuf, hexR = 1, hud = null, sysEl = null, tags = [], fb = null;
+  // V3.1 clear-sea diorama buffers
+  let waterBuf = null, waterVerts = 0, instCBuf = null, instCCount = 0, instWBuf = null, wInst = null, wCount = 0, wSortEye = null, seaBot = 0;
+  const SEA0 = 0.36, KSEA = 3.0, DFLOOR = 0.6, KABS = 1 / 1500; // V3.0 sea-level column height; sea-floor scale per ZU; base slab; absorption (1/m)
   const cam = { yaw: 0.6, pitch: 0.82, dist: 170, tYaw: 0.6, tPitch: 0.82, tDist: 170, idle: 0, fx: 0, fz: 0, tfx: 0, tfz: 0 };
   let hexInfo = { totW: 160, totH: 120 }, tagVer = -1;
   function resetCam() { Object.assign(cam, { tYaw: 0.6, tPitch: 0.82, tDist: 170, tfx: 0, tfz: 0, idle: 0 }); }
@@ -2835,6 +2850,48 @@
         col=mix(col,uBg,smoothstep(140.0,460.0,d)*0.85);
         gl_FragColor=vec4(col,1.0);}`;
     PG.hex = Lab.GL.program(gl, HV, HF);
+    // ---- V3.1 clear-sea diorama: opaque columns from the common base uBot (land, lakes, rivers, sea floor) ----
+    const HVC = `attribute vec3 p;attribute vec3 n;attribute vec2 aux;attribute vec4 iA;attribute vec2 iB;
+      uniform mat4 mvp;uniform float uR;uniform float uHS;uniform float uBot;uniform float uSea0;
+      varying vec3 vW;varying vec3 vN;varying vec2 vAux;varying float vY;varying vec4 vI;varying vec2 vB;
+      void main(){float ty=iB.x;float top;
+        if(ty>3.5)top=iA.z*uHS; else if(ty>1.5&&ty<2.5)top=1.0+(iA.z-1.0)*uHS-uSea0; else top=iA.z-uSea0;
+        float y=uBot+p.y*(top-uBot);vec3 w=vec3(iA.x+p.x*uR,y,iA.y+p.z*uR);
+        vW=w;vN=n;vAux=aux;vY=clamp(1.0-(top-y)/max(1.0,top-uBot),0.0,1.0);vI=iA;vB=iB;gl_Position=mvp*vec4(w,1.0);}`;
+    const HFC = HF.replace('bool lnd=type>0.5&&type<2.5,riv=type>2.5;', 'bool lnd=type>0.5&&type<2.5,riv=type>2.5&&type<3.5,sb=type>3.5;')
+      .replace('else if(riv)base=vec3(0.1,0.17,0.24);', 'else if(riv)base=vec3(0.1,0.17,0.24);else if(sb)base=lum<0.12?mix(vec3(0.78,0.72,0.56),vec3(0.42,0.5,0.56),lum/0.12):lum<0.45?mix(vec3(0.42,0.5,0.56),vec3(0.2,0.27,0.36),(lum-0.12)/0.33):mix(vec3(0.2,0.27,0.36),vec3(0.07,0.1,0.17),(lum-0.45)/0.55);')
+      .replace('float ga=lnd?0.2+0.8*lum:(riv?0.45:(type>0.5?0.1:0.035));', 'float ga=sb?0.02:(lnd?0.2+0.8*lum:(riv?0.45:(type>0.5?0.1:0.035)));');
+    PG.hexC = Lab.GL.program(gl, HVC, HFC);
+    // ---- transparent water columns: sea surface (y = 0) down to the sea floor; internal walls collapsed by aSideMask ----
+    const WV = `attribute vec3 p;attribute vec3 n;attribute float sd;attribute vec4 iW;attribute float iL;
+      uniform mat4 mvp;uniform float uR;uniform float uHS;
+      varying vec3 vW;varying vec3 vN;varying float vL;varying float vTop;varying float vDep;
+      void main(){float bit=1.0;
+        if(sd<5.5)bit=mod(floor(iW.w/pow(2.0,sd)+0.001),2.0);
+        float dep=iW.z*uHS;vec3 w=vec3(iW.x+p.x*uR,-dep*(1.0-p.y),iW.y+p.z*uR);
+        vW=w;vN=n;vL=iL;vTop=sd>5.5?1.0:0.0;vDep=dep;
+        gl_Position=bit>0.5?mvp*vec4(w,1.0):vec4(2.0,2.0,2.0,1.0);}`;
+    const WF = `precision highp float;varying vec3 vW;varying vec3 vN;varying float vL;varying float vTop;varying float vDep;
+      uniform vec3 uCam;uniform vec3 uBg;uniform float uKabs;
+      void main(){vec3 V=normalize(uCam-vW),N=normalize(vN),L=normalize(vec3(-0.45,0.85,0.35));
+        float d=vTop>0.5?vL:max(vL*0.25,-vW.y/max(vDep,1e-3)*vL);           // water depth behind the fragment (m)
+        float tr=exp(-uKabs*d);                                              // Beer–Lambert transmittance
+        vec3 col=mix(vec3(0.16,0.52,0.56),vec3(0.03,0.08,0.2),1.0-tr);         // shallow teal → deep navy
+        float a=mix(0.28,0.84,1.0-tr);
+        float F=0.04+0.96*pow(1.0-max(dot(N,V),0.0),5.0);                    // Schlick
+        float sp=pow(max(dot(N,normalize(L+V)),0.0),90.0);
+        col=col*(0.75+0.25*max(dot(N,L),0.0))+F*vec3(0.7,0.84,0.95)+sp*vec3(0.9,0.95,1.0)*0.55;
+        a=clamp(a+F*(1.0-a)*0.6+sp*0.3,0.0,0.95);
+        float dist=length(uCam-vW);col=mix(col,uBg,smoothstep(140.0,460.0,dist)*0.85);
+        gl_FragColor=vec4(col,a);}`;
+    PG.water = Lab.GL.program(gl, WV, WF);
+    const wm = waterMesh();
+    waterVerts = wm.length / 7;
+    waterBuf = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, waterBuf);
+    gl.bufferData(gl.ARRAY_BUFFER, wm, gl.STATIC_DRAW);
+    instCBuf = gl.createBuffer();
+    instWBuf = gl.createBuffer();
     const QV = `attribute vec2 p;varying vec2 v;void main(){v=p;gl_Position=vec4(p,0.0,1.0);}`;
     PG.bg = Lab.GL.program(gl, QV, `precision highp float;varying vec2 v;uniform vec2 uRes;
       void main(){vec2 q=v*vec2(uRes.x/uRes.y,1.0);float r=length(q);
@@ -2917,6 +2974,18 @@
     }
     return new Float32Array(v);
   }
+  // full-width (no gap) hex water column, y 0 (floor) … 1 (surface): 6 sides (sd 0–5, outward normal at (sd + ½)·60°), then the top (sd 6)
+  function waterMesh() {
+    const v = [], C = (i) => { const a = ((i % 6) * Math.PI) / 3; return [Math.cos(a), Math.sin(a)]; };
+    const push = (x, y, z, nx, ny, nz, s) => v.push(x, y, z, nx, ny, nz, s);
+    for (let i = 0; i < 6; i++) {
+      const a = C(i), b = C(i + 1), na = ((i + 0.5) * Math.PI) / 3, nx = Math.cos(na), nz = Math.sin(na);
+      push(a[0], 0, a[1], nx, 0, nz, i); push(b[0], 0, b[1], nx, 0, nz, i); push(b[0], 1, b[1], nx, 0, nz, i);
+      push(a[0], 0, a[1], nx, 0, nz, i); push(b[0], 1, b[1], nx, 0, nz, i); push(a[0], 1, a[1], nx, 0, nz, i);
+    }
+    for (let i = 0; i < 6; i++) { const a = C(i), b = C(i + 1); push(0, 1, 0, 0, 1, 0, 6); push(a[0], 1, a[1], 0, 1, 0, 6); push(b[0], 1, b[1], 0, 1, 0, 6); }
+    return new Float32Array(v);
+  }
   function buildHex() {
     voxDirty = false;
     if (!gl || !inst) return;
@@ -2996,9 +3065,99 @@
     instCount = NN;
     gl.bindBuffer(gl.ARRAY_BUFFER, instBuf);
     gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW);
-    hexInfo = { cols, rows, totW, totH, HT, TY, S3 };
+    hexInfo = { cols, rows, totW, totH, HT, TY, S3, clear: st.seaClear };
     tagVer = -1;
-    sysEl.innerHTML = `<b>TERRAIN ANALYSIS OS</b> &nbsp;v3.0<br>SECTOR ${D.seed.toString(16).toUpperCase().padStart(8, '0')} · HEX ${cols}×${rows} · ${D.Lx} KM<br>ELEV MODEL PLATES+ISOSTASY+DINF+DELTARCM · LAT ${D.phiC.toFixed(1)}N<br>MONTH ${mi() < 12 ? String(mi() + 1).padStart(2, '0') : 'ANNUAL'} · SNOW CELLS MARKED · SEA ${st.seaDepth ? 'BATHYMETRY' : 'FLAT'}<br>MMB / SHIFT+DRAG: PAN FOCUS`;
+    if (st.seaClear) buildClearSea(cols, rows, hv, HT, TY, data, nb);
+    sysEl.innerHTML = `<b>TERRAIN ANALYSIS OS</b> &nbsp;v3.1<br>SECTOR ${D.seed.toString(16).toUpperCase().padStart(8, '0')} · HEX ${cols}×${rows} · ${D.Lx} KM<br>ELEV MODEL PLATES+ISOSTASY+DINF+DELTARCM · LAT ${Math.abs(D.phiC).toFixed(1)}${D.phiC >= 0 ? 'N' : 'S'}<br>MONTH ${mi() < 12 ? String(mi() + 1).padStart(2, '0') : 'ANNUAL'} · SNOW CELLS MARKED · SEA ${st.seaClear ? 'CLEAR DIORAMA' : 'BATHYMETRY'}<br>MMB / SHIFT+DRAG: PAN FOCUS`;
+  }
+  // V3.1 clear sea: opaque columns (land / lakes / rivers / sea floor) from the common base, + transparent water columns
+  function buildClearSea(cols, rows, hv, HT, TY, data, nb) {
+    const NN = cols * rows, isSea = (i) => TY[i] === 0;
+    let maxDep = 0;
+    for (let i = 0; i < NN; i++) if (isSea(i)) maxDep = Math.max(maxDep, -hv[i]);
+    seaBot = -(0.05 + maxDep * KSEA); // deepest sea floor (relief 1); the base slab DFLOOR lies below it
+    const dc = new Float32Array(NN * 6), wl = [];
+    for (let i = 0; i < NN; i++) {
+      const o = i * 6;
+      dc[o] = data[o]; dc[o + 1] = data[o + 1]; dc[o + 3] = data[o + 3]; dc[o + 5] = data[o + 5];
+      if (isSea(i)) {
+        const dep = 0.05 + Math.max(0, -hv[i]) * KSEA, dm = Math.max(0, -hv[i]) * S.ZU;
+        dc[o + 2] = -dep; dc[o + 4] = 4; dc[o + 3] = clamp(dm / 6000, 0, 1); // sea-floor column: depth tint
+        // side mask: bit s set = draw wall s (neighbour is not sea, or off the map → tank wall / shore)
+        const c = i % cols, r = (i / cols) | 0;
+        const o6 = c & 1 ? [[1, 1], [0, 1], [-1, 1], [-1, 0], [0, -1], [1, 0]] : [[1, 0], [0, 1], [-1, 0], [-1, -1], [0, -1], [1, -1]];
+        let mask = 0;
+        for (let s = 0; s < 6; s++) {
+          const cc = c + o6[s][0], rr = r + o6[s][1];
+          const nIn = cc >= 0 && rr >= 0 && cc < cols && rr < rows;
+          if (!nIn || !isSea(rr * cols + cc)) mask |= 1 << s;
+        }
+        wl.push([data[o], data[o + 1], dep, mask, dm]);
+      } else { dc[o + 2] = HT[i]; dc[o + 4] = TY[i]; }
+    }
+    instCCount = NN;
+    gl.bindBuffer(gl.ARRAY_BUFFER, instCBuf);
+    gl.bufferData(gl.ARRAY_BUFFER, dc, gl.STATIC_DRAW);
+    wCount = wl.length;
+    wInst = wl;
+    wSortEye = null;
+    gl.bindBuffer(gl.ARRAY_BUFFER, instWBuf);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(Math.max(1, wCount) * 5), gl.DYNAMIC_DRAW);
+  }
+  // back-to-front order of the water columns for the current eye (re-sorted when the eye moves)
+  function sortWater(eye) {
+    if (!wCount) return;
+    if (wSortEye && Math.hypot(eye[0] - wSortEye[0], eye[1] - wSortEye[1], eye[2] - wSortEye[2]) < 1.5) return;
+    wSortEye = eye.slice();
+    const d = wInst.map((w, k) => [(w[0] - eye[0]) ** 2 + eye[1] ** 2 + (w[1] - eye[2]) ** 2, k]).sort((a, b) => b[0] - a[0]);
+    const buf = new Float32Array(wCount * 5);
+    d.forEach(([, k], q) => { const w = wInst[k]; buf.set(w, q * 5); });
+    gl.bindBuffer(gl.ARRAY_BUFFER, instWBuf);
+    gl.bufferSubData(gl.ARRAY_BUFFER, 0, buf);
+  }
+  function drawPrismsClear(mvp, eye, t, emis) {
+    const pr = PG.hexC;
+    gl.useProgram(pr.p);
+    gl.uniformMatrix4fv(pr.u.mvp, false, mvp);
+    gl.uniform1f(pr.u.uR, hexR);
+    gl.uniform3fv(pr.u.uCam, eye);
+    gl.uniform1f(pr.u.uEmis, emis);
+    gl.uniform3fv(pr.u.uBg, BG);
+    gl.uniform1f(pr.u.uT, t);
+    gl.uniform1f(pr.u.uHS, st.relief);
+    gl.uniform1f(pr.u.uBot, seaBot * st.relief - DFLOOR);
+    gl.uniform1f(pr.u.uSea0, SEA0);
+    gl.bindBuffer(gl.ARRAY_BUFFER, prismBuf);
+    const la = [['p', 3, 0], ['n', 3, 12], ['aux', 2, 24]].map(([nm, sz, off]) => { const l = pr.a(nm); gl.enableVertexAttribArray(l); gl.vertexAttribPointer(l, sz, gl.FLOAT, false, 32, off); return l; });
+    gl.bindBuffer(gl.ARRAY_BUFFER, instCBuf);
+    const li = [['iA', 4, 0], ['iB', 2, 16]].map(([nm, sz, off]) => { const l = pr.a(nm); gl.enableVertexAttribArray(l); gl.vertexAttribPointer(l, sz, gl.FLOAT, false, 24, off); inst.vertexAttribDivisorANGLE(l, 1); return l; });
+    inst.drawArraysInstancedANGLE(gl.TRIANGLES, 0, prismCount, instCCount);
+    for (const l of li) { inst.vertexAttribDivisorANGLE(l, 0); gl.disableVertexAttribArray(l); }
+    for (const l of la) gl.disableVertexAttribArray(l);
+  }
+  function drawWater(mvp, eye) {
+    if (!wCount) return;
+    sortWater(eye);
+    const pr = PG.water;
+    gl.useProgram(pr.p);
+    gl.uniformMatrix4fv(pr.u.mvp, false, mvp);
+    gl.uniform1f(pr.u.uR, hexR);
+    gl.uniform1f(pr.u.uHS, st.relief);
+    gl.uniform3fv(pr.u.uCam, eye);
+    gl.uniform3fv(pr.u.uBg, BG);
+    gl.uniform1f(pr.u.uKabs, KABS);
+    gl.bindBuffer(gl.ARRAY_BUFFER, waterBuf);
+    const la = [['p', 3, 0], ['n', 3, 12], ['sd', 1, 24]].map(([nm, sz, off]) => { const l = pr.a(nm); gl.enableVertexAttribArray(l); gl.vertexAttribPointer(l, sz, gl.FLOAT, false, 28, off); return l; });
+    gl.bindBuffer(gl.ARRAY_BUFFER, instWBuf);
+    const li = [['iW', 4, 0], ['iL', 1, 16]].map(([nm, sz, off]) => { const l = pr.a(nm); gl.enableVertexAttribArray(l); gl.vertexAttribPointer(l, sz, gl.FLOAT, false, 20, off); inst.vertexAttribDivisorANGLE(l, 1); return l; });
+    gl.enable(gl.BLEND);
+    gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+    gl.depthMask(false);
+    inst.drawArraysInstancedANGLE(gl.TRIANGLES, 0, waterVerts, wCount);
+    gl.depthMask(true);
+    gl.disable(gl.BLEND);
+    for (const l of li) { inst.vertexAttribDivisorANGLE(l, 0); gl.disableVertexAttribArray(l); }
+    for (const l of la) gl.disableVertexAttribArray(l);
   }
   // floating labels follow the shared place list (rebuilt whenever a name is added / edited / moved)
   function hexTags() {
@@ -3018,7 +3177,7 @@
       span.textContent = pre + p.name.toUpperCase() + (p.kind === 'peak' || p.kind === 'volcano' ? `  ALT ${elevOf(p)}M` : '');
       el.appendChild(span);
       hud.appendChild(el);
-      tags.push({ el, p: [c * 1.5 * hexR - totW / 2, HT[i], r * S3 * hexR + (c & 1 ? (S3 / 2) * hexR : 0) - totH / 2], land: TY[i] === 2 });
+      tags.push({ el, p: [c * 1.5 * hexR - totW / 2, HT[i], r * S3 * hexR + (c & 1 ? (S3 / 2) * hexR : 0) - totH / 2], land: TY[i] === 2, sea: TY[i] === 0 });
     }
     tagVer = placesVer;
   }
@@ -3119,7 +3278,8 @@
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
     gl.enable(gl.DEPTH_TEST);
     gl.disable(gl.BLEND);
-    drawPrisms(mvp, eye, t, 1);
+    const clr = hexInfo.clear && PG.hexC;
+    (clr ? drawPrismsClear : drawPrisms)(mvp, eye, t, 1); // water columns stay out of the emissive (bloom) pass
     gl.disable(gl.DEPTH_TEST);
     // 2) separable gaussian, two rounds
     blur(fb.e.t, fb.b, 1 / fb.w, 0, 1);
@@ -3134,7 +3294,8 @@
     quad(PG.bg);
     gl.enable(gl.DEPTH_TEST);
     gl.clear(gl.DEPTH_BUFFER_BIT);
-    drawPrisms(mvp, eye, t, 0);
+    (clr ? drawPrismsClear : drawPrisms)(mvp, eye, t, 0);
+    if (clr) drawWater(mvp, eye); // ② transparent pass: depth test on, depth write off, back-to-front
     gl.disable(gl.DEPTH_TEST);
     // 4) additive bloom
     gl.enable(gl.BLEND);
@@ -3144,7 +3305,8 @@
     // 5) labels follow the 3D anchors
     const cw = vw, ch = vh;
     for (const tg2 of tags) {
-      const [x, h0, z] = tg2.p, y = (tg2.land ? 1 + (h0 - 1) * st.relief : h0) + 0.15;
+      const [x, h0, z] = tg2.p, clr = hexInfo.clear;
+      const y = (clr && tg2.sea ? 0 : (tg2.land ? 1 + (h0 - 1) * st.relief : h0) - (clr ? SEA0 : 0)) + 0.15; // clear sea: sea tags float on the surface
       const X = mvp[0] * x + mvp[4] * y + mvp[8] * z + mvp[12];
       const Y = mvp[1] * x + mvp[5] * y + mvp[9] * z + mvp[13];
       const Wc = mvp[3] * x + mvp[7] * y + mvp[11] * z + mvp[15];
