@@ -1,4 +1,4 @@
-# 01 架空地図 — 仕様書 V3（ver 3.2.1）
+# 01 架空地図 — 仕様書 V3（ver 3.2.2）
 
 > **[正本 / SINGLE SOURCE OF TRUTH]**
 > 本書 `games/graphics_lab/SIMULATION_SPEC_V3.md` が「01 架空地図」の**唯一の正本仕様書**です。
@@ -7,6 +7,10 @@
 > **アーカイブ参照の禁止**：`SIMULATION_RULES_v1.md`（第10版）、`SIMULATION_SPEC_V2_archive.md`（V2.0〜V2.2）、
 > および Git 履歴上の旧版コード（第10版・V2 系）は歴史的アーカイブです。**V3.0 の移植作業の時点で参照を終了**しており、
 > 以後の作業で参照・引用・復元してはなりません。必要な式・定数はすべて本書に移してあります。
+>
+> **更新履歴と地形カタログ（V3.2.2〜）**：版ごとの変更概要は `games/graphics_lab/CHANGELOG.md`、地形の一覧と実装状況は
+> `games/graphics_lab/LANDFORM_CATALOG.md`。**以後のすべての版上げ（V3.3 以降）では、コミット前に必ず `CHANGELOG.md` の先頭
+> （新しい版が上の時系列順）へ変更概要を追記し**、地形を追加・先送りしたときは `LANDFORM_CATALOG.md` のステータスも同じコミットで更新する。
 
 `map_sim.js`（Layer 0〜4：純粋なデータ処理、DOM 非依存、Layer 5 予約）と `scene_map.js`（Layer 6：描画・UI）で構成される、
 物理・気象・水文・生態の法則に基づく架空地図シミュレーターです。Vanilla JS + Canvas 2D / WebGL のみで動作し、外部ライブラリは使いません。
@@ -22,7 +26,16 @@
 - Layer 5（集落・道路・航路・農地・市街地）は凍結。データ枠のみ予約（7 章）。
 - シード再現は要件外（V3.x で計算式を変えると同じシードでも結果は変わる）。
 
-**ver 3.2.1 の変更（本版）** — 変更範囲は L0（独立大陸の輪郭）と L1（非プレート境界起源の 7 地形）、L6 はホバー「地形特記」への
+**ver 3.2.2 の変更（本版）** — 変更範囲は L1（非プレート起源の地形 5 グループ 12 地形と排他ランドマーク枠）、L6 はホバー「地形特記」への
+名称追加と 3D HUD の版表記（v3.2.2）のみ。L2〜L5（L3 の水文・湖のアルゴリズムを含む）、L6 の描画本体・UI 配置、「02 2D風景」、共通ヘッダー、
+Pages の導線は変更しない。グリッドは 384 × 288 のまま。
+- **G1 海底地形**：海山列・ギヨー、海底谷、海嶺トランスフォーム断裂帯（3.8 節）。
+- **G2 氷床堆積**：モレーン丘陵、ドラムリン波状低地、ケトル湖沼帯（3.8 節）。
+- **G3 悪地・山麓**：バッドランド、バハダ。**G4 構造**：侵食構造ドーム山地、ホグバック。**G5 乾燥・風成**：エルグ砂丘、ヤルダン（3.8 節）。
+- **ランドマークの排他抽選枠（合計 10.5 %）**：クレーター 3.5 %・多重環状ドーム 2.5 %・穿入蛇行大峡谷 2.5 %・火山岩頸と放射状岩脈 2.0 %（3.8 節）。
+- `CHANGELOG.md`・`LANDFORM_CATALOG.md` の新設と追記ルール（冒頭の注記）。
+
+**ver 3.2.1 の変更** — 変更範囲は L0（独立大陸の輪郭）と L1（非プレート境界起源の 7 地形）、L6 はホバー「地形特記」への
 新しい地形名の追加と 3D HUD の版表記（v3.2.1）のみ。L2〜L5、L6 の航空写真合成・LOD・河川・古地図・粒子・3D ヘックス本体・UI 配置、
 「02 2D風景」、共通ヘッダー、Pages の導線は変更しない。グリッドは 384 × 288 のまま。
 - **独立大陸の輪郭**：単一の超楕円と図の縁 14 セルの矩形カットを廃止し、2〜4 個のクラトン核（非対称な楕円ローブ）の滑らかな最大値と、
@@ -88,7 +101,7 @@ L6 表示          航空写真（LOD）・古地図・3D ヘックス・デー�
 | 関数 | 入力 | 主な出力（`D.*`） |
 |---|---|---|
 | `L0_space(seed, opt)` | seed, `opt.terrain`（種類 id・`'random'`・許可する種類 id の配列）, `opt.dyn`, `opt.latDeg` | `type, sub, rng, Lx, km, kz, dyn, latSpan, phiC, hScale, landR, emask, U0` |
-| `L1_crust(D, opt)` | L0 | `H, R, tect{lines, volc, plate, btype, sdist, stress, Ut, style, NP}, stress, craton, plat, fore, oldOrog, featBlock, featGraben, featFold, featDome, featGlac, featCuesta, featInsel, featCrater, craters, land, Dsea, GX, GY, lake(枠), Uat` |
+| `L1_crust(D, opt)` | L0 | `H, R, tect{lines, volc, plate, btype, sdist, stress, Ut, style, NP}, stress, craton, plat, fore, oldOrog, featBlock, featGraben, featFold, featDome, featGlac, featCuesta, featInsel, featCrater, craters, featBadland, featBajada, featStructDom, featAridWind, featGlacDep, featSeafloor, featLandmark, landmarkType, landmark, land, Dsea, GX, GY, lake(枠), Uat` |
 | `L2_atmosOcean(D, opt)` | L0–L1 | `wind[m]{u,v}, windAnn, cur, curM[m], psi, curBg, dTsea, dTseaM[m], dTxM[m], upw, upwM[m], Ts[m], Tann, Ps[m], Pann, fog[m], fogAnn` |
 | `L3_hydro(D, opt)` | L0–L2 | `A, acc, RV, strahler, lake, zl, rivers, WET, mouths, confl, rec, lakeF, Hs, Eb`, 火山フィールド `ash, lava, vbare`（例外①で curM/cur/seaC を再射影、例外②で T_m を再計算） |
 | `L4_surface(D)` | L0–L3 | `PET, AI, S, swe[m], snow[m], perm, soilF/C/R/V, soilT, fert, veg, bio` |
@@ -342,7 +355,7 @@ km ≤ 4.7 km（既存 5 タイプ）では V3.1 の値がそのまま選ばれ�
   （点数 + 0.25·乱数）。円板 `(x, y, R)` が火山（半径 1.2·R_v）と先に置いたドメインのどれとも `距離 > 0.85·(R + R_j)` を満たすものだけを許す。
   ⑤は他のドメインのマスクの最大値 m_o で `(1 − m_o)` 倍にし、同じ場所に積み重ねない。④は気候（雪線）で決まるため重なりを許す。
 - **独立大陸の縁**：正の加算にはすべて `edgeMask`（3.6 節 (1)）を掛ける。加算後に `softTop(h, 1.0, 1.8)` で頭打ち。
-- **配置の順**：③ドーム → ①傾動地塊 → ②褶曲帯 → ⑥残丘 → ⑦クレーター → ⑤ケスタ（全域）。
+- **配置の順**：③ドーム → ①傾動地塊 → ②褶曲帯 → ⑥残丘 →（V3.2.2：G4 → G3 → G5 → G2 → ランドマーク枠 2〜4）→ ⑦クレーター（ランドマーク枠 1）→ ⑤ケスタ（全域）。
 
 | # | 地形（文献） | 条件・確率 | 形状 | 出力 |
 |---|---|---|---|---|
@@ -352,12 +365,79 @@ km ≤ 4.7 km（既存 5 タイプ）では V3.1 の値がそのまま選ばれ�
 | ④ | 氷食山岳・フィヨルド（Benn & Evans 2010；MacGregor et al. 2000） | 全タイプ・全緯度（雪線で自動的に決まる） | 雪線 `z_ELA(φ) = clamp(4600·(1 − smoothstep(15°, 68°, \|φ\|)) − 200, 0, 4600) m`、`g_i = smoothstep(z_ELA − 350, z_ELA + 900, z)`。氷河の谷下り：`g = min(1, max(g_i, 1.6·blur(g_i, r_G)))`、r_G = clamp(round(25 km/km), 1, 5)。曲率 c = blur(H) − H：谷（c > 0）は `H + g·0.75·(min₃ₓ₃H − H) − g·220 m·smoothstep(0, 0.08, c)`（底を 1.5〜3 セルに広げ深くし、谷壁を急にする：U 字谷・圏谷）、尾根（c < 0）は `H − 0.35·g·c`（ホルン・アレート）。内陸の掘り込みは海面下にしない（≥ 2 m）。**フィヨルド**：\|φ\| ≥ 54° で、海に接する氷食谷（g ≥ 0.35、c > 0.004、z ≤ 900 m）を海から幅優先探索で最大 `L_f = clamp(round(90 km/km), 4, 18)` セル内陸までたどり、`H ≤ −max(150 m, d_f·(1 − 0.7·t))`（d_f = 160〜550 m、t = 距離/L_f）に沈める（海と連結した所だけ） | `featGlac`（陸 ≤ 0.98、フィヨルド = 1） |
 | ⑤ | 傾動ケスタ・多段メサ・テプイ（Young, Wray & Young 2009） | 全タイプ・全域（既存の硬岩ブロック blk） | 地域的な傾き d_c（任意方向）：`R_tilt = R + 0.14·((x/GW − 0.5)·d_cx + (y/GH − 0.5)·d_cy)`。下端 `t_0 = max(0.60, 陸の R_tilt の 93 % 分位)`（ケスタ地帯は陸の ≈ 7 % 以下）。2〜3 段の鋭い段：`st = Σ_k smoothstep(t_0 + 0.035k, t_0 + 0.012 + 0.035k, R_tilt)`、`m = smoothstep(t_0 − 0.015, t_0 + 0.015, R_tilt)·(1 − m_o)·smoothstep(0.55, 0.3, H)`、`H += m·(140 + 260·dyn) m·st` | `featCuesta`（m） |
 | ⑥ | 残丘（インゼルベルク；Twidale & Vidal Romani 2005） | L_map ≥ 300 km、確率 0.65、1〜2 群。中心は標高 40〜320 m の平野（クラトン +0.6）。群の半径 clamp(0.04·L_map, 40, 250) km に 3〜7 個、各点も 40〜320 m かつ勾配 < 6 m/km | 半径 `clamp(6〜18 km, 1.4·km, 3.2·km)`、高さ 180〜550 m、楕円 1〜1.5、`p = (1 − r²)^0.45`（小ワープ 0.12）。`R = max(R, 0.92)` | `featInsel` |
-| ⑦ | 巨大衝突クレーター（Melosh 1989） | 確率 **0.04**（乱数は常に 1 回引く）、L_map ≥ 300 km、中心が陸（海から ≥ 0.5·R_cr セル）、縁全体が図内（縁から ≥ 1.4·R_cr）、低起伏の所を優先（点数 − 起伏/1500 m） | `R_cr = clamp(0.055·L_map, 15, 160) km`（3.5〜18 セル）、小ワープ 0.05、侵食年代 age = 0.15〜0.75、`k_A = 1 − 0.55·age`。内側（r < 1）は旧地形を平均高 h_m（≥ 120 m）へ 95 % 置換。外輪山 `rim·exp(−((r − 1)/σ)²)`（σ = 0.16 内／0.34 外、+350〜950 m·k_A、1〜3 方向の決壊 ×(1 − 0.75·breach)）、環状凹地 `−tr·smoothstep(0.28, 0.4, r)·smoothstep(0.94, 0.82, r)`（−250〜600 m·k_A、内側は ≥ 15 m → L3 で環状湖）、中央丘 `pk·max(0, 1 − (r/0.3)²)^1.5`（+200〜600 m·k_A）。外輪山と中央丘は `R = max(R, 0.9·…)`。**侵食年代**：水食後に `H = H_eroded + (1 − age)·w(r)·(H_pre − H_eroded)`（w = smoothstep(1.5, 1.15, r)）— 若いクレーターほど原形を残す | `featCrater`、`D.craters = [{x, y, R_km, age}]` |
+| ⑦ | 巨大衝突クレーター（Melosh 1989） | **V3.2.2 からランドマーク排他枠の区分 1（u < 0.035、確率 3.5 %、3.8 節）**（V3.2.1 は独立の確率 0.04）、L_map ≥ 300 km、中心が陸（海から ≥ 0.5·R_cr セル）、縁全体が図内（縁から ≥ 1.4·R_cr）、低起伏の所を優先（点数 − 起伏/1500 m） | `R_cr = clamp(0.055·L_map, 15, 160) km`（3.5〜18 セル）、小ワープ 0.05、侵食年代 age = 0.15〜0.75、`k_A = 1 − 0.55·age`。内側（r < 1）は旧地形を平均高 h_m（≥ 120 m）へ 95 % 置換。外輪山 `rim·exp(−((r − 1)/σ)²)`（σ = 0.16 内／0.34 外、+350〜950 m·k_A、1〜3 方向の決壊 ×(1 − 0.75·breach)）、環状凹地 `−tr·smoothstep(0.28, 0.4, r)·smoothstep(0.94, 0.82, r)`（−250〜600 m·k_A、内側は ≥ 15 m → L3 で環状湖）、中央丘 `pk·max(0, 1 − (r/0.3)²)^1.5`（+200〜600 m·k_A）。外輪山と中央丘は `R = max(R, 0.9·…)`。**侵食年代**：水食後に `H = H_eroded + (1 − age)·w(r)·(H_pre − H_eroded)`（w = smoothstep(1.5, 1.15, r)）— 若いクレーターほど原形を残す | `featCrater`、`D.craters = [{x, y, R_km, age}]` |
 
-- **確率の確認（Node、L0+L1 のみ）**：ランダム地形 400 シードでクレーター 15 件（3.8 %、L_map ≥ 300 km の図に対して 4.4 %）、
+- **確率の確認（V3.2.1 時点、Node、L0+L1 のみ）**：ランダム地形 400 シードでクレーター 15 件（3.8 %、L_map ≥ 300 km の図に対して 4.4 %）、
   さらに 200 シードで 3 件、大陸 40 シードで 3 件。①〜⑥の出現率（400 シード）：① 57 %、② 51 %、③ 35 %、④ 72 %、⑤ ≈ 100 %、⑥ 29 %。
 - **z_ELA と DAG**：氷食は気温場（L2）ではなく L0 の緯度 φ(y) と L1 の標高だけで雪線を決める。L2 の気温は L1 の地形を入力にするので、
   L2 → L1 の逆向きの依存を作らないためである（1 章の DAG）。雪線は年平均の大気の 0 °C 高度（≈ 4,600 m（赤道）→ 0 m（≈ 68°））の近似。
+
+### 3.8 高再現性・非プレート地形 5 グループと排他ランドマーク枠（V3.2.2）
+
+**原則**（3.7 節と共通）：6 種の地形タイプに一様な条件（L_map・緯度 φ(y)・岩石硬度 R・標高 z・傾斜 θ）で加え、L2 以降は読まない。
+地質区は 3.7 節と同じ「90 点の候補から点数最大・円板が火山と既存ドメインに重ならない」選び方（`pick`。候補が見つからないときは 4 回まで引き直す）で
+空間的に分ける。同じセルに既存の地形（3.7 節の各マスク、本節の各マスク）があるときは新しい陸上地形を重ねない（`used(i)`）。
+独立大陸の正の加算には `edgeMask` を掛ける。新しい周期地形の波長は**格子のナイキスト下限 2.2 セル**を下回らない（`λ ← max(λ, 2.2·km)`）。
+- **順序と DAG**：`landforms`（水食前）の中で 3.7 節の ③①②⑥ の後に G4 → G3 → G5 → G2（モレーン・ドラムリン、ケトルは区域だけ決める）→ ランドマーク抽選 →
+  ⑦クレーター（ランドマーク区分 1）→ ⑤ケスタ。水食後は `erode → craterAge → seaLevelBand → glacial → postErosionForms（ケトル湖の窪地 → G1 海底）→ edgeRim`。
+  海底（G1）を水食後に置くのは陸の地形と海岸線を変えないため（どの海底地形も −150 m より上には出さない）。
+- **乱数**：水食前は 3.7 節の乱数列の続き、水食後は専用の `Lab.RNG(seed ⊕ 0x1f83d9ab)`・`Lab.Noise(seed + 3517)`。
+
+**G1 海底地形群**（3D ヘックスの透ける海・標高水深図向け。海のセルだけを変え、結果は `z ≤ −150 m` に制限）
+
+| 地形（文献） | 条件・確率 | 形状 |
+|---|---|---|
+| 海山列・ギヨー（Wessel 2001；Parsons & Sclater 1977） | 確率 0.70。起点：水深 800 m 以深かつ陸から ≥ max(60 km, 3·R_0)。65 % はホットスポット軌跡の列（任意方向、間隔 (1.6〜2.6)·R_s）、35 % は孤立群（±6·R_s）。3〜8 個、各中心も 800 m 以深・陸から ≥ 2·R_s | `R_0 = 8〜35 km`、`R_s = clamp(R_0·(0.7〜1.2), 1.8·km, 45) km`、比高 `H_s = min(800〜3200 m, −z_0 − 150 m)`（400 m 未満は置かない）。`Δz = H_s·(1 − (r/R_s)^1.3)^1.7 − 0.06·H_s·exp(−((r − 1.15R_s)/0.25R_s)²)`（撓曲堀 moat）、小ワープ 0.08、放射状ガリー `×(1 − 0.12·(½ + ½cos(n_gθ + φ))⁴·smoothstep(0.3, 0.8, r/R_s))`、n_g = 5〜9。**ギヨー**（各海山 40 %）：熱沈降 `d(t) = d_0 + 350√t` で沈んだ波食面を、切頭深度 `z_t ∈ [−1400, −250] m` の滑らかな最小値 `softMin(z, z_t) = ½(z + z_t − √((z − z_t)² + 120²))` で表す |
+| 海底谷（Pratson & Coakley 1996） | 確率 0.75。水深 100〜170 m（大陸棚外縁 ≈ −130 m）のセルから 2〜5 本 | 起点から `blur(H, 3, 2)` の最大傾斜方向へ 0.7 セルずつ進み、向きを `0.7·n2(s·0.12, k)` rad だけ揺らして蛇行（最大 260 歩、−2,900 m か陸で停止）。経路からの距離 d⊥ で `Δz = −D_c·exp(−(d⊥/W_c)²)·sin(π·smoothstep(−120, −3000, z))`、`D_c = 250〜750 m`、`W_c = max(2.5 km, 1.1·km)` |
+| 海嶺トランスフォーム断裂帯（Sandwell & Smith 2009） | 確率 0.85。発散境界（DIV）で水深 200 m 以深・\|s\| ≤ 0.3·L_map のセルが ≥ 150 | 海嶺の走向 t = 平均 ∇s_dist に直交。走向座標 `a = x·t + 0.05·λ_fz·n2`、`λ_fz = max(90 km, 10·km)`。区間 k（断裂帯 k と k+1 の間）ごとに海嶺軸を `o_k = hash(k)·0.6·λ_fz` ずらし、海洋地殻年齢 `t = \|s\|/25 km Myr⁻¹`（半拡大速度 2.5 cm/年）の差で段差 `Δz_age = −350·(√t₁ − √t₀) m`（t₁ = \|s + o_k\|/25）。断裂線沿いのトラフ `−T_z·exp(−(d_fz/w_fz)²)`、`T_z = 450〜900 m`、`w_fz = max(8 km, 0.9·km)`。包絡 `smoothstep(0.3L, 0.18L, \|s\|)·smoothstep(−1000, −1800, z)·smoothstep(40, 120, 陸までの km)`（深海底だけ。大陸棚に直線の切れ込みを作らない） |
+
+**G2 氷床堆積・周氷河地形**（3.7 節④と同じ雪線 `z_ELA(φ)`、L0 の φ(y) だけを使う）。氷域 = `z > z_ELA − 350 m` の陸。
+
+| 地形（文献） | 条件・確率 | 形状 |
+|---|---|---|
+| モレーン丘陵（Benn & Evans 2010） | 氷域が ≥ 20 セル、確率 0.70。氷域外の陸、θ < 14° | 氷縁からの距離 d_margin（`distField(氷域)`）に沿う弧状の 3 列（終堆石＋後退堆石）：`m = max_f exp(−((d − f·D_m)/σ_m)²)`、f ∈ {1, 1.6, 2.3}、`D_m = max(8 km, 2.5·km)`、`σ_m = max(3 km, 1.1·km)`。帯 `[z_ELA − 700, z_ELA − 100] m`（両端を smoothstep で 200 m ぼかす）＋氷縁から 3·D_m 以内。`Δz = H_m·m·band·smoothstep(14°, 9°, θ)·(0.35 + 0.65·fBm_hummock)`、`H_m = 35〜110 m` |
+| ドラムリン波状低地（Clark et al. 2009；Chorley 1959） | L_map ≥ 300 km、確率 0.70。ティル平原：\|φ\| ≥ 46°、z = 20〜350 m、θ < 4°。区域半径 clamp(0.12·L_map, 30, 450) km | 氷流方向 = 区域の平均下り勾配（平坦なら赤道向き）。`λ_d = max(4.5 km, 1.8·km, 2.2·km)`、氷流方向に 3.5·λ_d・直交方向に λ_d の千鳥格子（縦横比 3.5 : 1）。各セル内で上流側（stoss）が鈍く下流側が細い涙滴：`ρ = √((f_a/0.30 or 0.46)² + (f_c/0.36)²)`、`Δz = (18〜48 m)·(0.6 + 0.4·n2)·(1 − ρ²)^0.8` |
+| ケトル湖沼帯（Benn & Evans 2010） | L_map ≥ 300 km、確率 0.65。区域（半径 clamp(0.08·L_map, 20, 300) km）は水食前にティル平原で選び、**掘るのは水食・氷食の直後** | バンドパスノイズ `f = n2(X/λ_k, Y/λ_k) − 0.5·n2(X/4λ_k, Y/4λ_k)`、`λ_k = max(3 km, 6·km)` の局所極小：`q = smoothstep(−0.3, −0.6, f)`、深さ = 縁 12 m → 中心 `d_k = 34〜42 m`（`(12 + (d_k − 12)·q)·smoothstep(0, 0.15, q)`）、底は +3 m 以上（海にしない）。**L3 との関係**：L3（凍結）は充填深さ ≥ 0.008·ZU = 32 m・面積 ≥ minC セルの窪地だけを湖にし、1 マップの湖を大きい順に 8 個までに絞る。窪地の中心を 34〜42 m にしたのはこの下限を越えるため。湖の数の上限は L3 の仕様のままなので、ケトル湖の多くは乾いた窪地として残る（V3.3 で L3 の湖の上限を見直す） |
+
+**G3 悪地・山麓堆積地形**
+
+| 地形（文献） | 条件・確率 | 形状 |
+|---|---|---|
+| バッドランド（Howard 1994） | 確率 0.60。中心：R < 0.35、\|φ\| < 48°、4° ≤ θ ≤ 24°。区域半径 clamp(0.08·L_map, 15, 300) km | `λ_b = max(2.5 km, 2.2·km)` の n2 に 2 段の高周波ワープ。`Δz = −A_b·(1 − R)²·smoothstep(0.4, 0.3, R)·smoothstep(4°, 22°, θ)·(1 − \|noise_warp\|)^1.8`、`A_b = 60〜180 m`（零交差線に沿う高密度のガリ網）、底は +5 m 以上 |
+| バハダ（Bull 1977） | 確率 0.60。急斜面マスク（z > 500 m、θ > 4°、収束・衝突境界か傾動地塊）が ≥ 30 セル。区域（半径 clamp(0.14·L_map, 40, 600) km）は山麓（d_foot < L_baj、z < 1,500 m）で、亜熱帯〜中緯度（10〜44°）を優先 | `d_foot = distField(急斜面)`、`L_baj = max(18 km, 2.5·km)`、山麓線に沿う座標 s = ∇d_foot に直交。`Δz = ΔH_apex·exp(−d_foot/L_baj)·(1 + 0.18·cos(2πs/λ_fan + 0.8·n2))`、`ΔH_apex = 90〜260 m`、`λ_fan = max(25 km, 3.5·km)`、d_foot ≤ 3·L_baj |
+
+**G4 構造ドーム・急傾斜尾根**
+
+| 地形（文献） | 条件・確率 | 形状 |
+|---|---|---|
+| 侵食構造ドーム山地（Davis, Reynolds & Kluth 2011；Thornbury 1969） | L_map ≥ 300 km、確率 0.55。クラトン周縁を優先、境界から 1.2·R_d 以内と z > 1,500 m は減点 | `R_d = clamp(0.11·L_map, 35, 220) km`（≥ 7 セル）、楕円 1〜1.45・向き任意・小ワープ。結晶質コア r < 0.32：`p = 0.85 + 0.15·(1 − (r/0.32)²)`（R ≥ 0.88）、環状の谷（レーストラック）0.32〜0.42（R ≤ 0.3）、その外に 2〜3 重の環状尾根（幅 0.5/n_r、振幅 0.7 − 0.18k、内向きの緩い傾斜面 80 %・外向きの急崖 20 %、R ≥ 0.78）。`Δz = (650〜1850 m)·p·smoothstep(1, 0.86, r)` |
+| ホグバック（Davis, Reynolds & Kluth 2011） | 確率 0.60。前縁帯 `front = max(smoothstep(0.04, 0.22, fore), smoothstep(150, 400, U_t)·smoothstep(1500, 900, U_t))`（収束・衝突境界側）が 0.5 を超える所。区域半径 clamp(0.12·L_map, 30, 400) km | 走向平行：横断座標は s_dist。`q = frac(s/λ_h + 0.12·n2)`、`λ_h = max(10 km, 2.4·km)`、`Δz = (250〜750 m)·front·smoothstep(1, 0.7, r)·(1 − \|2q − 1\|)^1.6`（両斜面とも急な対称に近い鋭い尾根）、稜線は R ≥ 0.75 |
+
+**G5 乾燥・風成地形**（亜熱帯高圧帯 \|φ\| ∈ [15°, 34°]、L_map ≥ 300 km。陸・θ < 3°・z < 1,400 m の内陸の低起伏地。L2 で多雨になっても L4 が植生を被せ「固定された古砂丘」として馴染む）。
+基準風向 ŵ（L1 の近似）：貿易風 = 西向き＋赤道向き `ŵ = (−0.94, ±0.34)`（北半球は +y = 南向き）。
+
+| 地形（文献） | 条件・確率 | 形状 |
+|---|---|---|
+| 大砂海（エルグ）（Bagnold 1941；Lancaster 1995） | 確率 0.60。区域半径 clamp(0.12·L_map, 30, 500) km、海から ≥ 0.15·R | 風向座標 a = x·ŵ/λ、直交 c。`λ_dune = max(3.5 km, 1.6·km, 2.2·km)`。主砂丘 `q = frac(a + 0.35·fbm(c/4, a/8))`、`S = q/0.78`（q < 0.78：風上の緩斜面）／`(1 − q)/0.22`（風下のスリップフェイス）＋副砂丘（波長 0.38·λ、重み 0.25）。`Δz = (25〜95 m)·env·(0.75·S + 0.25·S₂·(½ + ½n2))`、env は区域・緯度（13〜17°／32〜36° でぼかす）・θ・z の smoothstep の積 |
+| ヤルダン（風食壟）群（Ward & Greeley 1984） | 確率 0.50。中心は R < 0.32。区域半径 clamp(0.07·L_map, 20, 300) km | 風向へ 20 : 1 に引き伸ばす：`a = x·ŵ/(20λ_y)`、`c = x·ŵ⊥/λ_y`、`λ_y = max(2.5 km, 1.4·km, 2.2·km)`。溝 `g = ½ − ½cos(2πc + 1.2·n2(a, c/3))`、分節 `smoothstep(0.25, 0.55, ½ + ½n2(1.7a, 0.7c))`。`Δz = −(20〜65 m)·env·smoothstep(0.36, 0.28, R)·g·分節` |
+
+**排他ランドマーク枠（合計 10.5 %）**：1 マップにつき乱数 u ∈ [0, 1) を **1 回だけ**引き、区分を 1 つだけ決める。区分の地形が置けない
+（図幅・陸の条件を満たさない）ときは不発で終わり、他の区分へ振り替えない（確率を水増ししない）。`D.landmarkDraw` = 引いた区分、
+`D.landmarkType` = 実際に置いた区分（0 = なし）、`D.landmark = {kind, x, y, R_km}`。中心は図の縁から ≥ 1.3·R。
+
+| u | 区分（文献） | 条件 | 形状 |
+|---|---|---|---|
+| [0, 0.035) | 1 巨大衝突クレーター（Melosh 1989） | 3.7 節⑦ | 3.7 節⑦（侵食年代を含む） |
+| [0.035, 0.060) | 2 リシャット型多重環状侵食ドーム（Matton et al. 2005） | L_map ≥ 300 km、z < 1,500 m、海から ≥ 0.6·R。クラトン・低傾斜を優先 | 4〜7 重。`R = max(clamp(0.045·L_map, 18, 95) km, 2.2·n_r セル)`（リング間隔を 2.2 セル以上にするため大陸では実寸より大きくなる）。`ring = (½ + ½cos(2π·r·n_r))^2.5`、`Δz = (220〜580 m)·env·(0.3·(1 − r²) + 0.7·ring)`、`R ← R + env·(0.45 + 0.45·ring − R)`（同心円状の硬軟互層） |
+| [0.060, 0.085) | 3 穿入蛇行大峡谷（Harden 1990） | L_map ≥ 400 km。高原（plat > 0.3）・プルームドーム・構造ドームを優先、ほかは z > 900 m かつ θ < 6° | 半長 0.18·L_map、任意方向。中心線 `y_c(s) = A_m·sin(2πs/λ_m) + 0.4·λ_m·n2`、`λ_m = max(40 km, 9·km)`、`A_m = (0.22〜0.35)·λ_m`、半幅 `W = max(12 km, 1.8·km)`。d⊥ = \|v − y_c\|/√(1 + y_c'²)、内側 0.22·W が内峡谷、外側 3 段の階段状の崖。深さ 550〜1,400 m、両端 15 % で先細り、底は +30 m 以上 |
+| [0.085, 0.105) | 4 火山岩頸・放射状岩脈（Delaney & Pollard 1981） | L_map ≥ 200 km、平野（z = 20〜600 m、θ < 5°） | 岩塔 `h = H_n·exp(−(r/R_n)³)`、`H_n = 280〜620 m`、`R_n = max(2.5 km, 1.3·km)`。3〜6 本の壁状岩脈（向きは等間隔 ±0.35 rad）：長さ clamp(0.05·L_map, 8, 250) km、幅 max(0.6 km, 0.7·km)、比高 `(80〜220 m)·√(1 − (s/ℓ)²)·(0.65 + 0.35·n2)`。R = 0.95 |
+| [0.105, 1) | なし | — | — |
+
+**出力（`D.*`、L1）**：`featSeafloor`（Uint8：1 海山、2 ギヨー、3 海底谷、4 海嶺断裂帯）、`featGlacDep`（Uint8：1 モレーン、2 ドラムリン、3 ケトル湖沼帯）、
+`featBadland`・`featBajada`（Float32 0〜1）、`featStructDom`（Uint8：1 構造ドーム、2 ホグバック）、`featAridWind`（Uint8：1 エルグ、2 ヤルダン）、
+`featLandmark`（Uint8：1〜4 = 上の区分）、`landmarkType`、`landmarkDraw`、`landmark`。
+
+**検証（Node、L0+L1、ランダム地形・緯度 −75〜+75°）**：200 シード × 2 回（計 400 マップ）でランドマーク抽選 9.5 %／10.5 %（期待値 10.5 %）、実際に配置されたのは 6.0 %／9.0 %（計 7.5 %。小さな孤島など条件を満たさない地図では置かない＝再抽選なし）。1 枚に 2 種以上のランドマークが出た例は 0、NaN／∞ は 0。出現率（地図あたり、2 回目の 200 シード）：海山 44 %・ギヨー 41.5 %・海底谷 75.5 %・断裂帯 31.5 %・モレーン 44 %・ドラムリン 25.5 %・ケトル 19 %・バッドランド 21 %・バハダ 27.5 %・構造ドーム 38.5 %・ホグバック 24 %・エルグ 14 %・ヤルダン 8 %。ケトル窪地は L1 終了時点で 32 m 超の充填深を持つセルが多数あるが、凍結中の L3 は「上位 8 成分だけを湖にする」規則のため湖化するのは一部（seed 7 で 9 セル）。L3 改修時（V3.3）に小湖沼の許容を検討する。
 
 ---
 
@@ -738,6 +818,10 @@ Douglas–Peucker 簡略化（許容誤差 0.06 + 2.4·a^1.5 セル）と Chaiki
   `featFold > 0.35` →「平行褶曲山脈」、`featDome > 0.35` →「溶岩台地・大崖（プルーム隆起）」、`featGlac > 0.35` → 陸は「氷食山岳（U字谷・圏谷）」・
   海で `featGlac > 0.99`（沈水した氷食谷）は「フィヨルド」、`featCuesta > 0.45` →「ケスタ・多段メサ」、`featInsel > 0.40` →「残丘（インゼルベルク）」、
   `featCrater > 0.30` →「巨大衝突クレーター」。いずれも陸の大地形の特記の後に並べる。
+  V3.2.2 の追加（3.8 節。クレーターの判定は `featLandmark = 1` に置き換え）：海で `featSeafloor` 1〜4 →「海山列」「ギヨー（平頂海山）」「海底谷」「海嶺断裂帯」、
+  陸・湖で `featGlacDep` 1〜3 →「モレーン丘陵」「ドラムリン波状低地」「ケトル湖沼帯」、`featBadland > 0.35` →「バッドランド（悪地）」、
+  `featBajada > 0.35` →「バハダ（合流扇状地帯）」、`featStructDom` 1・2 →「侵食構造ドーム山地」「ホグバック（豚背山）」、
+  `featAridWind` 1・2 →「砂丘海（エルグ）」「ヤルダン（風食壟）群」、`featLandmark` 1〜4 →「巨大衝突クレーター」「多重環状侵食ドーム」「穿入蛇行大峡谷」「火山岩頸・放射状岩脈」。
 - **ピン留めカード**（クリック／タップ）：12 か月の雨温図（SVG：降水棒・気温折れ線・積雪）、土壌 4 組成の積み上げバー、
   PFT 6 区分（常緑広葉樹・落葉広葉樹・針葉樹・草本・低木ツンドラ・湿地植生）の積み上げバー、
   指標（流域面積・Strahler 次数・川幅・乾燥指数・土壌水分・肥沃度・応力・プレート境界）。
@@ -797,6 +881,9 @@ L0〜L4 の出力を UI が読む名前・単位・並びへ**損失なく**写�
 | `D.featGraben`（V3.2.1） | `Uint8(N)` | 傾動地塊の地溝盆地のセル = 1 | L1 |
 | `D.craters`（V3.2.1） | 配列 | 巨大衝突クレーター `{x, y, R_km, age}`（セル座標、0〜1 個） | L1 |
 | `D.emask`（V3.2.1） | `F32(N)` または `null` | 独立大陸の非矩形海没境界 edgeMask（他のタイプは null） | L0 |
+| `D.featSeafloor, D.featGlacDep, D.featStructDom, D.featAridWind, D.featLandmark`（V3.2.2） | `Uint8(N)` | 3.8 節の地形コード（0 = なし） | L1 |
+| `D.featBadland, D.featBajada`（V3.2.2） | `F32(N)` | 3.8 節の地形マスク 0〜1 | L1 |
+| `D.landmarkType, D.landmarkDraw, D.landmark`（V3.2.2） | 数値・`{kind, x, y, R_km}` | 排他ランドマーク枠：実際に置いた区分（0 = なし）、引いた区分、位置と半径 | L1 |
 | `L5` | `{reserved: true}` | Layer 5 予約 | L5 |
 
 補助関数（`Lab.MapSim`）：`windAt(D, m, x, y)`、`currentAt(D, x, y, m) → [u, v, ΔT, upw]`、`latAt(D, y)`、`latAtXY(D, x, y)`、`sHemi`、`corF`、`betaOf`、`samp`、`cubic`、
@@ -830,7 +917,7 @@ DOM は 1 つで、ブレークポイントごとに配置だけを変える（`
 - **操作**：ドラッグでパン、ホイール／ピンチ／ダブルクリック・ダブルタップでズーム（×1〜×32、ズームボタン − / + / 全図）。キー：`1/2/3` スタイル（古地図・航空写真・3D ヘックス）、`[` `]` 前月・次月、`Space` 自動再生、`0` 全図、`Tab` パネル開閉、`R` 新しいシードで再生成、`Esc` 編集・ピン・編集モードを閉じる。
 - 描画ループは変化があるときだけ動き（粒子・3D・自動再生・計算ジョブ中を除きスリープ）、非表示シーンの frame() は呼ばれない。
 - 共通ヘッダー（MENU・GRAPHICS LAB・シーンタブ）と「02 2D風景」は本書の対象外で、変更しない。
-- `games/graphics_lab/index.html` の `<script>` と `map.css` は版番号のクエリ（V3.2.1 は `?v=3.2.1`）を付けて読み込み、公開後に古い JS がブラウザのキャッシュに残らないようにする。JS を変更したら版番号を上げる。
+- `games/graphics_lab/index.html` の `<script>` と `map.css` は版番号のクエリ（V3.2.2 は `?v=3.2.2`）を付けて読み込み、公開後に古い JS がブラウザのキャッシュに残らないようにする。JS を変更したら版番号を上げる。
 
 ---
 
@@ -865,6 +952,8 @@ DOM は 1 つで、ブレークポイントごとに配置だけを変える（`
   ケスタは全域 1 回＋分位のための 1/4 抽出ソート、氷食はぼかし 2 回＋3×3 最小値＋幅優先探索、クレーターの侵食年代は ≤ 数千セル）。
   独立大陸の edgeMask は全域 1 回のノイズ評価で ≈ 10 ms。ヘッドレス Chromium の生成時間：大陸 2.6〜3.2 秒、全 4 画面サイズの巡回で 2.8〜3.2 秒、
   既存 5 タイプ 2.3〜2.7 秒（Node：18 ケース 2.3〜3.9 秒、NaN なし）。
+- **V3.2.2 の予算**：上限 5.0 秒、目標 ≤ 3.5 秒。3.8 節の追加は水食前（`L1 landforms` 区間、3.7 節と合わせて ≈ 30〜45 ms）と
+  水食後（ケトル・海底、≈ 10〜25 ms：陸までの距離場 1 回、海底谷のぼかし 1 回、他は外接矩形だけ）で、合計 +40〜70 ms。ブラウザ実測（1440×900、SwiftShader）：L1 地形生成 50〜80 ms（旧 30〜45 ms）、全体 2.8〜3.4 s（目標 3.5 s 以内、上限 5.0 s）。Node 全パイプライン 16 ケースで最大 3.8 s。
 - **3D ヘックス（クリア表示）**：水柱の並べ替えは視点が 1.5 以上動いたときだけ（水柱数 ≤ 数千、ソートは数 ms）。
   描画ループのスリープ中に始まる細密計算・古地図の高精細再描画はジョブ開始時に描画ループを起こす。
 
@@ -880,8 +969,9 @@ DOM は 1 つで、ブレークポイントごとに配置だけを変える（`
 | **V3.1** | L0/L2・L6 一部（**完了**） | 南半球（−75〜+75°）、セルごとの緯度・f・β・s_hemi、Stommel 方程式の SOR、エクマン輸送・湧昇、非発散射影、SST のセミラグランジュ移流、L3 後の海流再射影、モンスーン成分の分離と山岳での減衰、海流粒子の色と海岸線マスク、3D ヘックスの海の透過表示 |
 | **V3.2** | L0/L1・生成 UI（**完了**） | 「大陸」タイプ（3,000〜6,000 km、独立大陸 80 %／亜大陸 20 %）、連続統一式のプレート枚数・境界揺らぎ・収束境界の保証、スケール適応の造山帯・高原・前縁盆地・クラトン、古期造山帯・楯状地、火山の半径・複合火山群・非対称形状、6 種チェックボックス |
 | **V3.2.1** | L0/L1・地形特記（**完了**） | 独立大陸の多葉ローブ輪郭と非矩形の海没境界（陸地率 32〜48 %）、非プレート境界起源の 7 地形（傾動地塊・平行褶曲・プルームドーム・氷食／フィヨルド・ケスタ／メサ・残丘・巨大衝突クレーター）とホバー名称 |
-| **V3.3** | L3/L6 水系 | 河川・湖の水面ポリゴン化、拡大しても途切れない海岸線、巨大湖の上限、LOD の整理 |
-| **V3.4** | L4/L6 地表 | 植生・積雪の写実仕上げ（季相・樹冠・雪の陰影）、季相の南半球対応 |
+| **V3.2.2** | L1・地形特記（**完了**） | 非プレート地形 5 グループ 12 地形（海山列・ギヨー・海底谷・海嶺断裂帯／モレーン・ドラムリン・ケトル湖沼帯／バッドランド・バハダ／構造ドーム・ホグバック／エルグ・ヤルダン）、排他ランドマーク枠（合計 10.5 %：クレーター 3.5・多重環状ドーム 2.5・穿入蛇行大峡谷 2.5・火山岩頸 2.0 %）、`CHANGELOG.md`・`LANDFORM_CATALOG.md` の新設 |
+| **V3.3** | L3/L6 水系・海岸 | 河川・湖の水面ポリゴン化、拡大しても途切れない海岸線、巨大湖の上限（＋小湖沼の上限 8 個の見直し：ケトル湖群）、LOD の整理。**先送りの水文・海岸地形**：サンゴ礁・堡礁・環礁（アトール）、バリアアイランド・陸繋島、プラヤ（塩原）、ワジ網、アウトウォッシュ平原、内陸デルタ・大湿原、山体崩壊堰き止め湖・構造地溝湖列、単成火山群・マール湖群・火砕流台地 |
+| **V3.4** | L4/L6 地表 | 植生・積雪の写実仕上げ（季相・樹冠・雪の陰影）、季相の南半球対応。**先送りの地表・溶食地形**：タワー／コックピットカルスト・ポリエ・セノーテ、トラバーチン段丘、ハマダ・レグ砂漠、エスカー・サーモカルスト湖群、広域地熱・硫黄荒原帯、チョーク崖・海岸段丘 |
 | **V4.0** | L5 人間活動 | 居住適性・集落・道路・航路、農地・市街地の描画、計測ツール（距離・面積・断面） |
 
 ---
@@ -924,6 +1014,21 @@ DOM は 1 つで、ブレークポイントごとに配置だけを変える（`
 - Young, R. W., Wray, R. A. L., & Young, A. R. M. (2009). *Sandstone Landforms*. Cambridge Univ. Press.
 - Twidale, C. R., & Vidal Romani, J. R. (2005). *Landforms and Geology of Granite Terrains*. Balkema.
 - Melosh, H. J. (1989). *Impact Cratering: A Geologic Process*. Oxford Univ. Press.
+- Wessel, P. (2001). Global distribution of seamounts inferred from gridded Geosat/ERS-1 altimetry. *J. Geophys. Res.*, 106(B9), 19431–19441.
+- Parsons, B., & Sclater, J. G. (1977). An analysis of the variation of ocean floor bathymetry and heat flow with age. *J. Geophys. Res.*, 82(5), 803–827.
+- Pratson, L. F., & Coakley, B. J. (1996). A model for the headward erosion of submarine canyons induced by downslope-eroding sediment flows. *GSA Bulletin*, 108(2), 225–234.
+- Sandwell, D. T., & Smith, W. H. F. (2009). Global marine gravity from retracked Geosat and ERS-1 altimetry: Ridge segmentation versus spreading rate. *J. Geophys. Res.*, 114, B01411.
+- Clark, C. D., Hughes, A. L. C., Greenwood, S. L., Spagnolo, M., & Ng, F. S. L. (2009). Size and shape characteristics of drumlins, derived from a large sample, and associated scaling laws. *Quaternary Science Reviews*, 28(7–8), 677–692.
+- Chorley, R. J. (1959). The shape of drumlins. *Journal of Glaciology*, 3(25), 339–344.
+- Howard, A. D. (1994). A detachment-limited model of drainage basin evolution. *Water Resources Research*, 30(7), 2261–2285.
+- Bull, W. B. (1977). The alluvial-fan environment. *Progress in Physical Geography*, 1(2), 222–270.
+- Thornbury, W. D. (1969). *Principles of Geomorphology* (2nd ed.). Wiley.
+- Bagnold, R. A. (1941). *The Physics of Blown Sand and Desert Dunes*. Methuen.
+- Lancaster, N. (1995). *Geomorphology of Desert Dunes*. Routledge.
+- Ward, A. W., & Greeley, R. (1984). Evolution of the yardangs at Rogers Lake, California. *GSA Bulletin*, 95(7), 829–837.
+- Matton, G., Jébrak, M., & Lee, J. K. W. (2005). Resolving the Richat enigma: Doming and hydrothermal karstification above an alkaline complex. *Geology*, 33(8), 665–668.
+- Harden, D. R. (1990). Controlling factors in the distribution and development of incised meanders in the central Colorado Plateau. *GSA Bulletin*, 102(2), 233–242.
+- Delaney, P. T., & Pollard, D. D. (1981). Deformation of host rocks and flow of magma during growth of minette dikes and breccia-bearing intrusions near Ship Rock, New Mexico. *USGS Prof. Paper* 1202.
 - Sigurdsson, H., Houghton, B., McNutt, S., Rymer, H., Stix, J. (eds.) (2015). *The Encyclopedia of Volcanoes*, 2nd ed. Academic Press（火山体の規模・形態・放射状開析谷）.
 - Cooper, P. I. (1969). The absorption of radiation in solar stills. *Solar Energy*, 12, 333–346（太陽赤緯式）.
 - ICAO (1993). *Manual of the ICAO Standard Atmosphere* / ISO 2533:1975.

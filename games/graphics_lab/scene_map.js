@@ -950,7 +950,18 @@
     if (fv(D.featGlac, 0.35)) { if (land) out.push('氷食山岳（U字谷・圏谷）'); else if (!lake && D.featGlac[bi] > 0.99) out.push('フィヨルド'); }
     if (land && fv(D.featCuesta, 0.45)) out.push('ケスタ・多段メサ');
     if (land && fv(D.featInsel, 0.4)) out.push('残丘（インゼルベルク）');
-    if (fv(D.featCrater, 0.3)) out.push('巨大衝突クレーター');
+    // V3.2.2 (SPEC 3.8): coded masks → names; the landmark slot replaces the V3.2.1 crater note
+    const cv = (a) => (a ? a[bi] : 0);
+    const SEA_JP = ['', '海山列', 'ギヨー（平頂海山）', '海底谷', '海嶺断裂帯'], GD_JP = ['', 'モレーン丘陵', 'ドラムリン波状低地', 'ケトル湖沼帯'];
+    const SD_JP = ['', '侵食構造ドーム山地', 'ホグバック（豚背山）'], AW_JP = ['', '砂丘海（エルグ）', 'ヤルダン（風食壟）群'];
+    const LM_JP = ['', '巨大衝突クレーター', '多重環状侵食ドーム', '穿入蛇行大峡谷', '火山岩頸・放射状岩脈'];
+    if (!land && !lake && cv(D.featSeafloor)) out.push(SEA_JP[cv(D.featSeafloor)]);
+    if ((land || lake) && cv(D.featGlacDep)) out.push(GD_JP[cv(D.featGlacDep)]);
+    if (land && fv(D.featBadland, 0.35)) out.push('バッドランド（悪地）');
+    if (land && fv(D.featBajada, 0.35)) out.push('バハダ（合流扇状地帯）');
+    if (land && cv(D.featStructDom)) out.push(SD_JP[cv(D.featStructDom)]);
+    if (land && cv(D.featAridWind)) out.push(AW_JP[cv(D.featAridWind)]);
+    if (cv(D.featLandmark)) out.push(LM_JP[cv(D.featLandmark)]);
     // rivers: from the source to the sea
     if (land && nd.head[bi] * km < 1.5 + km) out.push('源流');
     if (land && D.RV[bi] && D.strahler[bi] >= Math.max(4, (D.maxOrder || 4) - 1)) out.push('大河（本流）');
@@ -3117,7 +3128,7 @@
     hexInfo = { cols, rows, totW, totH, HT, TY, S3, clear: st.seaClear };
     tagVer = -1;
     if (st.seaClear) buildClearSea(cols, rows, hv, HT, TY, data, nb);
-    sysEl.innerHTML = `<b>TERRAIN ANALYSIS OS</b> &nbsp;v3.2.1<br>SECTOR ${D.seed.toString(16).toUpperCase().padStart(8, '0')} · HEX ${cols}×${rows} · ${D.Lx} KM<br>ELEV MODEL PLATES+ISOSTASY+DINF+DELTARCM · LAT ${Math.abs(D.phiC).toFixed(1)}${D.phiC >= 0 ? 'N' : 'S'}<br>MONTH ${mi() < 12 ? String(mi() + 1).padStart(2, '0') : 'ANNUAL'} · SNOW CELLS MARKED · SEA ${st.seaClear ? 'CLEAR DIORAMA' : 'BATHYMETRY'}<br>MMB / SHIFT+DRAG: PAN FOCUS`;
+    sysEl.innerHTML = `<b>TERRAIN ANALYSIS OS</b> &nbsp;v3.2.2<br>SECTOR ${D.seed.toString(16).toUpperCase().padStart(8, '0')} · HEX ${cols}×${rows} · ${D.Lx} KM<br>ELEV MODEL PLATES+ISOSTASY+DINF+DELTARCM · LAT ${Math.abs(D.phiC).toFixed(1)}${D.phiC >= 0 ? 'N' : 'S'}<br>MONTH ${mi() < 12 ? String(mi() + 1).padStart(2, '0') : 'ANNUAL'} · SNOW CELLS MARKED · SEA ${st.seaClear ? 'CLEAR DIORAMA' : 'BATHYMETRY'}<br>MMB / SHIFT+DRAG: PAN FOCUS`;
   }
   // V3.1 clear sea: opaque columns (land / lakes / rivers / sea floor) from the common base, + transparent water columns
   function buildClearSea(cols, rows, hv, HT, TY, data, nb) {

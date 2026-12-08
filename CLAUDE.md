@@ -26,3 +26,5 @@
 ## 01 架空地図（games/graphics_lab）の仕様書
 - 正本仕様書は `games/graphics_lab/SIMULATION_SPEC_V3.md`。`map_sim.js`・`scene_map.js` の改修は必ずこれに従い、変更した式・定数・UI は同じコミットで仕様書へ反映する。
 - `SIMULATION_RULES_v1.md`（第10版）と `SIMULATION_SPEC_V2_archive.md`（V2 系）、および Git 履歴上の旧版コードはアーカイブ。参照・引用しない。
+- 更新履歴は `games/graphics_lab/CHANGELOG.md`、地形の一覧と実装状況は `games/graphics_lab/LANDFORM_CATALOG.md`。
+- **以後のすべてのバージョンアップ（V3.3 以降）では、コミット前に必ず `games/graphics_lab/CHANGELOG.md` の先頭（新しい版が上の時系列順）へ変更概要を追記する。** 地形を追加・先送りしたときは `LANDFORM_CATALOG.md` のステータスも同じコミットで更新する。
