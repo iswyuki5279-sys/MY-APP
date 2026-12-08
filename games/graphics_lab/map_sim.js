@@ -272,9 +272,15 @@
       for (let j = 0; j < k0; j++) isl.push([rng.range(0.12, A - 0.12), rng.range(0.12, 0.88), rng.range(0.05, 0.14)]);
     }
     const ex = rng.range(0.55, 0.7), ey = rng.range(0.38, 0.48);
-    // continent: warped superellipse body (|a|^p + |b|^p, p ≈ 2.6–3.4: broad shoulders, no radial bell) + 2–4
-    // subsiding troughs (inland / marginal seas) as smoothstep basins along random chords
-    const cP = rng.range(2.6, 3.4), cEx = rng.range(0.6, 0.72), cEy = rng.range(0.36, 0.44), cRot = rng.range(-0.5, 0.5);
+    // continent (V3.2.1): 2–4 craton nuclei = asymmetric (egg-shaped) elliptical lobes, free rotation 0–2π, centres
+    // scattered around the middle (u ∈ cx ± 0.26, v ∈ cy ± 0.22), joined by a smooth maximum; plus 2–4 subsiding
+    // troughs (inland / marginal seas, gulfs) as smoothstep basins along random chords
+    const lobes = [];
+    if (type === 'continent') for (let k = 0, nk = rng.int(2, 4); k < nk; k++) {
+      const a = rng.range(0.2, 0.4);
+      lobes.push([cx + rng.range(-0.26, 0.26), cy + rng.range(-0.22, 0.22), a, a * rng.range(0.45, 0.85), rng() * 6.2832, rng.range(0.12, 0.32), rng() * 6.2832]);
+    }
+    const smax = (a, b, k) => 0.5 * (a + b + Math.sqrt((a - b) * (a - b) + k * k)); // smooth union (C¹)
     const sinks = [];
     if (type === 'continent') for (let k = 0, nk = rng.int(2, 4); k < nk; k++) sinks.push([rng.range(0.15, A - 0.15), rng.range(0.15, 0.85), rng.range(0.07, 0.16), rng.range(0.03, 0.06), rng() * 3.1416, rng.range(0.25, 0.45)]);
     const pOff = rng.range(-0.3, 0.3), bOff = pOff + (rng() < 0.5 ? -1 : 1) * rng.range(0.28, 0.4);
@@ -305,8 +311,13 @@
           let g;
           if (sub) g = (s + 0.16 + 0.14 * w) * 1.25; // sub-continent: one coast, the land runs on beyond the edge
           else {
-            const cr = Math.cos(cRot), sr = Math.sin(cRot), a = Math.abs((ru * cr + rv * sr) / cEx), b = Math.abs((-ru * sr + rv * cr) / cEy);
-            g = 0.5 - 0.62 * Math.pow(Math.pow(a, cP) + Math.pow(b, cP), 1 / cP) - 0.22 * w;
+            g = -0.4;
+            for (const [lx, ly, la, lb, lr, egg, eth] of lobes) {
+              const du = u - lx, dv = v - ly, c = Math.cos(lr), sn = Math.sin(lr);
+              const a = (du * c + dv * sn) / la, b = (-du * sn + dv * c) / lb, th = Math.atan2(b, a);
+              const d = Math.hypot(a, b) / (1 + egg * Math.cos(th - eth)); // egg: one blunt end, one tapering end
+              g = smax(g, 0.45 - 0.75 * d - 0.2 * w, 0.08);
+            }
           }
           // inland / marginal seas: elongated subsiding basins (smoothstep profile, flat floor, no Gaussian bell)
           for (const [sx, sy, len, wid, th, dep] of sinks) {
@@ -362,7 +373,32 @@
     const Rk = new Float32Array(N), tmp = [0];
     for (let y = 0; y < GH; y++) for (let x = 0; x < GW; x++) { Hm[y * GW + x] = raw(x, y, tmp); Rk[y * GW + x] = tmp[0]; }
 
-    const LANDF = type === 'continent' ? (sub ? rng.range(0.5, 0.68) : rng.range(0.45, 0.62)) : { island: 0.42, coast: 0.5, bay: 0.5, archi: 0.27, strait: 0.6 }[type];
+    const indep = type === 'continent' && !sub;
+    const fade = type === 'island' || type === 'archi' || indep; // ringed by open ocean
+    // islands / archipelagos: the V3.1 14-cell taper. Independent continent (V3.2.1): a NON-rectangular drowning
+    // boundary — distance to the map edge d_edge (0 at the edge, 0.5 at the centre) plus large low- and mid-frequency
+    // noise, d_w = d_edge + 0.085·fbm_low + 0.035·fbm_mid, edgeMask = smoothstep(0.03, 0.19, d_w) → the drowned rim
+    // meanders, so no coast runs parallel to a map edge and no rounded-rectangle frame appears
+    let emask = null;
+    if (indep) {
+      emask = new Float32Array(N);
+      // fbm_low / fbm_mid are normalised to unit standard deviation (Lab.Noise fbm, 3 octaves: σ ≈ 0.19 → ÷ 0.19)
+      const ne = Lab.Noise(seed + 2027);
+      for (let y = 0; y < GH; y++)
+        for (let x = 0; x < GW; x++) {
+          const u = x / GH, v = y / GH, de = Math.min((x + 0.5) / GW, 1 - (x + 0.5) / GW, (y + 0.5) / GH, 1 - (y + 0.5) / GH);
+          // the warp tapers off toward the frame (× smoothstep(0, 0.12, d_edge)) so the outer ≈ 3 % is always open ocean:
+          // land can never reach the map edge and be cut straight by it
+          const dw = de + ((0.085 * ne.fbm(u * 2.2 + 3.7, v * 2.2 + 1.9, 3) + 0.035 * ne.fbm(u * 7 + 11.3, v * 7 + 5.1, 3)) / 0.19) * smooth(0, 0.12, de);
+          emask[y * GW + x] = smooth(0.03, 0.19, dw);
+        }
+      // the land quantile is taken on a field that already falls toward the warped rim, so the coast forms inside it
+      // (peninsulas and bays of the lobes) instead of being cut off by it
+      let a0 = Infinity, a1 = -Infinity;
+      for (let i = 0; i < N; i++) { a0 = Math.min(a0, Hm[i]); a1 = Math.max(a1, Hm[i]); }
+      for (let i = 0; i < N; i++) Hm[i] -= 0.55 * (a1 - a0) * (1 - emask[i]);
+    }
+    const LANDF = type === 'continent' ? (sub ? rng.range(0.48, 0.65) : rng.range(0.32, 0.48)) : { island: 0.42, coast: 0.5, bay: 0.5, archi: 0.27, strait: 0.6 }[type];
     const sorted = Float32Array.from(Hm).sort();
     const thr = sorted[Math.floor(N * (1 - LANDF))], mx = sorted[N - 1], mn = sorted[0];
     // dynamic terrain: the land hypsometry exponent and the relief gain grow together → higher peaks AND
@@ -376,8 +412,8 @@
       return o;
     };
     for (let y = 0; y < GH; y++) for (let x = 0; x < GW; x++) { const i = y * GW + x; Hm[i] = coastRough(x, y, tf(Hm[i])); }
-    const fade = type === 'island' || type === 'archi' || (type === 'continent' && !sub); // ringed by open ocean
-    if (fade)
+    if (indep) for (let i = 0; i < N; i++) Hm[i] = -0.35 + (Hm[i] + 0.35) * emask[i];
+    else if (fade)
       for (let y = 0; y < GH; y++)
         for (let x = 0; x < GW; x++) {
           const b = Math.min(x, y, GW - 1 - x, GH - 1 - y);
@@ -390,8 +426,8 @@
       return coastRough(x, y, tf(raw(x, y)));
     };
     // target land-fraction band of the type (continent only; the V3.1 types carry none)
-    const landR = type === 'continent' ? (sub ? [0.5, 0.68] : [0.45, 0.62]) : null;
-    return { H: Hm, type, sub, rng, at, R: Rk, landR };
+    const landR = type === 'continent' ? (sub ? [0.48, 0.65] : [0.32, 0.48]) : null;
+    return { H: Hm, type, sub, rng, at, R: Rk, landR, emask };
   }
 
   // particle (droplet) hydraulic erosion: each droplet follows the gradient with inertia, erodes while its
@@ -696,7 +732,7 @@
         }
         h *= 1 - 0.9 * plat[i]; // the plateau surface replaces the inherited relief
       }
-      h += Ut[i] / ZU;
+      h += (Ut[i] > 0 && D.emask ? D.emask[i] : 1) * Ut[i] / ZU; // V3.2.1: no uplift in the drowned rim
       const f = fore[i];
       // foreland moat filled with the orogen's debris → flat lowland 10–40 m above sea level
       if (f > 0 && h > 0) h = h * (1 - 0.88 * f) + f * (0.003 + 0.004 * nzT.n2((i % GW) * km / 90, ((i / GW) | 0) * km / 90) ** 2);
@@ -2895,7 +2931,7 @@
     D.phiC = clamp(Number.isFinite(opt.latDeg) ? opt.latDeg : 42, -75, 75); // −75° (75°S) … +75° (75°N)
     // relief scales with the land mass (a 100 km island rarely tops ~3 km)
     D.hScale = { island: 0.62, archi: 0.72, bay: 0.72, coast: 0.62, strait: 0.62, continent: 0.65 }[D.type];
-    D.U0 = U0; D.landR = U0.landR;
+    D.U0 = U0; D.landR = U0.landR; D.emask = U0.emask; // emask: independent continent only (else null)
     return D;
   }
   // Eustatic correction (V3.2): plate uplift and trenches move the coast after the land threshold was set. If the
@@ -2904,14 +2940,25 @@
   // elevation quantile at the wanted fraction (|q| ≤ 0.3 keeps h' monotone in h). No band → nothing changes.
   function seaLevelBand(D) {
     if (!D.landR) return;
-    const H = D.H;
-    let land = 0;
-    for (let i = 0; i < N; i++) if (H[i] > 0) land++;
-    const f = land / N, want = clamp(f, D.landR[0], D.landR[1]);
-    if (Math.abs(want - f) < 0.005) return;
-    const sorted = Float32Array.from(H).sort(), hq = sorted[clamp(Math.floor(N * (1 - want)), 0, N - 1)];
-    const w = (h) => 1 / (1 + (h / 0.25) ** 2), q = clamp(hq / w(hq), -0.3, 0.3);
-    for (let i = 0; i < N; i++) H[i] -= q * w(H[i]);
+    const H = D.H, em = D.emask, w = (h) => 1 / (1 + (h / 0.25) ** 2);
+    // V3.2.1: aim 4.5 points inside the band (glacial carving, the rim and L3 estuaries still nibble the coast), and
+    // repeat once: with the drowned rim held down (em < 1 is never lifted) one shift can fall short
+    const lo = D.landR[0] + 0.045, hi = D.landR[1] - 0.01;
+    for (let it = 0; it < 2; it++) {
+      let land = 0;
+      for (let i = 0; i < N; i++) if (H[i] > 0) land++;
+      const f = land / N, want = clamp(f, lo, hi);
+      if (Math.abs(want - f) < 0.005) return;
+      const sorted = Float32Array.from(H).sort(), hq = sorted[clamp(Math.floor(N * (1 - want)), 0, N - 1)];
+      const q = clamp(hq / w(hq), -0.3, 0.3);
+      for (let i = 0; i < N; i++) H[i] -= q * w(H[i]) * (q < 0 && em ? em[i] : 1); // never lift the drowned rim
+    }
+  }
+  // independent continent: the warped drowned rim stays sea after uplift / erosion / the sea-level band
+  function edgeRim(D) {
+    const em = D.emask;
+    if (!em) return;
+    for (let i = 0; i < N; i++) if (em[i] < 1 && D.H[i] > -0.35) D.H[i] = Math.min(D.H[i], -0.35 + (D.H[i] + 0.35) * em[i]);
   }
   const refreshLand = (D) => {
     D.land = new Uint8Array(N);
@@ -2920,14 +2967,307 @@
     gradients(D);
   };
   // L1 地殻・地形: plates, volcanoes, craton / orogen / plateau / foreland, droplet erosion
+  // ───────────── V3.2.1 非プレート境界起源の地形 (SPEC 3.7) ─────────────
+  // Seven landforms that do not come from the plate boundaries, placed in spatially separate domains (a candidate is
+  // rejected if its disc overlaps a volcano or an earlier domain). ①②③⑤⑥⑦ run before the droplet erosion so the
+  // erosion weathers them; ④ (glacial) runs after it. Own RNG / noise streams: the V3.2 plates are unchanged.
+  function landforms(D, opt) {
+    const H = D.H, R = D.R, km = D.km, L = D.Lx, dyn = opt.dyn, em = D.emask, T = D.tect;
+    const rg = Lab.RNG((D.seed ^ 0x3c6ef372) >>> 0), nz = Lab.Noise(D.seed + 3301);
+    const featBlock = new Float32Array(N), featGraben = new Uint8Array(N), featFold = new Float32Array(N);
+    const featDome = new Float32Array(N), featCuesta = new Float32Array(N), featInsel = new Float32Array(N), featCrater = new Float32Array(N);
+    const craters = [];
+    const sea = new Uint8Array(N);
+    for (let i = 0; i < N; i++) sea[i] = H[i] <= 0 ? 1 : 0;
+    const LD = Lab.distField(sea, GW, GH); // cells from the sea
+    const doms = T.volc.map((v) => ({ x: v.x, y: v.y, R: v.R * 1.2 }));
+    const free = (x, y, Rc) => doms.every((d) => Math.hypot(x - d.x, y - d.y) > 0.85 * (Rc + d.R));
+    // best of 90 random land cells under a score (score null = inadmissible; null if none is admissible)
+    const pick = (Rc, minLD, score) => {
+      let best = null, bs = -1e9;
+      for (let k = 0; k < 90; k++) {
+        const x = rg.int(0, GW - 1), y = rg.int(0, GH - 1), i = y * GW + x;
+        if (H[i] <= 0 || LD[i] < minLD || !free(x, y, Rc)) continue;
+        const s0 = score(i);
+        if (s0 === null) continue; // inadmissible centre
+        const s = s0 + 0.25 * rg();
+        if (s > bs) { bs = s; best = { x, y, i }; }
+      }
+      return best;
+    };
+    const up = (i, dh) => (dh > 0 && em ? dh * em[i] : dh); // the independent continent's drowned rim is not lifted
+    const box = (cx, cy, Rc, f) => {
+      const r = Math.ceil(Rc);
+      for (let y = Math.max(0, Math.floor(cy - r)); y <= Math.min(GH - 1, Math.ceil(cy + r)); y++)
+        for (let x = Math.max(0, Math.floor(cx - r)); x <= Math.min(GW - 1, Math.ceil(cx + r)); x++) f(x, y, y * GW + x);
+    };
+    const CONVL = (i) => T.btype[i] === 1 || T.btype[i] === 4;
+    const zU = (m) => m / ZU;
+    // ③ mantle-plume dome + trap great escarpment (Cox 1989; Ollier 1985)
+    if (L >= 400 && rg() < 0.55) {
+      const nd = D.type === 'continent' && rg() < 0.3 ? 2 : 1;
+      for (let n = 0; n < nd; n++) {
+        const Rk = clamp(0.16 * L * rg.range(0.85, 1.1), 80, 650), Rc = Rk / km;
+        const c = pick(Rc, 0.25 * Rc, (i) => (D.craton ? D.craton[i] : 0) + Math.min(1, Math.abs(T.sdist[i]) / (2.2 * Rk)) - (T.btype[i] && Math.abs(T.sdist[i]) < 0.8 * Rk ? 1.5 : 0));
+        if (!c) continue;
+        doms.push({ x: c.x, y: c.y, R: Rc });
+        const crest = zU(rg.range(1200, 2800)), el = rg.range(1, 1.4), th = rg() * 6.2832, ct = Math.cos(th), st = Math.sin(th);
+        const nT = rg.int(2, 3), nC = rg.int(4, 8), ph = rg() * 6.2832, cw = rg.range(0.06, 0.1);
+        box(c.x, c.y, Rc * 1.05 * el, (x, y, i) => {
+          const dx = x - c.x, dy = y - c.y, a1 = (dx * ct + dy * st) / (Rc * el), a2 = (-dx * st + dy * ct) / Rc;
+          const r = Math.hypot(a1, a2) * (1 + 0.1 * nz.fbm(x / Rc * 2.2 + 7, y / Rc * 2.2, 2));
+          if (r >= 1) return;
+          const q = (Math.min(r, 0.65) / 0.65) * nT, k = Math.floor(q); // 2–3 soft-step trap terraces
+          let p = 1 - (0.32 / nT) * (k + smooth(0.62, 0.98, q - k));
+          p *= smooth(0.95, 0.65, r); // the great escarpment r ∈ [0.65, 0.95]
+          const ang = Math.atan2(a2, a1); // 4–8 radial canyons cutting the plateau rim
+          let cn = 0;
+          for (let j = 0; j < nC; j++) { let da = Math.abs(ang - ph - (j * 6.2832) / nC + 0.25 * nz.n2(r * 3, j)) % 6.2832; da = Math.min(da, 6.2832 - da); cn = Math.max(cn, Math.exp(-(((da * r) / cw) ** 2))); }
+          p *= 1 - 0.55 * cn * smooth(0.25, 0.75, r);
+          const w = smooth(-0.04, 0.02, H[i]);
+          H[i] += up(i, w * crest * p);
+          const m = smooth(1, 0.85, r);
+          featDome[i] = Math.max(featDome[i], m * w);
+          R[i] = Math.max(R[i], 0.72 * m);
+        });
+      }
+    }
+    // ① tilted fault blocks / Basin & Range (Stewart 1978; Burbank & Anderson 2011)
+    if (L >= 250 && rg() < 0.65) {
+      const nb = rg() < 0.5 ? 1 : 2, lam = Math.max(28, 5.5 * km);
+      for (let n = 0; n < nb; n++) {
+        const Rk = rg.range(0.15, 0.26) * L, Rc = Rk / km;
+        const c = pick(Rc, 0.15 * Rc, (i) => (T.btype[i] === 2 ? 1 : 0) + (CONVL(i) && T.sdist[i] > 1.3 * Math.max(150, 12.5 * km) ? 0.8 : 0) + (D.craton && D.craton[i] > 0.15 && D.craton[i] < 0.85 ? 0.6 : 0));
+        if (!c) continue;
+        doms.push({ x: c.x, y: c.y, R: Rc });
+        const th = rg() * 3.1416, ct = Math.cos(th), st = Math.sin(th), top = zU(Math.min(1650, 450 + 1200 * (0.25 + 0.75 * dyn) * rg.range(0.75, 1)));
+        box(c.x, c.y, Rc, (x, y, i) => {
+          const h = H[i];
+          if (h <= 0) return;
+          const r = Math.hypot(x - c.x, y - c.y) / Rc + 0.15 * nz.fbm(x / Rc * 2 + 1.3, y / Rc * 2 + 4.4, 2);
+          if (r >= 1) return;
+          const X = x * km, Y = y * km, al = (-X * st + Y * ct) / lam;
+          const seg = Math.floor(al / 2.6 + 0.6 * nz.n2(al * 0.2, 3.3)); // along-strike segments, en-echelon offsets
+          const u = (X * ct + Y * st) / lam + 0.37 * seg;
+          let f = u + 0.18 * nz.fbm(u * 0.35, al * 0.35, 2);
+          f -= Math.floor(f);
+          const S = f < 0.22 ? f / 0.22 : (1 - f) / 0.78; // steep scarp, gentle back-tilted slope
+          const env = smooth(1, 0.6, r), amp = 0.6 + 0.4 * (0.5 + 0.5 * nz.n2(al * 0.4, seg * 1.7));
+          const hb = Math.max(zU(15), 0.55 * h); // flat graben / bolson floor
+          H[i] = h + up(i, env * (hb + top * amp * smooth(0.28, 1, S) - h));
+          featBlock[i] = env;
+          if (S < 0.28) featGraben[i] = 1;
+        });
+      }
+    }
+    // ② parallel fold belt (Zagros / Jura type; Davis, Reynolds & Kluth 2011)
+    if (L >= 250 && rg() < 0.65) {
+      const nf = rg() < 0.5 ? 1 : 2, lam = Math.max(18, 3.8 * km);
+      for (let n = 0; n < nf; n++) {
+        const nr = rg.int(3, 7), Rb = (nr * lam) / 2 / km, Ra = Math.max(2.5 * Rb, (rg.range(0.16, 0.28) * L) / km);
+        const c = pick(Ra, 0.1 * Rb, (i) => (D.fore ? 1.2 * D.fore[i] : 0) + (CONVL(i) && T.sdist[i] > 0.8 * Math.max(150, 12.5 * km) && T.sdist[i] < 3.5 * Math.max(150, 12.5 * km) ? 0.9 : 0) + (D.oldOrog && D.oldOrog[i] > 0.3 ? 0.7 : 0));
+        if (!c) continue;
+        doms.push({ x: c.x, y: c.y, R: Ra });
+        // strike ∥ the plate boundary (compression ⟂ to it): the across-strike axis is ∇s_dist
+        const ix = clamp(c.x, 2, GW - 3), iy = clamp(c.y, 2, GH - 3), sd = T.sdist;
+        let gx = sd[iy * GW + ix + 2] - sd[iy * GW + ix - 2], gy = sd[(iy + 2) * GW + ix] - sd[(iy - 2) * GW + ix];
+        if (!(Math.hypot(gx, gy) > 1e-6)) { const a = rg() * 6.2832; gx = Math.cos(a); gy = Math.sin(a); }
+        const gl = Math.hypot(gx, gy), ct = gx / gl, st = gy / gl;
+        const top = zU(rg.range(500, 1900) * (0.6 + 0.4 * dyn));
+        box(c.x, c.y, Ra, (x, y, i) => {
+          const h = H[i];
+          if (h <= 0) return;
+          const dx = x - c.x, dy = y - c.y, a = (dx * ct + dy * st) / Rb, b = (-dx * st + dy * ct) / Ra;
+          const r = Math.hypot(a, b) + 0.12 * nz.fbm(x / Ra * 3 + 2.2, y / Ra * 3, 2);
+          if (r >= 1) return;
+          const X = x * km, Y = y * km, al = (-X * st + Y * ct) / lam;
+          const uw = (X * ct + Y * st) / lam + 0.9 * nz.fbm(al * 0.12 + 5.5, 1.7, 2) + 0.15 * nz.n2(al * 0.5, 8.8); // wavy, hairpin bends
+          const fold = Math.pow(0.5 + 0.5 * Math.cos(6.2832 * uw), 1.4);
+          const env = smooth(1, 0.55, r), hard = 0.55 + 0.45 * smooth(0.35, 0.7, R[i]); // competent / incompetent beds
+          const plunge = smooth(0, 0.35, 1 - Math.abs(b)); // anticlines plunge out at the belt ends
+          H[i] = h + up(i, env * (Math.max(0.6 * h, zU(60)) + top * hard * fold * plunge - h));
+          featFold[i] = env;
+        });
+      }
+    }
+    // ⑥ inselbergs (Twidale & Vidal Romani 2005)
+    if (L >= 300 && rg() < 0.65) {
+      const ncl = rg.int(1, 2), Rcl = clamp(0.04 * L, 40, 250) / km;
+      const plain = (i) => { const z = H[i] * ZU; return z >= 40 && z <= 320; };
+      const gentle = (x, y) => { const i = y * GW + x; if (x < 1 || y < 1 || x > GW - 2 || y > GH - 2) return false; return Math.hypot(H[i + 1] - H[i - 1], H[i + GW] - H[i - GW]) * ZU / (2 * km) < 6; };
+      for (let n = 0; n < ncl; n++) {
+        let c = null;
+        for (let k = 0; k < 4 && !c; k++) c = pick(Rcl, 2, (i) => (plain(i) ? 1 + (D.craton ? 0.6 * D.craton[i] : 0) : null)); // plains are rare on rugged maps: up to 4×90 draws
+        if (!c) continue;
+        doms.push({ x: c.x, y: c.y, R: Rcl });
+        for (let k = 0, nk = rg.int(3, 7); k < nk; k++) {
+          const a = rg() * 6.2832, d = Math.sqrt(rg()) * Rcl, x0 = Math.round(c.x + d * Math.cos(a)), y0 = Math.round(c.y + d * Math.sin(a));
+          if (x0 < 1 || y0 < 1 || x0 > GW - 2 || y0 > GH - 2 || !plain(y0 * GW + x0) || !gentle(x0, y0)) continue;
+          const rc = clamp(rg.range(6, 18), 1.4 * km, 3.2 * km) / km, hz = zU(rg.range(180, 550)), el = rg.range(1, 1.5), th = rg() * 3.1416;
+          box(x0, y0, rc * el * 1.1, (x, y, i) => {
+            const dx = x - x0, dy = y - y0, a1 = (dx * Math.cos(th) + dy * Math.sin(th)) / el, a2 = -dx * Math.sin(th) + dy * Math.cos(th);
+            const r = (Math.hypot(a1, a2) / rc) * (1 + 0.12 * nz.n2(x * 0.7 + k * 3.1, y * 0.7));
+            if (r >= 1 || H[i] <= 0) return;
+            H[i] += up(i, hz * Math.pow(1 - r * r, 0.45));
+            R[i] = Math.max(R[i], 0.92);
+            featInsel[i] = Math.max(featInsel[i], smooth(1, 0.7, r));
+          });
+        }
+      }
+    }
+    // ⑦ giant impact crater (Melosh 1989), p = 0.04
+    if (rg() < 0.04 && L >= 300) {
+      const Rc = clamp(clamp(0.055 * L, 15, 160) / km, 3.5, 18), Rk = Rc * km;
+      // whole rim inside the map; prefer low relief (plains, plateaus) so the ring is not lost in a mountain range
+      const relief = (cx, cy) => {
+        let lo = Infinity, hi = -Infinity;
+        box(cx, cy, 1.2 * Rc, (x, y, i) => { if (((x + y) & 1) === 0) { lo = Math.min(lo, H[i]); hi = Math.max(hi, H[i]); } });
+        return (hi - lo) * ZU;
+      };
+      const c = pick(Rc * 1.3, 0.5 * Rc, (i) => { const x = i % GW, y = (i / GW) | 0; return Math.min(x, y, GW - 1 - x, GH - 1 - y) < 1.4 * Rc ? null : Math.min(1, LD[i] / (2 * Rc)) - relief(x, y) / 1500; });
+      if (c) {
+        doms.push({ x: c.x, y: c.y, R: Rc * 1.3 });
+        const age = rg.range(0.15, 0.75), kA = 1 - 0.55 * age;
+        const rim = zU(rg.range(350, 950)) * kA, tr = zU(rg.range(250, 600)) * kA, pk = zU(rg.range(200, 600)) * kA;
+        const nbr = rg.int(1, 3), bph = rg() * 6.2832;
+        let hm = 0, nm = 0;
+        box(c.x, c.y, Rc, (x, y, i) => { if (Math.hypot(x - c.x, y - c.y) <= Rc) { hm += H[i]; nm++; } });
+        hm = Math.max(hm / Math.max(1, nm), zU(120));
+        const ci = [], cw = [];
+        box(c.x, c.y, Rc * 1.6, (x, y, i) => {
+          const dx = x - c.x, dy = y - c.y, r = (Math.hypot(dx, dy) / Rc) * (1 + 0.05 * nz.n2(x * 0.4 + 9, y * 0.4));
+          if (r >= 1.6) return;
+          const ang = Math.atan2(dy, dx), brc = Math.pow(0.5 + 0.5 * Math.cos(nbr * ang + bph), 6); // breached rim sectors
+          let p = rim * Math.exp(-(((r - 1) / (r < 1 ? 0.16 : 0.34)) ** 2)) * (1 - 0.75 * brc); // rim: steep inner wall, ejecta-blanket outer flank
+          p -= tr * smooth(0.28, 0.4, r) * smooth(0.94, 0.82, r); // annular trough r ≈ 0.35–0.85 (ring lake in L3)
+          p += pk * Math.pow(Math.max(0, 1 - (r / 0.3) ** 2), 1.5);
+          const inn = smooth(1.05, 0.85, r), base = H[i] + 0.95 * inn * (hm - H[i]); // the impact erases the older relief inside
+          H[i] = r < 1 ? Math.max(base + p, zU(15)) : H[i] + up(i, p);
+          featCrater[i] = Math.max(featCrater[i], smooth(1.35, 1.1, r));
+          ci.push(i); cw.push(smooth(1.5, 1.15, r));
+          R[i] = Math.max(R[i], 0.9 * Math.max(smooth(0.6, 0.85, r) * smooth(1.3, 1.05, r), smooth(0.35, 0.2, r))); // shocked / melt-sheet rock: rim and central peak resist the erosion
+        });
+        craters.push({ x: c.x, y: c.y, R_km: Rk, age });
+        D.crPre = { age, idx: Int32Array.from(ci), w: Float32Array.from(cw), h: null }; // pre-erosion form, taken after softTop
+      }
+    }
+    // ⑤ tilted cuesta / multi-step mesa / tepui on the hard block (Young, Wray & Young 2009): R_tilt = R + 0.14·(x·d_c),
+    // 2–3 sharp step terraces; outside the other domains
+    {
+      const a = rg() * 6.2832, dcx = Math.cos(a), dcy = Math.sin(a), nS = rg.int(2, 3), cH = zU(140 + 260 * dyn);
+      const Rt = new Float32Array(N), rl = [];
+      for (let y = 0; y < GH; y++)
+        for (let x = 0; x < GW; x++) {
+          const i = y * GW + x;
+          Rt[i] = R[i] + 0.14 * ((x / GW - 0.5) * dcx + (y / GH - 0.5) * dcy);
+          if (H[i] > 0 && (y & 1) === 0 && (x & 1) === 0) rl.push(Rt[i]);
+        }
+      rl.sort((p, q) => p - q);
+      // the block's lower contact: blk's 0.60, raised to the land's 93rd percentile of R_tilt where the hard block is
+      // widespread (≤ ≈ 7 % of the land becomes cuesta / mesa country)
+      const t0 = Math.max(0.6, rl.length ? rl[Math.floor(0.93 * (rl.length - 1))] : 1);
+      for (let y = 0; y < GH; y++)
+        for (let x = 0; x < GW; x++) {
+          const i = y * GW + x, h = H[i];
+          if (h <= 0) continue;
+          const rt = Rt[i];
+          if (rt < t0 - 0.015) continue;
+          const other = Math.max(featBlock[i], featFold[i], featDome[i], featInsel[i], featCrater[i]);
+          let st = 0;
+          for (let k = 0; k < nS; k++) st += smooth(t0 + 0.035 * k, t0 + 0.012 + 0.035 * k, rt); // sharp step scarps
+          const m = smooth(t0 - 0.015, t0 + 0.015, rt) * (1 - other) * smooth(0.55, 0.3, h);
+          if (m <= 0) continue;
+          H[i] = h + up(i, m * cH * st);
+          featCuesta[i] = m;
+        }
+    }
+    for (let i = 0; i < N; i++) if (H[i] > 0) H[i] = softTop(H[i], 1.0, HTOP);
+    if (D.crPre) D.crPre.h = Float32Array.from(D.crPre.idx, (i) => H[i]);
+    Object.assign(D, { featBlock, featGraben, featFold, featDome, featCuesta, featInsel, featCrater, craters });
+  }
+  // ⑦ erosion age of the crater: the droplet erosion fills the ring trough with sediment and lowers the rim; a crater
+  // of erosion age a keeps the weight (1 − a) of its pre-erosion form: H = H_eroded + (1 − a)·w(r)·(H_pre − H_eroded)
+  function craterAge(D) {
+    const C = D.crPre;
+    if (!C) return;
+    for (let k = 0; k < C.idx.length; k++) { const i = C.idx[k]; D.H[i] += (1 - C.age) * C.w[k] * (C.h[k] - D.H[i]); }
+    delete D.crPre;
+  }
+  // ④ glacial mountains / fjords (Benn & Evans 2010; MacGregor et al. 2000) — after the droplet erosion. Uses only the
+  // L0 latitude φ(y) and the L1 relief (no L2 temperature): z_ELA(φ) = clamp(4600·(1 − smoothstep(15°, 68°, |φ|)) − 200,
+  // 0, 4600) m, glacIntensity = smoothstep(z_ELA − 350, z_ELA + 900, z). Ice spreads down-valley (blurred intensity);
+  // valleys are widened to a U, deepened and their walls steepened; peaks above cirque heads sharpen to horns; at
+  // |φ| ≥ 54° glacial valleys reaching the coast are drowned to −150 … −550 m (fjords), only where connected to the sea.
+  function glacial(D) {
+    const H = D.H, km = D.km, featGlac = new Float32Array(N);
+    D.featGlac = featGlac;
+    const gi = new Float32Array(N);
+    let any = 0;
+    for (let y = 0; y < GH; y++) {
+      const ph = Math.abs(latAt(D, y)), zE = clamp(4600 * (1 - smooth(15, 68, ph)) - 200, 0, 4600);
+      for (let x = 0; x < GW; x++) { const i = y * GW + x, z = H[i] * ZU; if (z > 0) { gi[i] = smooth(zE - 350, zE + 900, z); if (gi[i] > 0) any = 1; } }
+    }
+    if (!any) return;
+    const rG = clamp(Math.round(25 / km), 1, 5), G = blur(gi, GW, GH, rG, 2), Hb = blur(H, GW, GH, Math.max(2, rG), 2);
+    const Hmin = new Float32Array(N);
+    for (let y = 0; y < GH; y++)
+      for (let x = 0; x < GW; x++) {
+        let m = 1e9;
+        for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) { const xx = clamp(x + dx, 0, GW - 1), yy = clamp(y + dy, 0, GH - 1); m = Math.min(m, H[yy * GW + xx]); }
+        Hmin[y * GW + x] = m;
+      }
+    const vd = 220 / ZU;
+    for (let i = 0; i < N; i++) {
+      const h = H[i];
+      if (h <= 0) continue;
+      const g = Math.min(1, Math.max(gi[i], 1.6 * G[i]));
+      if (g <= 0.02) continue;
+      const cav = Hb[i] - h; // > 0: valley, < 0: ridge / peak
+      let hn = h;
+      if (cav > 0) hn = h + g * 0.75 * (Hmin[i] - h) - g * vd * smooth(0, 0.08, cav); // U-trough: flat wide floor, deeper
+      else hn = h - g * 0.35 * cav; // horns / arêtes: ridges sharpen relative to the smoothed surface
+      H[i] = Math.max(hn, 2 / ZU); // no inland pit below sea level (fjords only via the sea-connected pass below)
+      featGlac[i] = Math.min(0.98, g); // land ≤ 0.98; 1 marks the drowned fjord cells
+    }
+    // fjords: BFS from the sea through glacial valleys at |φ| ≥ 54°, up to Lf cells inland
+    const Lf = clamp(Math.round(90 / km), 4, 18), dist = new Int16Array(N).fill(-1), q = [];
+    const fd = (160 + 390 * Lab.RNG((D.seed ^ 0x6a09e667) >>> 0)()) / ZU; // floor −150 … −550 m near the mouth
+    for (let i = 0; i < N; i++) {
+      if (H[i] > 0) continue;
+      const x = i % GW, y = (i / GW) | 0;
+      if (Math.abs(latAt(D, y)) < 54) continue;
+      for (const j of [i - 1, i + 1, i - GW, i + GW]) if (j >= 0 && j < N && Math.abs((j % GW) - x) <= 1 && H[j] > 0) { dist[i] = 0; q.push(i); break; }
+    }
+    for (let k = 0; k < q.length; k++) {
+      const i = q[k], x = i % GW, d = dist[i];
+      if (d >= Lf) continue;
+      for (const j of [i - 1, i + 1, i - GW, i + GW]) {
+        if (j < 0 || j >= N || Math.abs((j % GW) - x) > 1 || dist[j] >= 0 || H[j] <= 0) continue;
+        if (featGlac[j] < 0.35 || Hb[j] - H[j] <= 0.004 || H[j] * ZU > 900 || Math.abs(latAt(D, (j / GW) | 0)) < 54) continue;
+        dist[j] = d + 1; q.push(j);
+      }
+    }
+    for (const i of q) {
+      if (dist[i] <= 0) continue;
+      const t = dist[i] / Lf;
+      H[i] = Math.min(H[i], -Math.max(150 / ZU, fd * (1 - 0.7 * t)));
+      featGlac[i] = 1;
+    }
+  }
   function L1_crust(D, opt, mark) {
     const hs = D.hScale, U0 = D.U0;
     for (let i = 0; i < N; i++) if (D.H[i] > 0) D.H[i] *= hs;
     D.R = U0.R;
     tectonics(D, opt);
     mark('L1 tectonics');
+    landforms(D, opt); // V3.2.1 ①②③⑤⑥⑦ (before the droplet erosion)
+    edgeRim(D);
+    mark('L1 landforms');
     erode(D.H, D.seed, opt.dyn, D.R);
+    craterAge(D);
     seaLevelBand(D);
+    glacial(D); // V3.2.1 ④ (after the erosion and the sea-level band, so the fjord depths stand as set)
+    edgeRim(D);
     mark('L1 erosion');
     refreshLand(D);
     D.lake = new Uint8Array(N);

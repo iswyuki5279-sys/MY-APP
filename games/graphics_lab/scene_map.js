@@ -942,6 +942,15 @@
     if (land && nd.bfill[bi] > 0.0004 && slp < 0.03) out.push('盆地（堆積で平坦化した底）');
     if (land && D.fan[bi] > 0.002) out.push('扇状地');
     if (land && D.H[bi] > 0.06 && slp > 0.12 && D.acc[bi] > D.Fth * 0.08) out.push('渓谷／V字谷');
+    // V3.2.1 非プレート境界起源の地形 (SPEC 3.7)
+    const fv = (a, th) => !!a && a[bi] > th;
+    if (land && fv(D.featBlock, 0.35)) out.push(D.featGraben && D.featGraben[bi] ? '地溝盆地' : '傾動地塊山地');
+    if (land && fv(D.featFold, 0.35)) out.push('平行褶曲山脈');
+    if (land && fv(D.featDome, 0.35)) out.push('溶岩台地・大崖（プルーム隆起）');
+    if (fv(D.featGlac, 0.35)) { if (land) out.push('氷食山岳（U字谷・圏谷）'); else if (!lake && D.featGlac[bi] > 0.99) out.push('フィヨルド'); }
+    if (land && fv(D.featCuesta, 0.45)) out.push('ケスタ・多段メサ');
+    if (land && fv(D.featInsel, 0.4)) out.push('残丘（インゼルベルク）');
+    if (fv(D.featCrater, 0.3)) out.push('巨大衝突クレーター');
     // rivers: from the source to the sea
     if (land && nd.head[bi] * km < 1.5 + km) out.push('源流');
     if (land && D.RV[bi] && D.strahler[bi] >= Math.max(4, (D.maxOrder || 4) - 1)) out.push('大河（本流）');
@@ -3108,7 +3117,7 @@
     hexInfo = { cols, rows, totW, totH, HT, TY, S3, clear: st.seaClear };
     tagVer = -1;
     if (st.seaClear) buildClearSea(cols, rows, hv, HT, TY, data, nb);
-    sysEl.innerHTML = `<b>TERRAIN ANALYSIS OS</b> &nbsp;v3.2<br>SECTOR ${D.seed.toString(16).toUpperCase().padStart(8, '0')} · HEX ${cols}×${rows} · ${D.Lx} KM<br>ELEV MODEL PLATES+ISOSTASY+DINF+DELTARCM · LAT ${Math.abs(D.phiC).toFixed(1)}${D.phiC >= 0 ? 'N' : 'S'}<br>MONTH ${mi() < 12 ? String(mi() + 1).padStart(2, '0') : 'ANNUAL'} · SNOW CELLS MARKED · SEA ${st.seaClear ? 'CLEAR DIORAMA' : 'BATHYMETRY'}<br>MMB / SHIFT+DRAG: PAN FOCUS`;
+    sysEl.innerHTML = `<b>TERRAIN ANALYSIS OS</b> &nbsp;v3.2.1<br>SECTOR ${D.seed.toString(16).toUpperCase().padStart(8, '0')} · HEX ${cols}×${rows} · ${D.Lx} KM<br>ELEV MODEL PLATES+ISOSTASY+DINF+DELTARCM · LAT ${Math.abs(D.phiC).toFixed(1)}${D.phiC >= 0 ? 'N' : 'S'}<br>MONTH ${mi() < 12 ? String(mi() + 1).padStart(2, '0') : 'ANNUAL'} · SNOW CELLS MARKED · SEA ${st.seaClear ? 'CLEAR DIORAMA' : 'BATHYMETRY'}<br>MMB / SHIFT+DRAG: PAN FOCUS`;
   }
   // V3.1 clear sea: opaque columns (land / lakes / rivers / sea floor) from the common base, + transparent water columns
   function buildClearSea(cols, rows, hv, HT, TY, data, nb) {
