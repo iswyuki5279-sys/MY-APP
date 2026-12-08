@@ -2636,6 +2636,7 @@
       }
       p.age = 0;
       p.life = 1.2 + Math.random() * 2.6;
+      p.ax = null; // anchor: last drawn point (map cells)
     };
     const area = rect.w * rect.h, share = kinds.length > 1 ? 0.6 : 1;
     const nOf = (kd) => Math.round(share * clamp(area / (kd === 'curr' ? 150 : 210), 900, kd === 'curr' ? 4200 : 3600) * (mode === 'phone' ? 0.6 : 1));
@@ -2652,23 +2653,31 @@
     t.globalCompositeOperation = 'source-over';
     t.lineCap = 'round';
     const paths = [0, 1, 2, 3, 4, 5].map(() => new Path2D()); // wind | current: neutral, warm, strong warm, cold, strong cold
-    const spW = 2.6 / Math.pow(view.z, 0.75), spC = 3.2 / curMax / Math.pow(view.z, 0.75);
+    // wind: 2.6 cells/s per m/s. Currents are in relative units (p97 ≈ curMax), far slower than the wind, so their
+    // screen speed is set in px/s: the p97 current runs at 55 px/s (× z^0.25), weaker ones compressed by (s/curMax)^0.6
+    const pxC = rect.w / ww; // screen px per base cell
+    const spW = 2.6 / Math.pow(view.z, 0.75), spC = (55 * Math.pow(view.z, 0.25)) / pxC / curMax;
     for (const p of particles) {
       if (p.dead || (p.k === 'curr' && !sea(p.x, p.y))) { spawn(p); continue; }
       let u, v, bucket = 0;
       const cur = p.k === 'curr';
       if (cur) {
         const r = S.currentAt(D, p.x, p.y, m);
-        u = r[0] * spC; v = r[1] * spC;
+        const s = Math.hypot(r[0], r[1]) / curMax, g = s > 1e-4 ? Math.min(6, Math.pow(s, -0.4)) : 0;
+        u = r[0] * spC * g; v = r[1] * spC * g;
         bucket = r[2] > 2 ? 3 : r[2] > 0.5 ? 2 : r[2] < -2 ? 5 : r[2] < -0.5 ? 4 : 1; // ΔT_sea of the month
       } else { [u, v] = S.windAt(D, m, p.x, p.y); u *= spW; v *= spW; }
       const nx = p.x + u * dt, ny = p.y + v * dt;
       p.age += dt;
       if (p.age > p.life || nx < x0 || ny < y0 || nx > x0 + ww || ny > y0 + hh || (cur && !sea(nx, ny))) { spawn(p); continue; }
-      const [ax, ay] = toScr(p.x, p.y), [bx, by] = toScr(nx, ny);
-      if (Math.abs(bx - ax) + Math.abs(by - ay) > 0.3) { // calm spots: no round-cap dots
+      // draw from the last drawn point once the particle has moved ≥ 0.8 px (slow flow still leaves a line;
+      // calm spots leave no round-cap dots)
+      if (p.ax === null) { p.ax = p.x; p.ay = p.y; } // anchor kept in map cells (survives pan / zoom)
+      const [ax, ay] = toScr(p.ax, p.ay), [bx, by] = toScr(nx, ny);
+      if (Math.abs(bx - ax) + Math.abs(by - ay) >= 0.8) {
         paths[bucket].moveTo(ax * dpr, ay * dpr);
         paths[bucket].lineTo(bx * dpr, by * dpr);
+        p.ax = nx; p.ay = ny;
       }
       p.x = nx; p.y = ny;
     }
