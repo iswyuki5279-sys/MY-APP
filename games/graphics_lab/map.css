@@ -219,3 +219,20 @@ body:has(.mp-root:not([style*='none'])) { background: #0b1117; }
 .mp-root[data-mode='phone'] .mp-banner { top: 112px; }
 .mp-root[data-mode='phone'] .hexsys { top: 118px; font-size: 9px; }
 .mp-root[data-mode='phone'][data-sheet='f'] .mp-ringdock, .mp-root[data-mode='phone'][data-sheet='f'] .mp-zoom { visibility: hidden; }
+/* V3.2 生成: six terrain-type checkboxes (name on top, real size below; 2 columns, 3 on phones) */
+.mp-chk6 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; margin-top: 6px; }
+.mp-chk { display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: 7px; align-items: center; border: 1px solid var(--bd); background: rgba(2, 6, 12, 0.35); border-radius: 8px; padding: 5px 8px; min-height: 40px; cursor: pointer; user-select: none; min-width: 0; }
+.mp-chk input { grid-row: span 2; width: 16px; height: 16px; margin: 0; accent-color: var(--ac); cursor: pointer; }
+.mp-chk span { color: var(--tx); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; line-height: 1.25; }
+.mp-chk small { color: var(--dm); font-size: 10px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; line-height: 1.2; }
+.mp-chk.on { border-color: rgba(34, 211, 238, 0.45); }
+.mp-chk.cur span::after { content: ' ●'; color: var(--ac); font-size: 9px; vertical-align: 1px; }
+.mp-chk:focus-within { outline: 2px solid rgba(34, 211, 238, 0.55); outline-offset: 1px; }
+.mp-chkall { margin-top: 6px; border: 1px solid var(--bd); background: transparent; color: var(--dm); border-radius: 6px; padding: 4px 10px; min-height: 30px; }
+.mp-chkall:disabled { opacity: 0.45; }
+.mp-chkhint { color: var(--danger); font-size: 11px; margin-top: 4px; }
+.mp-chkhint:empty { display: none; }
+.mp-root[data-mode='phone'] .mp-chk6 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.mp-root[data-mode='phone'] .mp-chk { min-height: 46px; padding: 5px 6px; column-gap: 5px; }
+.mp-root[data-mode='phone'] .mp-chk small { font-size: 9px; letter-spacing: -0.02em; }
+.mp-root[data-mode='phone'] .mp-chkall { min-height: 44px; }

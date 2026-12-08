@@ -252,10 +252,16 @@
     }
     return -1;
   }
-  const TTYPES = ['island', 'coast', 'bay', 'archi', 'strait'];
+  const TTYPES = ['island', 'coast', 'bay', 'archi', 'strait', 'continent'];
+  // typeSel: one type id, 'random' (any of the six), or an array of allowed ids (the 生成 tab checkboxes) →
+  // the same seed picks one of them with the seed's own RNG
   function uplift(seed, typeSel, dyn) {
     const rng = Lab.RNG(seed), n = Lab.Noise(seed), n2 = Lab.Noise(seed + 101);
-    const type = typeSel && typeSel !== 'random' ? typeSel : TTYPES[rng.int(0, TTYPES.length - 1)];
+    const pool = Array.isArray(typeSel) ? typeSel.filter((t) => TTYPES.includes(t)) : typeSel && typeSel !== 'random' ? [typeSel] : TTYPES;
+    const type = pool.length ? pool[pool.length > 1 ? rng.int(0, pool.length - 1) : 0] : TTYPES[rng.int(0, TTYPES.length - 1)];
+    // V3.2 continent: independent continent (80 %, ringed by open ocean) or sub-continent (20 %, one side runs on
+    // beyond the map edge), decided by the same seed
+    const sub = type === 'continent' && rng() < 0.2;
     const Hm = new Float32Array(N);
     const A = GW / GH, cx = A / 2 + rng.range(-0.08, 0.08), cy = 0.5 + rng.range(-0.05, 0.05);
     const ang = rng() * 6.2832, dx = Math.cos(ang), dy = Math.sin(ang);
@@ -266,6 +272,11 @@
       for (let j = 0; j < k0; j++) isl.push([rng.range(0.12, A - 0.12), rng.range(0.12, 0.88), rng.range(0.05, 0.14)]);
     }
     const ex = rng.range(0.55, 0.7), ey = rng.range(0.38, 0.48);
+    // continent: warped superellipse body (|a|^p + |b|^p, p ≈ 2.6–3.4: broad shoulders, no radial bell) + 2–4
+    // subsiding troughs (inland / marginal seas) as smoothstep basins along random chords
+    const cP = rng.range(2.6, 3.4), cEx = rng.range(0.6, 0.72), cEy = rng.range(0.36, 0.44), cRot = rng.range(-0.5, 0.5);
+    const sinks = [];
+    if (type === 'continent') for (let k = 0, nk = rng.int(2, 4); k < nk; k++) sinks.push([rng.range(0.15, A - 0.15), rng.range(0.15, 0.85), rng.range(0.07, 0.16), rng.range(0.03, 0.06), rng() * 3.1416, rng.range(0.25, 0.45)]);
     const pOff = rng.range(-0.3, 0.3), bOff = pOff + (rng() < 0.5 ? -1 : 1) * rng.range(0.28, 0.4);
     const pLen = rng.range(0.35, 0.55), pW = rng.range(0.06, 0.09);
     const shape = (u, v, w) => {
@@ -290,6 +301,20 @@
           return g;
         }
         case 'strait': { const lineT = s + 0.06 * Math.sin(t * 7 + ang) + 0.05 * w; return Math.abs(lineT) * 3.4 - 0.05 + 0.05 * Math.abs(t); }
+        case 'continent': {
+          let g;
+          if (sub) g = (s + 0.16 + 0.14 * w) * 1.25; // sub-continent: one coast, the land runs on beyond the edge
+          else {
+            const cr = Math.cos(cRot), sr = Math.sin(cRot), a = Math.abs((ru * cr + rv * sr) / cEx), b = Math.abs((-ru * sr + rv * cr) / cEy);
+            g = 0.5 - 0.62 * Math.pow(Math.pow(a, cP) + Math.pow(b, cP), 1 / cP) - 0.22 * w;
+          }
+          // inland / marginal seas: elongated subsiding basins (smoothstep profile, flat floor, no Gaussian bell)
+          for (const [sx, sy, len, wid, th, dep] of sinks) {
+            const du = u - sx, dv = v - sy, al = du * Math.cos(th) + dv * Math.sin(th), ac = -du * Math.sin(th) + dv * Math.cos(th);
+            g -= dep * smooth(1, 0.55, Math.abs(al) / len + 0.25 * w) * smooth(1, 0.45, Math.abs(ac) / wid + 0.3 * w);
+          }
+          return g;
+        }
       }
       return 0;
     };
@@ -337,7 +362,7 @@
     const Rk = new Float32Array(N), tmp = [0];
     for (let y = 0; y < GH; y++) for (let x = 0; x < GW; x++) { Hm[y * GW + x] = raw(x, y, tmp); Rk[y * GW + x] = tmp[0]; }
 
-    const LANDF = { island: 0.42, coast: 0.5, bay: 0.5, archi: 0.27, strait: 0.6 }[type];
+    const LANDF = type === 'continent' ? (sub ? rng.range(0.5, 0.68) : rng.range(0.45, 0.62)) : { island: 0.42, coast: 0.5, bay: 0.5, archi: 0.27, strait: 0.6 }[type];
     const sorted = Float32Array.from(Hm).sort();
     const thr = sorted[Math.floor(N * (1 - LANDF))], mx = sorted[N - 1], mn = sorted[0];
     // dynamic terrain: the land hypsometry exponent and the relief gain grow together → higher peaks AND
@@ -351,7 +376,7 @@
       return o;
     };
     for (let y = 0; y < GH; y++) for (let x = 0; x < GW; x++) { const i = y * GW + x; Hm[i] = coastRough(x, y, tf(Hm[i])); }
-    const fade = type === 'island' || type === 'archi';
+    const fade = type === 'island' || type === 'archi' || (type === 'continent' && !sub); // ringed by open ocean
     if (fade)
       for (let y = 0; y < GH; y++)
         for (let x = 0; x < GW; x++) {
@@ -364,7 +389,9 @@
       if (fade && (x < 0 || y < 0 || x > GW - 1 || y > GH - 1)) return -0.35;
       return coastRough(x, y, tf(raw(x, y)));
     };
-    return { H: Hm, type, rng, at, R: Rk };
+    // target land-fraction band of the type (continent only; the V3.1 types carry none)
+    const landR = type === 'continent' ? (sub ? [0.5, 0.68] : [0.45, 0.62]) : null;
+    return { H: Hm, type, sub, rng, at, R: Rk, landR };
   }
 
   // particle (droplet) hydraulic erosion: each droplet follows the gradient with inertia, erodes while its
@@ -429,7 +456,7 @@
 
   /* ======================= L1 地殻・地形: plate tectonics, stress, uplift & volcanoes ======================= */
   // real map width per terrain type (km); one base cell = L_map / GW
-  const LMAP = { island: [90, 120], archi: [300, 500], bay: [300, 500], coast: [1200, 1800], strait: [1200, 1800] };
+  const LMAP = { island: [90, 120], archi: [300, 500], bay: [300, 500], coast: [1200, 1800], strait: [1200, 1800], continent: [3000, 6000] };
   const BT = { NONE: 0, CONV: 1, DIV: 2, TRANS: 3, COLL: 4 };
   const BT_JP = ['—', '収束（沈み込み）', '発散（リフト）', 'トランスフォーム（横ずれ）', '収束（大陸衝突）'];
 
@@ -457,7 +484,7 @@
     const gl = Math.hypot(gx, gy) || 1;
     gx /= gl; gy /= gl;
     let nx, ny;
-    if (style === 'arc' && (D.type === 'coast' || D.type === 'bay' || D.type === 'strait')) {
+    if (style === 'arc' && (D.type === 'coast' || D.type === 'bay' || D.type === 'strait' || D.type === 'continent')) {
       const a = Math.atan2(gy, gx) + rng.range(-0.45, 0.45);
       nx = Math.cos(a); ny = Math.sin(a);
     } else { const a = rng() * 6.2832; nx = Math.cos(a); ny = Math.sin(a); }
@@ -467,9 +494,12 @@
     for (let y = 0; y < GH; y += 2) for (let x = 0; x < GW; x += 2) if (H[y * GW + x] > 0) proj.push(((x + 0.5) * km - cx) * nx + ((y + 0.5) * km - cy) * ny);
     proj.sort((a, b) => a - b);
     const q = (f) => (proj.length ? proj[Math.floor(clamp(f, 0, 0.999) * proj.length)] : 0);
-    const ARC_D = 150; // km from trench to volcanic front (typical 100–200 km)
+    // V3.2 scale adaptation, anchored on V3.1: every width is max(V3.1 constant, a multiple of the cell size km), so the
+    // five V3.1 types (km ≤ 4.7) keep their constants and continents (km 7.8–15.6) never draw one-cell-wide belts
+    const kS = Math.max(1, km / 10); // = 4.5·km / 45
+    const ARC_D = Math.max(150, 12.5 * km); // km from trench to volcanic front (typical 100–200 km); s_P = 0.8·ARC_D
     let o;
-    if (style === 'arc') o = big || D.type === 'bay' ? q(0.04) - rng.range(70, 120) : -ARC_D + rng.range(-25, 25);
+    if (style === 'arc') o = big || D.type === 'bay' ? q(0.04) - rng.range(70, 120) * kS : -ARC_D + rng.range(-25, 25);
     else if (style === 'rift') o = big ? q(rng.range(0.3, 0.7)) : rng.range(-0.15, 0.15) * Lx;
     else if (style === 'transform') o = q(rng.range(0.25, 0.75));
     else if (style === 'collision') o = q(rng.range(0.35, 0.6)); // suture through the continent
@@ -479,9 +509,13 @@
       { x: cx + nx * (o - S), y: cy + ny * (o - S) },
       { x: cx + nx * (o + S), y: cy + ny * (o + S) },
     ];
-    if (big && rng() < 0.55) {
-      const sg = rng() < 0.5 ? -1 : 1, side = rng() < 0.5 ? -1 : 1;
-      seeds.push({ x: cx + nx * (o + sg * S * 0.25) + tx * side * Lx * rng.range(0.75, 1.05), y: cy + ny * (o + sg * S * 0.25) + ty * side * Lx * rng.range(0.75, 1.05) });
+    // V3.2 plate count (continuous in L_map): N = round(clamp(1.6 + 0.9·log2(L_map / 100), 2, 6)).
+    // Extra plates sit around the primary pair, 0.75–1.05 L_map out along the strike, so their boundaries cross
+    // the map flanks and the primary boundary keeps its V3.1 role.
+    const NPL = Math.round(clamp(1.6 + 0.9 * Math.log2(Lx / 100), 2, 6));
+    for (let k = 2; k < NPL; k++) {
+      const sg = rng() < 0.5 ? -1 : 1, side = k % 2 ? -1 : 1, f = rng.range(0.75, 1.05), sh = rng.range(-0.35, 0.35) * Lx;
+      seeds.push({ x: cx + nx * (o + sg * S * 0.25 + sh) + tx * side * Lx * f, y: cy + ny * (o + sg * S * 0.25 + sh) + ty * side * Lx * f });
     }
     // velocities (cm/yr)
     const va = rng.range(1, 3), aa = rng() * 6.2832;
@@ -492,17 +526,25 @@
     else if (style === 'transform') { const v = rng.range(3, 6) * (rng() < 0.5 ? -1 : 1); rx = tx * v + nx * rng.range(-0.6, 0.6); ry = ty * v + ny * rng.range(-0.6, 0.6); }
     else { const v = rng.range(4, 9), a = rng() * 6.2832; rx = Math.cos(a) * v; ry = Math.sin(a) * v; }
     seeds[1].vx = seeds[0].vx + rx; seeds[1].vy = seeds[0].vy + ry;
-    if (seeds[2]) { const v = rng.range(2, 6), a = rng() * 6.2832; seeds[2].vx = Math.cos(a) * v; seeds[2].vy = Math.sin(a) * v; }
+    for (let k = 2; k < seeds.length; k++) { const v = rng.range(2, 6), a = rng() * 6.2832; seeds[k].vx = Math.cos(a) * v; seeds[k].vy = Math.sin(a) * v; }
     const NP = seeds.length;
-    // warped distance to each seed
-    const Ww = Math.max(80, Lx * 0.35), Wa = 0.16 * Ww;
-    const p1 = new Uint8Array(N), p2 = new Uint8Array(N), sraw = new Float32Array(N), alongA = new Float32Array(N);
-    const dist = new Float32Array(NP);
-    const landCnt = new Float32Array(NP), cnt = new Float32Array(NP);
+    // Boundary wobble (V3.2): ONE low-frequency octave, amplitude 4 % of the map width, wavelength 0.45·L_map — the
+    // boundaries keep large-scale arcs (no marbled swirls); the multi-stage domain warp stays in relief / R / land shape
+    const Ww = 0.45 * Lx, Wa = 0.04 * Lx;
+    const WXc = new Float32Array(N), WYc = new Float32Array(N);
     for (let y = 0; y < GH; y++)
       for (let x = 0; x < GW; x++) {
         const i = y * GW + x, X = (x + 0.5) * km, Y = (y + 0.5) * km;
-        const wx = X + Wa * nzW.fbm(X / Ww, Y / Ww, 3), wy = Y + Wa * nzW.fbm(X / Ww + 7.7, Y / Ww + 3.1, 3);
+        WXc[i] = X + Wa * nzW.n2(X / Ww, Y / Ww); WYc[i] = Y + Wa * nzW.n2(X / Ww + 7.7, Y / Ww + 3.1);
+      }
+    const p1 = new Uint8Array(N), p2 = new Uint8Array(N), sraw = new Float32Array(N), alongA = new Float32Array(N);
+    const dist = new Float32Array(NP);
+    const landCnt = new Float32Array(NP), cnt = new Float32Array(NP);
+    let pair = {};
+    const voronoi = () => {
+      landCnt.fill(0); cnt.fill(0); pair = {};
+      for (let i = 0; i < N; i++) {
+        const wx = WXc[i], wy = WYc[i];
         let a = 0, b = 1;
         for (let k = 0; k < NP; k++) dist[k] = Math.hypot(wx - seeds[k].x, wy - seeds[k].y);
         if (dist[b] < dist[a]) { a = 1; b = 0; }
@@ -513,9 +555,10 @@
         cnt[a]++;
         if (H[i] > 0) landCnt[a]++;
       }
+    };
+    voronoi();
     // classify each plate pair from the relative velocity on the pair's normal
-    const pair = {};
-    const pairOf = (a, b) => {
+    const pairOf = (a, b) => { // (pair cache is reset by voronoi())
       const key = a < b ? a * 8 + b : b * 8 + a;
       if (pair[key]) return pair[key];
       const A = seeds[Math.min(a, b)], Bp = seeds[Math.max(a, b)];
@@ -530,12 +573,47 @@
       if (type === BT.CONV && ((fa > 0.38 && fb > 0.38 && style !== 'arc') || style === 'collision')) type = BT.COLL;
       return (pair[key] = { type, conv, shear, over, ux, uy });
     };
+    // Convergence guarantee (V3.2): with ≥ 3 plates and a non-hotspot style, at least one convergent / collision
+    // boundary must run through the land or along its edge (|s| ≤ max(150 km, 12·km) from a land cell). If none does,
+    // an extra plate k is moved so that its boundary with the owner j of a random land cell L passes through L
+    // (|k − L| = |j − L|), and k is given a velocity converging on j. Up to 8 tries.
+    const convBand = Math.max(150, 12 * km);
+    const hasConv = () => {
+      for (let i = 0; i < N; i += 3) {
+        if (H[i] <= 0 || sraw[i] > convBand) continue;
+        const ty = pairOf(p1[i], p2[i]).type;
+        if (ty === BT.CONV || ty === BT.COLL) return true;
+      }
+      return false;
+    };
+    if (NP >= 3 && style !== 'hotspot' && !hasConv()) {
+      const landI = [];
+      for (let i = 0; i < N; i += 5) if (H[i] > 0.02) landI.push(i);
+      for (let tr = 0; tr < 8 && landI.length; tr++) {
+        const i = landI[rng.int(0, landI.length - 1)], LX = WXc[i], LY = WYc[i];
+        const k = 2 + (tr % (NP - 2)), j = p1[i] === k ? p2[i] : p1[i];
+        const r = Math.hypot(LX - seeds[j].x, LY - seeds[j].y), a = rng() * 6.2832;
+        seeds[k].x = LX + Math.cos(a) * r; seeds[k].y = LY + Math.sin(a) * r;
+        let ux = seeds[k].x - seeds[j].x, uy = seeds[k].y - seeds[j].y;
+        const ul = Math.hypot(ux, uy) || 1; ux /= ul; uy /= ul;
+        const v = rng.range(4, 8);
+        seeds[k].vx = seeds[j].vx - ux * v; seeds[k].vy = seeds[j].vy - uy * v; // k closes on j
+        voronoi();
+        if (hasConv()) break;
+      }
+    }
     const btype = new Uint8Array(N), sdist = new Float32Array(N), stress = new Float32Array(N), Ut = new Float32Array(N);
     const craton = new Float32Array(N), plat = new Float32Array(N), fore = new Float32Array(N);
     // orogen height scale: full height on continental maps, reduced with the land mass on small maps
-    const hT = big ? 1 : D.hScale || 1, cratonic = D.type === 'coast' || D.type === 'bay' || D.type === 'strait';
+    const hT = big ? 1 : D.hScale || 1, cratonic = D.type === 'coast' || D.type === 'bay' || D.type === 'strait' || D.type === 'continent';
     const bigArc = big && style === 'arc';
-    const Wp = clamp(0.24 * Lx, 120, 420); // plateau width (km)
+    const Wp = clamp(0.24 * Lx, 120, 900); // plateau width (km); = V3.1 (≤ 420 km) for L_map ≤ 1800 km
+    // belt widths (km): V3.1 constant or a multiple of the cell size, whichever is larger
+    const cvF = big ? Math.max(45, 4.5 * km) : 35, cvB = big ? Math.max(140, 12 * km) : 85; // subduction cordillera front / back
+    const clF = Math.max(40, 4.5 * km), clB = Math.max(110, 11 * km); // collision range front / back
+    const dvW = Math.max(22, 2.2 * km), kD = dvW / 22; // rift master-fault offset; rift scale factor
+    const kC = clF / 40, kB = cvB / 140; // foreland / trench scale factors (1 on V3.1 maps)
+    const d1 = Math.max(220, 0.14 * Lx), d2 = Math.max(650, 0.36 * Lx); // craton transition from active margins
     const Ap = clamp(3300 * hT * (0.65 + 0.55 * dyn), 2000, 4500); // plateau surface (m)
     const plate = p1;
     for (let i = 0; i < N; i++) {
@@ -547,58 +625,75 @@
       const x = i % GW, y = (i / GW) | 0, X = (x + 0.5) * km, Y = (y + 0.5) * km;
       // ridges elongated parallel to the boundary (fold-and-thrust belts)
       const al = alongA[i];
-      const rid = nzT.ridged(s / 38, al / 95, 4);
+      const rid = nzT.ridged(s / (38 * kS), al / (95 * kS), 4);
       let u = 0, pl = 0, fb = 0;
       if (P.type === BT.CONV) {
-        const cv = clamp(P.conv / 6, 0.35, 1.4), sP = ARC_D * 0.8;
-        if (s < 0) u = -2600 * cv * Math.exp(-(((s + 30) / 30) ** 2)) * (H[i] < 0.03 ? 1 : 0.25) + 160 * Math.exp(-(((s + 120) / 50) ** 2));
+        const cv = clamp(P.conv / 6, 0.35, 1.4), sP = ARC_D * 0.8; // s_P = max(120, 10·km)
+        if (s < 0) u = -2600 * cv * Math.exp(-(((s + 30 * kS) / (30 * kS)) ** 2)) * (H[i] < 0.03 ? 1 : 0.25) + 160 * Math.exp(-(((s + 120 * kS) / (50 * kS)) ** 2));
         else {
           // asymmetric cordillera: steep trench-facing front (w 45 km), long gentle back slope (w 140 km);
           // weakly modulated by the ridges so the belt stays continuous along strike
-          const g = Math.exp(-(((s - sP) / (s < sP ? (big ? 45 : 35) : big ? 140 : 85)) ** 2));
-          u = (big ? 4300 : 1500) * hT * (0.6 + 0.6 * dyn) * Math.sqrt(cv) * g * (0.72 + 0.56 * rid) - 500 * cv * Math.exp(-(((s - 45) / 25) ** 2)) * (H[i] < 0.02 ? 1 : 0.3);
+          const g = Math.exp(-(((s - sP) / (s < sP ? cvF : cvB)) ** 2));
+          u = (big ? 4300 : 1500) * hT * (0.6 + 0.6 * dyn) * Math.sqrt(cv) * g * (0.72 + 0.56 * rid) - 500 * cv * Math.exp(-(((s - 45 * kS) / (25 * kS)) ** 2)) * (H[i] < 0.02 ? 1 : 0.3);
           if (bigArc) {
             // back-arc plateau (Altiplano): crust thickened by shortening floats high (Airy isostasy)
-            const pw = smooth(sP - 10, sP + 45, s) * smooth(sP + Wp + 70, sP + Wp - 20, s);
+            const pw = smooth(sP - 10 * kB, sP + 45 * kB, s) * smooth(sP + Wp + 70 * kB, sP + Wp - 20 * kB, s);
             pl = pw;
             u = Math.max(u, Ap * 0.85 * pw * (1 - 0.22 * clamp((s - sP) / Wp, 0, 1)) * (1 + 0.05 * nzT.n2(al / 140, s / 90)));
             // retro-arc foreland basin: the plateau's load flexes the plate down in front of the back-thrust belt
-            fb = smooth(sP + Wp + 30, sP + Wp + 110, s) * smooth(sP + Wp + 420, sP + Wp + 250, s);
+            fb = smooth(sP + Wp + 30 * kB, sP + Wp + 110 * kB, s) * smooth(sP + Wp + 420 * kB, sP + Wp + 250 * kB, s);
           }
         }
       } else if (P.type === BT.COLL) {
         const cv = clamp(P.conv / 6, 0.35, 1.4);
         // suture range: abrupt wall toward the down-going plate (w 40 km), broad on the over-riding side
-        const g = Math.exp(-((s / (s < 0 ? 40 : 110)) ** 2));
+        const g = Math.exp(-((s / (s < 0 ? clF : clB)) ** 2));
         u = 5600 * hT * (0.6 + 0.6 * dyn) * Math.sqrt(cv) * g * (0.78 + 0.44 * rid);
         // Tibet-type plateau behind the range: doubled crust, an elevated surface 2000–4500 m
-        const pw = smooth(10, 70, s) * smooth(Wp + 90, Wp - 10, s);
+        const pw = smooth(10 * kC, 70 * kC, s) * smooth(Wp + 90 * kC, Wp - 10 * kC, s);
         pl = pw;
         // the surface tilts gently away from the range (≈ 22 % over its width) so it drains outward
         u = Math.max(u, Ap * pw * (1 - 0.22 * clamp(s / Wp, 0, 1)) * (1 + 0.05 * nzT.n2(al / 160, s / 110)));
         // foreland basin (Indo-Gangetic type): flexural moat right at the foot of the wall on the down-going plate
-        fb = smooth(-35, -85, s) * smooth(-380, -230, s);
+        fb = smooth(-35 * kC, -85 * kC, s) * smooth(-380 * kC, -230 * kC, s); // moat scales with the front width
       } else if (P.type === BT.DIV) {
         const dv = clamp(-P.conv / 3, 0.35, 1.3), as = Math.abs(s);
-        if (H[i] > 0.01) u = -950 * dv * Math.exp(-((s / 22) ** 2)) * (0.8 + 0.4 * nzT.n2(al / 60, 1.7)) + 650 * dv * Math.exp(-(((as - 58) / 26) ** 2)) * (0.6 + 0.6 * rid);
-        else u = 1100 * dv * Math.exp(-((s / 70) ** 2)) - 500 * dv * Math.exp(-((s / 8) ** 2));
+        if (H[i] > 0.01) u = -950 * dv * Math.exp(-((s / dvW) ** 2)) * (0.8 + 0.4 * nzT.n2(al / (60 * kD), 1.7)) + 650 * dv * Math.exp(-(((as - 58 * kD) / (26 * kD)) ** 2)) * (0.6 + 0.6 * rid);
+        else u = 1100 * dv * Math.exp(-((s / (70 * kD)) ** 2)) - 500 * dv * Math.exp(-((s / (8 * kD)) ** 2));
       } else if (P.type === BT.TRANS) {
         const sv = clamp(Math.abs(P.shear) / 4, 0.35, 1.2);
-        u = -320 * sv * Math.exp(-((s / 4.5) ** 2)) + 260 * sv * nzT.n2(al / 30, s / 12) * Math.exp(-((s / 20) ** 2));
+        u = -320 * sv * Math.exp(-((s / (4.5 * kD)) ** 2)) + 260 * sv * nzT.n2(al / (30 * kD), s / (12 * kD)) * Math.exp(-((s / (20 * kD)) ** 2));
       }
       // stable craton far from active margins: the inherited relief is planed down to broad low plains
-      const as = Math.abs(s), cr = cratonic ? (P.type === BT.CONV || P.type === BT.COLL ? smooth(220, 650, as) : smooth(30, 170, as)) * (1 - pl) : 0;
+      const as = Math.abs(s), cr = cratonic ? (P.type === BT.CONV || P.type === BT.COLL ? smooth(d1, d2, as) : smooth(30, 170, as)) * (1 - pl) : 0;
       craton[i] = cr; plat[i] = pl; fore[i] = fb;
       Ut[i] = u;
     }
     const blkR = D.R;
+    // Old orogens / shields inside the craton (V3.2, Condie 2016): independent of the present plate boundaries, a
+    // low-frequency belt mask (1–2 Appalachian / Ural-type belts along a random strike, wavelength λ_o) times a
+    // strike-parallel ridged field. In them the craton keeps dissected uplands of 350–1400 m (dyn-linked);
+    // elsewhere the craton is a broad sedimentary platform / plain (0–280 m).
+    const nzO = Lab.Noise(D.seed + 1597), aO = rng() * 3.1416, cO = Math.cos(aO), sO = Math.sin(aO);
+    const lamO = clamp(0.1 * Lx, 60, 450), oldOrog = new Float32Array(N), ooTop = (350 + 1050 * (0.3 + 0.7 * dyn)) / ZU;
+    for (let i = 0; i < N; i++) {
+      if (craton[i] <= 0 || H[i] <= 0) continue;
+      const X = ((i % GW) + 0.5) * km, Y = (((i / GW) | 0) + 0.5) * km;
+      const ac = (X * cO + Y * sO) / lamO, al = (-X * sO + Y * cO) / (3.5 * lamO);
+      const env = smooth(0.08, 0.32, nzO.fbm(ac * 0.22 + 3.1, al * 0.6, 2)); // where the old belts run
+      oldOrog[i] = env * (0.35 + 0.65 * nzO.ridged(ac + 0.4 * nzO.n2(al * 2, ac * 0.3), al, 3));
+    }
     for (let i = 0; i < N; i++) {
       let h = H[i];
       if (h > 0) {
         const c = craton[i];
         // craton: the relief is planed toward 0.06·tanh(h/0.3) (≤ 240 m, still ordered like before), and hard
-        // flat-lying caprock keeps low mesas / cuestas (+240 m)
-        if (c > 0) h += c * (0.06 * Math.tanh(h / 0.3) + 0.06 * smooth(0.6, 0.67, blkR[i]) * smooth(0, 0.02, h) - h);
+        // flat-lying caprock keeps low mesas / cuestas (+240 m); old-orogen belts keep 350–1400 m uplands
+        if (c > 0) {
+          const plain = 0.06 * Math.tanh(h / 0.3) + 0.06 * smooth(0.6, 0.67, blkR[i]) * smooth(0, 0.02, h), oo = oldOrog[i];
+          const upl = (350 / ZU + (ooTop - 350 / ZU) * oo) * (0.85 + 0.15 * Math.tanh(h / 0.3)); // keeps the inherited order
+          h += c * ((oo > 0.05 ? plain + (upl - plain) * smooth(0.05, 0.35, oo) : plain) - h);
+        }
         h *= 1 - 0.9 * plat[i]; // the plateau surface replaces the inherited relief
       }
       h += Ut[i] / ZU;
@@ -607,7 +702,7 @@
       if (f > 0 && h > 0) h = h * (1 - 0.88 * f) + f * (0.003 + 0.004 * nzT.n2((i % GW) * km / 90, ((i / GW) | 0) * km / 90) ** 2);
       H[i] = h > 0 ? softTop(h, 1.0, HTOP) : h;
     }
-    D.craton = craton; D.plat = plat; D.fore = fore;
+    D.craton = craton; D.plat = plat; D.fore = fore; D.oldOrog = oldOrog;
     // Structural grain: anisotropic ridged noise stretched ×4 along the plate-boundary strike (folds, fault blocks
     // and tilted strata run parallel to the boundary). The strike field is the pair tangent, smoothed in the doubled-
     // angle representation (axial data) so it turns continuously across plates. Applied mostly near sea level, where
@@ -649,8 +744,8 @@
       for (let i = 0; i < N; i++) sf[i] = sraw[i] * (p1[i] < p2[i] ? 1 : -1);
       traceLevel(sf, 0, (i) => sraw[i] < km * 3 + 1, 'boundary');
       // graben master faults (±22 km) and the strike-slip trace
-      traceLevel(sf, 22, (i) => btype[i] === BT.DIV && H[i] > -0.02, 'fault');
-      traceLevel(sf, -22, (i) => btype[i] === BT.DIV && H[i] > -0.02, 'fault');
+      traceLevel(sf, dvW, (i) => btype[i] === BT.DIV && H[i] > -0.02, 'fault');
+      traceLevel(sf, -dvW, (i) => btype[i] === BT.DIV && H[i] > -0.02, 'fault');
       for (const L of lines) if (L.kind === 'boundary') {
         const [x, y] = L.pts[L.pts.length >> 1], i = clamp(Math.round(y), 0, GH - 1) * GW + clamp(Math.round(x), 0, GW - 1);
         L.type = btype[i];
@@ -658,11 +753,25 @@
     }
     // ---- volcanoes
     const volc = [];
-    const addV = (x, y, kind, act, sizeF) => {
+    // V3.2 radius (all types): R_km = clamp(R_base, 2.2·km, min(max(32, 3.5·km), 0.11·L_map)) — a 100 km island caps
+    // at 11 km, a continent resolves every edifice over ≥ 2.2 cells; spacing ≥ max(45 km, 4.5·km)
+    const RVmin = 2.2 * km, RVmax = Math.max(RVmin, Math.min(Math.max(32, 3.5 * km), 0.11 * Lx)), vSp = Math.max(45, 4.5 * km);
+    const addV = (x, y, kind, act, sizeF, sat) => {
       if (x < 4 || y < 4 || x > GW - 5 || y > GH - 5) return;
-      const Rkm = kind === 'shield' ? Math.min(34, Lx * 0.22) * sizeF : kind === 'caldera' ? rng.range(12, 19) * sizeF : rng.range(8, 14) * sizeF;
+      const Rb = kind === 'shield' ? Math.min(34, Lx * 0.22) * sizeF : kind === 'caldera' ? rng.range(12, 19) * sizeF : rng.range(8, 14) * sizeF;
+      const Rkm = clamp(Rb, RVmin, RVmax);
       const hm = (D.hScale || 1) * (kind === 'shield' ? rng.range(2000, 3300) : kind === 'caldera' ? rng.range(1200, 2000) : rng.range(1500, 2700)) * sizeF;
-      volc.push({ x, y, kind, act, R: Math.max(1.6, Rkm / km), Rkm, hm, rc: kind === 'caldera' ? rng.range(0.26, 0.36) : kind === 'shield' ? 0.07 : 0.07 });
+      // shape: ellipse (axis ratio 1.0–1.3, random orientation), 6–12 radial gullies, own warp phase
+      volc.push({ x, y, kind, act, R: Rkm / km, Rkm, hm, rc: kind === 'caldera' ? rng.range(0.26, 0.36) : kind === 'shield' ? 0.07 : 0.07,
+        el: rng.range(1, 1.3), th: rng() * 3.1416, ng: rng.int(6, 12), ph: rng() * 6.2832, sat: !!sat });
+      // continental scale (the clamp lifted a small cone to ≥ 2.2 cells): a compound edifice — 1–2 parasitic
+      // cones on the flank make a volcanic group / caldera cluster instead of one oversized stamp
+      if (!sat && km > 4.8 && Rb < RVmin && kind !== 'shield') {
+        for (let k = 0, nk = rng.int(1, 2); k < nk; k++) {
+          const a = rng() * 6.2832, d = rng.range(0.55, 0.9) * (Rkm / km);
+          addV(x + Math.cos(a) * d, y + Math.sin(a) * d, rng() < 0.3 ? 'caldera' : 'strato', act * rng.range(0.2, 0.7), sizeF * 0.55, true);
+        }
+      }
     };
     const pickAlong = (cands, spacing, cap) => {
       cands.sort((a, b) => a[2] - b[2]);
@@ -676,35 +785,43 @@
       for (let i = 0; i < N; i++) if (btype[i] === BT.CONV && Math.abs(sdist[i] - ARC_D) < Math.max(km * 0.75, 2)) cands.push([i % GW, (i / GW) | 0, alongA[i]]);
       let span = 0;
       if (cands.length) { let a = 1e9, b = -1e9; for (const c of cands) { a = Math.min(a, c[2]); b = Math.max(b, c[2]); } span = b - a; }
-      const spacing = Math.max(rng.range(45, 70), span / 12);
+      const spacing = Math.max(rng.range(45, 70), span / 12, vSp);
       for (const [x, y] of pickAlong(cands, spacing, 12)) addV(x, y, rng() < 0.25 ? 'caldera' : 'strato', Math.pow(rng(), 1.4), 1);
     } else if (style === 'rift') {
       const cands = [];
       for (let i = 0; i < N; i++) if (btype[i] === BT.DIV && Math.abs(sdist[i]) < Math.max(km * 0.75, 2)) cands.push([i % GW, (i / GW) | 0, alongA[i]]);
-      for (const [x, y] of pickAlong(cands, Math.max(90, Lx * 0.18), 4)) addV(x, y, rng() < 0.5 ? 'shield' : 'strato', Math.pow(rng(), 1.2), big ? 0.8 : 0.6);
+      for (const [x, y] of pickAlong(cands, Math.max(90, Lx * 0.18, vSp), 4)) addV(x, y, rng() < 0.5 ? 'shield' : 'strato', Math.pow(rng(), 1.2), big ? 0.8 : 0.6);
     } else if (style === 'hotspot') {
       // chain: the hotspot is fixed in the mantle, the plate drifts over it → older, lower, extinct volcanoes downstream
       const P = seeds[p1[(GH >> 1) * GW + (GW >> 1)]], vl = Math.hypot(P.vx, P.vy) || 1;
       const hx = GW * rng.range(0.4, 0.6), hy = GH * rng.range(0.4, 0.6), n = rng.int(2, 4);
-      const step = (D.type === 'island' ? rng.range(18, 26) : rng.range(45, 70)) / km;
+      const step = (D.type === 'island' ? rng.range(18, 26) : Math.max(rng.range(45, 70), vSp)) / km;
       for (let k = 0; k < n; k++) addV(hx + (P.vx / vl) * step * k, hy + (P.vy / vl) * step * k, 'shield', [1, 0.45, 0.12, 0][k], 1 - k * 0.18);
     }
     if (volc.length && !volc.some((v) => v.act > 0.6)) volc[rng.int(0, volc.length - 1)].act = rng.range(0.65, 0.95);
     // build the edifices (added to the relief before erosion, so gullies cut their flanks)
     const nzV = Lab.Noise(D.seed + 31337);
     for (const v of volc) {
-      const R = v.R, x0 = Math.max(0, Math.floor(v.x - R * 1.3)), x1 = Math.min(GW - 1, Math.ceil(v.x + R * 1.3));
-      const y0 = Math.max(0, Math.floor(v.y - R * 1.3)), y1 = Math.min(GH - 1, Math.ceil(v.y + R * 1.3));
-      const hz = v.hm / ZU;
+      // V3.2 no round stamps: (1) the offset (dx, dy) is domain-warped (±12 % of R) and stretched into an ellipse
+      // (axis ratio el along θ), (2) 6–12 radial gullies plus fine noise score the mid-flank (r 0.18–0.85),
+      // (3) all of this is added before the droplet erosion, which then integrates the cone with its surroundings
+      const R = v.R * v.el, x0 = Math.max(0, Math.floor(v.x - R * 1.35)), x1 = Math.min(GW - 1, Math.ceil(v.x + R * 1.35));
+      const y0 = Math.max(0, Math.floor(v.y - R * 1.35)), y1 = Math.min(GH - 1, Math.ceil(v.y + R * 1.35));
+      const hz = v.hm / ZU, ct = Math.cos(v.th), st = Math.sin(v.th);
       for (let y = y0; y <= y1; y++)
         for (let x = x0; x <= x1; x++) {
-          const dx = x - v.x, dy = y - v.y, r = Math.hypot(dx, dy) / R;
+          const ox = x - v.x, oy = y - v.y, wq = 0.12 * v.R, sx = ox / (0.6 * v.R), sy = oy / (0.6 * v.R);
+          const dx = ox + wq * nzV.n2(sx + v.ph, sy), dy = oy + wq * nzV.n2(sx + 4.1, sy + v.ph);
+          const a1 = (dx * ct + dy * st) / v.el, a2 = -dx * st + dy * ct;
+          const r = Math.hypot(a1, a2) / v.R;
           if (r >= 1.25) continue;
           let p;
           if (v.kind === 'shield') p = r < 1 ? Math.pow(1 - r * r, 1.5) : 0;
           else p = r < 1 ? Math.pow(1 - r, 1.7) : 0;
           p += 0.04 * Math.exp(-(r - 1) * (r - 1) * 18); // apron
-          p *= 1 + 0.1 * nzV.n2(Math.atan2(dy, dx) * 2.5, r * 4); // radial ribs
+          const th = Math.atan2(a2, a1), env = smooth(0.18, 0.4, r) * smooth(0.85, 0.6, r);
+          const gul = Math.pow(0.5 + 0.5 * Math.cos(v.ng * th + v.ph + 0.9 * nzV.n2(r * 3 + v.ph, th * 1.3)), 3); // radial valleys
+          p *= 1 - env * (0.26 * gul + 0.06 * (0.5 + 0.5 * nzV.n2(th * 9, r * 14))) + 0.08 * nzV.n2(th * 2.5, r * 4); // gullies + ribs
           if (r < v.rc) { // crater / caldera floor
             const pr = v.kind === 'caldera' ? Math.pow(1 - v.rc, 1.7) * 0.55 : Math.pow(1 - v.rc, 1.7) - 0.08 * (1 - (r / v.rc) ** 2);
             p = Math.min(p, pr);
@@ -2770,16 +2887,31 @@
     const U0 = uplift(seed, opt.terrain, opt.dyn);
     const lr = LMAP[U0.type], Lx = Math.round(U0.rng.range(lr[0], lr[1]) / 10) * 10;
     const km = Lx / GW;
-    const D = { seed, type: U0.type, rng: U0.rng, H: U0.H, w: GW, h: GH, x0: 0, y0: 0, cs: 1, km, Lx };
+    const D = { seed, type: U0.type, sub: !!U0.sub, rng: U0.rng, H: U0.H, w: GW, h: GH, x0: 0, y0: 0, cs: 1, km, Lx };
     // effective slope factor: dz/dx (m/m) per H-gradient, with the DEM-resolution scaling of slope (∝ res^-0.4)
     D.kz = clamp(4 * Math.pow(km, -0.6), 1.4, 8);
     D.dyn = opt.dyn;
     D.latSpan = (GH * km) / 111;
     D.phiC = clamp(Number.isFinite(opt.latDeg) ? opt.latDeg : 42, -75, 75); // −75° (75°S) … +75° (75°N)
     // relief scales with the land mass (a 100 km island rarely tops ~3 km)
-    D.hScale = { island: 0.62, archi: 0.72, bay: 0.72, coast: 0.62, strait: 0.62 }[D.type];
-    D.U0 = U0;
+    D.hScale = { island: 0.62, archi: 0.72, bay: 0.72, coast: 0.62, strait: 0.62, continent: 0.65 }[D.type];
+    D.U0 = U0; D.landR = U0.landR;
     return D;
+  }
+  // Eustatic correction (V3.2): plate uplift and trenches move the coast after the land threshold was set. If the
+  // land fraction left the type's target band D.landR, shift the lowlands toward the nearest band edge:
+  // h' = h − q·w(h), w(h) = 1 / (1 + (h/0.25)²) (lowlands move, summits barely), q = h_q / w(h_q) where h_q is the
+  // elevation quantile at the wanted fraction (|q| ≤ 0.3 keeps h' monotone in h). No band → nothing changes.
+  function seaLevelBand(D) {
+    if (!D.landR) return;
+    const H = D.H;
+    let land = 0;
+    for (let i = 0; i < N; i++) if (H[i] > 0) land++;
+    const f = land / N, want = clamp(f, D.landR[0], D.landR[1]);
+    if (Math.abs(want - f) < 0.005) return;
+    const sorted = Float32Array.from(H).sort(), hq = sorted[clamp(Math.floor(N * (1 - want)), 0, N - 1)];
+    const w = (h) => 1 / (1 + (h / 0.25) ** 2), q = clamp(hq / w(hq), -0.3, 0.3);
+    for (let i = 0; i < N; i++) H[i] -= q * w(H[i]);
   }
   const refreshLand = (D) => {
     D.land = new Uint8Array(N);
@@ -2795,6 +2927,7 @@
     tectonics(D, opt);
     mark('L1 tectonics');
     erode(D.H, D.seed, opt.dyn, D.R);
+    seaLevelBand(D);
     mark('L1 erosion');
     refreshLand(D);
     D.lake = new Uint8Array(N);
@@ -3156,7 +3289,7 @@
      (index m·N + i), climate-grid fields month-major with u / v planes (index (2m + k)·NC + c). Units: m, °C, mm,
      m/s (v = +y, i.e. toward the bottom of the map), km². Built once per generation (≈ 20 ms). */
   const WT = { LAND: 0, SEA: 1, LAKE: 2, SALT: 3, LAGOON: 4, RIVER: 5 };
-  const TTYPE_JP = { island: '孤島', archi: '群島', bay: '半島・湾', coast: '大陸沿岸', strait: '海峡' };
+  const TTYPE_JP = { island: '孤島', archi: '群島', bay: '半島・湾', coast: '大陸沿岸', strait: '海峡', continent: '大陸' };
   const SOIL_JP = ['肥沃土', '砂礫', '裸岩', '火山性'];
   const PFT_JP = ['常緑広葉樹', '落葉広葉樹', '針葉樹', '草本', '低木・ツンドラ', '湿地植生'];
   function toContract(D) {
@@ -3211,5 +3344,5 @@
     return A;
   }
 
-  Lab.MapSim = { GW, GH, N, CF, CW, CH, NC: CN, ZU, ZTOP, STRIDE, MONTHS, ANNUAL, MJP, MSEASON, B, BIOMES, BT, BT_JP, WT, TTYPE_JP, TTYPES, SOIL_JP, PFT_JP, LMAP, generate, toContract, detail, detailGen, appearance, windAt, currentAt, samp, cubic, slopeDeg, petM, latAt, latAtXY, sHemi, corF, betaOf, blur };
+  Lab.MapSim = { GW, GH, N, CF, CW, CH, NC: CN, ZU, ZTOP, STRIDE, MONTHS, ANNUAL, MJP, MSEASON, B, BIOMES, BT, BT_JP, WT, TTYPE_JP, TTYPES, SOIL_JP, PFT_JP, LMAP, L0_space, generate, toContract, detail, detailGen, appearance, windAt, currentAt, samp, cubic, slopeDeg, petM, latAt, latAtXY, sHemi, corF, betaOf, blur };
 })();

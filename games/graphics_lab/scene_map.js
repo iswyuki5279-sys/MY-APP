@@ -19,7 +19,7 @@
   const sans = 'system-ui,-apple-system,"Hiragino Sans","Noto Sans JP",sans-serif';
   const st = {
     style: 'aerial', month: 6, base: 'none', baseAlpha: 0.72, vec: {}, abstr: 0.25, relief: 1, seaDepth: true, seaClear: true, vres: 'mid', tags: true,
-    terrain: 'random', dyn: 0.5, lat: 42, edit: false, play: false, panel: true, tab: 'view', ringMin: false, sheet: 'c', drawer: false,
+    terrains: ['island', 'archi', 'bay', 'coast', 'strait', 'continent'], dyn: 0.5, lat: 42, edit: false, play: false, panel: true, tab: 'view', ringMin: false, sheet: 'c', drawer: false,
   };
   const isAer = () => st.style === 'aerial', isOld = () => st.style === 'old', isHex = () => st.style === 'hex';
   const mi = () => st.month; // 0..11, 12 = annual
@@ -59,13 +59,13 @@
     { id: 'danger', label: '危険操作', enabled: true, build: buildToolDanger },
     { id: 'measure', label: '計測・出力', enabled: false, build: null }, // reserved
   ];
-  // terrain types: the five of ver 3.0; 'continent' stays as a reserved slot for V3.2 (hidden, enabled:false)
+  // terrain types (V3.2: six, chosen with checkboxes; the seed picks one of the checked types)
   const TERRAIN_REGISTRY = [
-    { id: 'random', label: 'ランダム', enabled: true }, { id: 'island', label: '孤島', enabled: true }, { id: 'archi', label: '群島', enabled: true },
-    { id: 'bay', label: '半島・湾', enabled: true }, { id: 'coast', label: '大陸沿岸', enabled: true }, { id: 'strait', label: '海峡', enabled: true },
-    { id: 'continent', label: '大陸', enabled: false }, // V3.2
+    { id: 'island', label: '孤島', km: '90〜120 km', enabled: true }, { id: 'archi', label: '群島', km: '300〜500 km', enabled: true },
+    { id: 'bay', label: '半島・湾', km: '300〜500 km', enabled: true }, { id: 'coast', label: '大陸沿岸', km: '1200〜1800 km', enabled: true },
+    { id: 'strait', label: '海峡', km: '1200〜1800 km', enabled: true }, { id: 'continent', label: '大陸', km: '3000〜6000 km', enabled: true },
   ];
-  const TERRAINS = TERRAIN_REGISTRY.filter((t) => t.enabled).map((t) => [t.id, t.label]);
+  const TERRAINS = TERRAIN_REGISTRY.filter((t) => t.enabled);
 
   /* ---------------- shared state ---------------- */
   let host, root, cv2, c2, glcv, gl = null, vw = 0, vh = 0, dpr = 1, mode = 'pc';
@@ -144,7 +144,7 @@
   function regenerate(keepView) {
     cancelDetail();
     const t0 = performance.now();
-    D = S.generate(seedNow, { terrain: st.terrain, dyn: st.dyn, latDeg: st.lat });
+    D = S.generate(seedNow, { terrain: st.terrains.slice(), dyn: st.dyn, latDeg: st.lat });
     A = S.toContract(D);
     A.genMs = performance.now() - t0;
     if (!keepView) { view.z = 1; view.x = view.y = 0; }
@@ -366,9 +366,31 @@
   }
   function buildGenNature(box) {
     const r = el('div', 'mp-row', null, box);
-    lbl('地形タイプ', '実寸の目安：孤島 90〜120 km／群島・半島 300〜500 km／海峡・大陸沿岸 1200〜1800 km。図幅の外側にも同じシードの地形（外洋・隣接陸地）を仮想的に続けて気流・海流を計算します。', el('div', 'mp-rhead', null, r));
-    const sel = el('div', 'mp-terr', null, r);
-    mkSeg(TERRAINS, () => st.terrain, (v) => { st.terrain = v; syncUI(); regenKeepSeed(); }, sel, 'mp-wrap');
+    lbl('地形タイプ', 'チェックした種類の中から、シードが 1 つを選んで生成します（すべてチェック＝6 種からランダム、1 つだけ＝その種類に固定）。少なくとも 1 つは選択が必要です。実寸の目安：孤島 90〜120 km／群島・半島・湾 300〜500 km／大陸沿岸・海峡 1200〜1800 km／大陸 3000〜6000 km（独立大陸 80 %・亜大陸 20 %）。図幅の外側にも同じシードの地形（外洋・隣接陸地）を仮想的に続けて気流・海流を計算します。', el('div', 'mp-rhead', null, r));
+    const sel = el('div', 'mp-terr mp-chk6', null, r), boxes = [];
+    let regenT = 0;
+    const hint = el('div', 'mp-chkhint', null, r);
+    const changed = () => { syncUI(); clearTimeout(regenT); regenT = setTimeout(regenKeepSeed, 650); }; // several boxes can be toggled first
+    for (const T of TERRAINS) {
+      const lab = el('label', 'mp-chk', null, sel), cb = el('input', null, null, lab);
+      cb.type = 'checkbox'; cb.value = T.id;
+      el('span', null, T.label, lab); el('small', null, T.km, lab);
+      cb.onchange = () => {
+        const on = st.terrains.includes(T.id);
+        if (on && st.terrains.length === 1) { cb.checked = true; hint.textContent = '少なくとも 1 種類は選択してください'; return; }
+        st.terrains = TERRAINS.map((x) => x.id).filter((id) => (id === T.id ? !on : st.terrains.includes(id)));
+        hint.textContent = '';
+        changed();
+      };
+      boxes.push([T.id, cb, lab]);
+    }
+    const all = el('button', 'mp-chkall', 'すべて選択', r);
+    all.type = 'button';
+    all.onclick = () => { if (st.terrains.length === TERRAINS.length) return; st.terrains = TERRAINS.map((x) => x.id); hint.textContent = ''; changed(); };
+    syncers.push(() => {
+      for (const [id, cb, lab] of boxes) { cb.checked = st.terrains.includes(id); lab.classList.toggle('on', cb.checked); lab.classList.toggle('cur', !!D && D.type === id); }
+      all.disabled = st.terrains.length === TERRAINS.length;
+    });
     mkRange({ label: 'ダイナミック地形', tip: '0.00〜1.00。高いほど標高の分散が大きく、高峰はより高く、低地はより低く広くなります（起伏のコントラスト）。台地・盆地が現れやすくなります。', min: 0, max: 1, step: 0.05, get: () => st.dyn, fmt: (v) => v.toFixed(2), change: (v) => { st.dyn = v; regenKeepSeed(); } }, box);
     mkRange({
       label: '中心緯度', tip: '南緯 75° 〜 北緯 75°（0° ＝ 赤道）。図の中心緯度を変え、季節風・海流・気温・植生を再計算します。南半球では季節が反転し（1 月＝夏）、低気圧は時計回り、エクマン輸送は風の左向きになります。', min: -75, max: 75, step: 1, get: () => st.lat,
@@ -3086,7 +3108,7 @@
     hexInfo = { cols, rows, totW, totH, HT, TY, S3, clear: st.seaClear };
     tagVer = -1;
     if (st.seaClear) buildClearSea(cols, rows, hv, HT, TY, data, nb);
-    sysEl.innerHTML = `<b>TERRAIN ANALYSIS OS</b> &nbsp;v3.1<br>SECTOR ${D.seed.toString(16).toUpperCase().padStart(8, '0')} · HEX ${cols}×${rows} · ${D.Lx} KM<br>ELEV MODEL PLATES+ISOSTASY+DINF+DELTARCM · LAT ${Math.abs(D.phiC).toFixed(1)}${D.phiC >= 0 ? 'N' : 'S'}<br>MONTH ${mi() < 12 ? String(mi() + 1).padStart(2, '0') : 'ANNUAL'} · SNOW CELLS MARKED · SEA ${st.seaClear ? 'CLEAR DIORAMA' : 'BATHYMETRY'}<br>MMB / SHIFT+DRAG: PAN FOCUS`;
+    sysEl.innerHTML = `<b>TERRAIN ANALYSIS OS</b> &nbsp;v3.2<br>SECTOR ${D.seed.toString(16).toUpperCase().padStart(8, '0')} · HEX ${cols}×${rows} · ${D.Lx} KM<br>ELEV MODEL PLATES+ISOSTASY+DINF+DELTARCM · LAT ${Math.abs(D.phiC).toFixed(1)}${D.phiC >= 0 ? 'N' : 'S'}<br>MONTH ${mi() < 12 ? String(mi() + 1).padStart(2, '0') : 'ANNUAL'} · SNOW CELLS MARKED · SEA ${st.seaClear ? 'CLEAR DIORAMA' : 'BATHYMETRY'}<br>MMB / SHIFT+DRAG: PAN FOCUS`;
   }
   // V3.1 clear sea: opaque columns (land / lakes / rivers / sea floor) from the common base, + transparent water columns
   function buildClearSea(cols, rows, hv, HT, TY, data, nb) {
