@@ -2652,21 +2652,27 @@
     t.fillRect(0, 0, trail.width, trail.height);
     t.globalCompositeOperation = 'source-over';
     t.lineCap = 'round';
-    const paths = [0, 1, 2, 3, 4, 5].map(() => new Path2D()); // wind | current: neutral, warm, strong warm, cold, strong cold
-    // wind: 2.6 cells/s per m/s. Currents are in relative units (p97 ≈ curMax), far slower than the wind, so their
-    // screen speed is set in px/s: the p97 current runs at 55 px/s (× z^0.25), weaker ones compressed by (s/curMax)^0.6
-    const pxC = rect.w / ww; // screen px per base cell
-    const spW = 2.6 / Math.pow(view.z, 0.75), spC = (55 * Math.pow(view.z, 0.25)) / pxC / curMax;
+    const paths = [0, 1, 2, 3, 4, 5, 6, 7].map(() => new Path2D()); // 0 wind ≥ 6 m/s | 1–5 current: neutral, warm, strong warm, cold, strong cold | 6 wind < 2, 7 wind 2–6
+    // DISPLAY coefficients only (the simulated fields are never changed): screen speed in CSS px/s, × z^0.25 when zoomed.
+    //   wind     v_px = VIS_W·|W|^0.75, at least VIS_WMIN for any |W| ≥ 0.05 m/s  (1 m/s → 16, 2 → 27, 8 → 90, 15 → 152)
+    //   current  v_px = VIS_C·(|C|/curMax)^0.6, at least VIS_CMIN for any |C| > 1 % of curMax  (curMax = p97 of the annual mean)
+    const VIS_W = 16, VIS_WMIN = 10, VIS_C = 55, VIS_CMIN = 14;
+    const pxC = rect.w / ww, zf = Math.pow(view.z, 0.25); // screen px per base cell; zoom factor
+    const dirSp = (u, v, s, px) => { const k = s > 1e-9 ? (px * zf) / pxC / s : 0; return [u * k, v * k]; }; // keep direction, set speed
     for (const p of particles) {
       if (p.dead || (p.k === 'curr' && !sea(p.x, p.y))) { spawn(p); continue; }
       let u, v, bucket = 0;
       const cur = p.k === 'curr';
       if (cur) {
         const r = S.currentAt(D, p.x, p.y, m);
-        const s = Math.hypot(r[0], r[1]) / curMax, g = s > 1e-4 ? Math.min(6, Math.pow(s, -0.4)) : 0;
-        u = r[0] * spC * g; v = r[1] * spC * g;
+        const s = Math.hypot(r[0], r[1]), q = s / curMax;
+        [u, v] = dirSp(r[0], r[1], s, q > 0.01 ? Math.max(VIS_CMIN, VIS_C * Math.pow(q, 0.6)) : 0);
         bucket = r[2] > 2 ? 3 : r[2] > 0.5 ? 2 : r[2] < -2 ? 5 : r[2] < -0.5 ? 4 : 1; // ΔT_sea of the month
-      } else { [u, v] = S.windAt(D, m, p.x, p.y); u *= spW; v *= spW; }
+      } else {
+        const w = S.windAt(D, m, p.x, p.y), s = Math.hypot(w[0], w[1]);
+        [u, v] = dirSp(w[0], w[1], s, s >= 0.05 ? Math.max(VIS_WMIN, VIS_W * Math.pow(s, 0.75)) : 0);
+        bucket = s < 2 ? 6 : s < 6 ? 7 : 0; // wind speed class → line weight
+      }
       const nx = p.x + u * dt, ny = p.y + v * dt;
       p.age += dt;
       if (p.age > p.life || nx < x0 || ny < y0 || nx > x0 + ww || ny > y0 + hh || (cur && !sea(nx, ny))) { spawn(p); continue; }
@@ -2682,8 +2688,11 @@
       p.x = nx; p.y = ny;
     }
     // wind: white streak over a thin dark under-stroke (readable over snow and desert)
-    t.lineWidth = 2.7 * dpr; t.strokeStyle = 'rgba(8,12,18,0.42)'; t.stroke(paths[0]);
-    t.lineWidth = 1.2 * dpr; t.strokeStyle = 'rgba(255,255,255,0.92)'; t.stroke(paths[0]);
+    // weight grows with speed: < 2 m/s 0.9 px (α 0.62), 2–6 m/s 1.2 px (α 0.8), ≥ 6 m/s 1.5 px (α 0.92)
+    for (const [j, w, a] of [[6, 0.9, 0.62], [7, 1.2, 0.8], [0, 1.5, 0.92]]) {
+      t.lineWidth = (w + 1.4) * dpr; t.strokeStyle = `rgba(8,12,18,${(0.46 * a).toFixed(2)})`; t.stroke(paths[j]);
+      t.lineWidth = w * dpr; t.strokeStyle = `rgba(255,255,255,${a})`; t.stroke(paths[j]);
+    }
     // currents: warm #ff9f43 → #ff5e3a, cold #00d2ff → #2e86de, neutral pale; 1.5–2.2 px
     const CC = [null, ['rgba(232,238,244,0.78)', 1.5], ['#ff9f43', 1.8], ['#ff5e3a', 2.2], ['#00d2ff', 1.8], ['#2e86de', 2.2]];
     for (let j = 1; j < 6; j++) { t.lineWidth = CC[j][1] * dpr; t.strokeStyle = CC[j][0]; t.stroke(paths[j]); }
