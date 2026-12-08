@@ -1,47 +1,49 @@
-/* EXPERIMENT 1 — 架空地図 ver 2.2 (renderer + UI).  Single source of truth: SIMULATION_SPEC_V2.md
-   Reads the one-way Layer 0–4 DAG produced by map_sim.js (Lab.MapSim.generate) and never writes it back.
-   Layer 6 renders it three ways that share one state (view, month, place names):
-     航空写真 — physical optical composite from soil_comp / pft_cover / phenology / snow / ice + Horn hillshade + haze,
-               rivers at true width W/(m/px), zoom LOD re-simulates the viewport (Catmull–Rom + D∞ tributaries + Layer 4);
-     古地図   — engraved chart (Douglas–Peucker + Chaikin abstraction, on-demand hi-res redraw);
-     3Dヘックス — WebGL instanced prisms, column height = max(z_topo, z_water).
-   UI (spec 2-2): one DOM for every breakpoint (PC inspector / tablet & landscape drawer / phone bottom sheet),
-   declarative registries for base layers, vector overlays, generation sections and tools (Layer 5 slots reserved). */
+/* EXPERIMENT 1 — 架空地図 ver 3.0 (Layer 6 renderer + UI).  Single source of truth: SIMULATION_SPEC_V3.md
+   Reads the one-way Layer 0–4 DAG produced by map_sim.js (Lab.MapSim.generate → D, toContract → A) and never
+   writes it back. Layer 6 renders it three ways that share one state (view, month, place names):
+     航空写真  — per-pixel satellite composite of the simulated surface (soil / herb / crown layers, phenology,
+                 snow, water, rivers at true width W/(m/px), braided reaches, deltas, estuaries, fog) with a
+                 tactical grid; zooming re-resolves the visible window on a finer grid (detailGen, sliced);
+     古地図    — engraved chart (Douglas–Peucker + Chaikin abstraction, on-demand hi-res redraw);
+     3Dヘックス — WebGL instanced prisms + bloom, column height = water-surface elevation Hs (lakes at z_lake).
+   UI: one DOM for every breakpoint (PC inspector / tablet & landscape drawer / phone bottom sheet), declarative
+   registries for base layers, vector overlays, generation sections and tools (Layer 5 slots reserved). */
 (function () {
   'use strict';
-  const { clamp, smooth, lerp, css, bilerp } = Lab;
-  const S = Lab.MapSim, { GW, GH, N, CF, Wc, Hc, NC, WT, BIOME, PFT_JP, SOIL_JP, BT_JP, VTYPE_JP, TTYPE_JP } = S;
+  const { clamp, smooth, lerp, css, bilerp, hash2 } = Lab;
+  const S = Lab.MapSim, { GW, GH, N, CF, CW, CH, NC, STRIDE, B, BIOMES, MJP, MSEASON, WT, SOIL_JP, PFT_JP, BT_JP, TTYPE_JP } = S;
+  const Wc = CW, Hc = CH;
   const MJ = ['1月', '2月', '3月', '4月', '5月', '6月', '7月', '8月', '9月', '10月', '11月', '12月'];
-  const ZMAX = 48;
+  const ZMAX = 32;
   const serif = '"Palatino Linotype","Book Antiqua",Palatino,Georgia,"Times New Roman",serif';
   const sans = 'system-ui,-apple-system,"Hiragino Sans","Noto Sans JP",sans-serif';
   const st = {
     style: 'aerial', month: 6, base: 'none', baseAlpha: 0.72, vec: {}, abstr: 0.25, relief: 1, seaDepth: true, vres: 'mid', tags: true,
-    terrain: 'random', dyn: 0.5, lat: 38, edit: false, play: false, panel: true, tab: 'view', ringMin: false, sheet: 'c', drawer: false,
+    terrain: 'random', dyn: 0.5, lat: 42, edit: false, play: false, panel: true, tab: 'view', ringMin: false, sheet: 'c', drawer: false,
   };
   const isAer = () => st.style === 'aerial', isOld = () => st.style === 'old', isHex = () => st.style === 'hex';
   const mi = () => st.month; // 0..11, 12 = annual
-  const seasonOf = (m) => { if (m >= 12) return '年'; const mm = W && W.lat < 0 ? (m + 6) % 12 : m; return ['冬', '冬', '春', '春', '春', '夏', '夏', '夏', '秋', '秋', '秋', '冬'][mm]; };
+  const seasonOf = (m) => (m >= 12 ? '年' : ['春', '夏', '秋', '冬'][MSEASON[m]]);
   const monthLabel = (m) => (m >= 12 ? '年平均' : `${MJ[m]} · ${seasonOf(m)}`);
 
-  /* ---------------- declarative registries (spec 2-2 §1.3) — Layer 5 entries reserved with enabled:false ---------------- */
+  /* ---------------- declarative registries — Layer 5 entries reserved with enabled:false ---------------- */
   const BASE_LAYER_REGISTRY = [
-    { id: 'none', label: 'なし', enabled: true },
-    { id: 'elev', label: '標高・水深', enabled: true, tip: '−7000〜+7200 m の陰影段彩。湖は湖面標高からの水深を青緑ランプで海と区別します。' },
-    { id: 'tect', label: '地殻応力', enabled: true, tip: '地殻応力 σ：圧縮（暖色）／引張（寒色）。明度は隆起速度 U。' },
+    { id: 'none', label: 'なし', enabled: true, tip: '重畳なし（航空写真そのもの）。' },
+    { id: 'elev', label: '標高・水深', enabled: true, tip: '−7000〜+7200 m の陰影段彩。白線＝海岸線 0 m、細線＝1000 m 毎の等高線・等深線と −200 m。湖は湖面標高からの水深を青緑で区別します。' },
+    { id: 'tect', label: '地殻応力', enabled: true, tip: '応力 σ：圧縮（赤）／引張（青）、プレートごとの淡い色味。' },
     { id: 'soil', label: '土壌組成', enabled: true, tip: '肥沃土・砂礫・裸岩・火山性の4組成を色の加法混合で表示（明度＝肥沃度）。' },
-    { id: 'temp', label: '気温', enabled: true, tip: '選択月（中央＝年平均）の気温。0 °C の凍結線を白線で強調。' },
-    { id: 'prec', label: '降水量', enabled: true, tip: '選択月の降水量（年平均選択時は年合計）。破線は雨陰域（周辺40 km平均の60 %未満）。' },
-    { id: 'sst', label: '海面水温', enabled: true, tip: '海域のみ：海面水温偏差 ΔT（暖流＝赤／寒流＝青）と沿岸湧昇域（シアンの斜線）。' },
-    { id: 'biome', label: 'バイオーム', enabled: true, tip: '代表バイオームによる生態区分の要約（航空写真はこの塗り分けを使わず物理合成）。' },
+    { id: 'temp', label: '気温', enabled: true, tip: '選択月（中央＝年平均）の気温。白破線＝0 °C 線（凍結線・雪線）、細線＝5 °C 毎。' },
+    { id: 'prec', label: '降水量', enabled: true, tip: '選択月の降水量（年平均選択時は年合計）。茶破線は雨陰（周辺約40 km平均の60 %未満）。' },
+    { id: 'sst', label: '海面水温', enabled: true, tip: '海域のみ：選択月の海面水温偏差 ΔT（暖流＝赤／寒流＝青）と沿岸湧昇域（シアンの斜線）。' },
+    { id: 'biome', label: 'バイオーム', enabled: true, tip: '代表バイオームによる生態区分。破線は乾燥指数 AI 0.2 / 0.5 / 0.65 の境界。' },
     { id: 'habit', label: '居住適性', enabled: false }, // Layer 5 (reserved)
   ];
   const VECTOR_OVERLAY_REGISTRY = [
     { id: 'wind', label: '気流', enabled: true, def: false, anim: true, styles: ['aerial'], tip: '選択月の局所気流（白い流線パーティクル）。' },
-    { id: 'curr', label: '海流', enabled: true, def: false, anim: true, styles: ['aerial'], tip: '流線関数Ψによる選択月の海流。暖流＝赤／寒流＝青。' },
-    { id: 'crust', label: '地殻・火山', enabled: true, def: false, styles: ['aerial'], tip: '収束▲・発散｜・横ずれ⇀の境界記号、断層（破線）、火山。' },
-    { id: 'contour', label: '等高線', enabled: true, def: false, styles: ['aerial'], tip: '海岸線 0 m、大陸棚 −200 m、陸上の主曲線。' },
-    { id: 'hydro', label: '水系・分水嶺', enabled: true, def: false, styles: ['aerial'], tip: 'Strahler 次数別の河道強調と主要流域の分水界。' },
+    { id: 'curr', label: '海流', enabled: true, def: false, anim: true, styles: ['aerial'], tip: '選択月の海流（西岸強化の暖流・寒流＋前月の風によるエクマン流）。暖流＝赤／寒流＝青の流線。' },
+    { id: 'crust', label: '地殻・火山', enabled: true, def: false, styles: ['aerial'], tip: '境界記号（赤▲収束・青｜発散・緑⇀横ずれ）、黒破線＝断層、火山（▲成層・◆楯状・◎カルデラ、赤＝活動的）。' },
+    { id: 'contour', label: '等高線', enabled: true, def: false, styles: ['aerial'], tip: '海岸線 0 m（白）、±1000 m 毎の等高線・等深線と −200 m（大陸棚外縁）。湖は湖面で平ら。' },
+    { id: 'hydro', label: '水系・分水嶺', enabled: true, def: false, styles: ['aerial'], tip: 'Strahler 次数別の河道強調と、D∞ 流向から求めた主要流域の分水界（破線）。' },
     { id: 'labels', label: '地名', enabled: true, def: true, styles: ['aerial', 'old'], tip: '共有の地名リスト（道具タブで編集）。' },
     { id: 'civ', label: '都市・交通', enabled: false, def: false, styles: ['aerial'] }, // Layer 5 (reserved)
   ];
@@ -55,28 +57,33 @@
     { id: 'danger', label: '危険操作', enabled: true, build: buildToolDanger },
     { id: 'measure', label: '計測・出力', enabled: false, build: null }, // reserved
   ];
-  const TERRAINS = [['random', 'ランダム'], ['island', '孤島'], ['archi', '群島'], ['bay', '半島・湾'], ['strait', '海峡'], ['coast', '大陸沿岸'], ['continent', '大陸']];
+  // terrain types: the five of ver 3.0; 'continent' stays as a reserved slot for V3.2 (hidden, enabled:false)
+  const TERRAIN_REGISTRY = [
+    { id: 'random', label: 'ランダム', enabled: true }, { id: 'island', label: '孤島', enabled: true }, { id: 'archi', label: '群島', enabled: true },
+    { id: 'bay', label: '半島・湾', enabled: true }, { id: 'coast', label: '大陸沿岸', enabled: true }, { id: 'strait', label: '海峡', enabled: true },
+    { id: 'continent', label: '大陸', enabled: false }, // V3.2
+  ];
+  const TERRAINS = TERRAIN_REGISTRY.filter((t) => t.enabled).map((t) => [t.id, t.label]);
 
   /* ---------------- shared state ---------------- */
   let host, root, cv2, c2, glcv, gl = null, vw = 0, vh = 0, dpr = 1, mode = 'pc';
-  let rect = { x: 0, y: 0, w: 1, h: 1 };
-  let W = null; // simulation result (read-only)
+  let rect = { x: 0, y: 0, w: 1, h: 1 }, k = 1; // k: device px per base cell for the full-map bakes
+  let D = null; // simulation layers (read-only)
+  let A = null; // UI data contract view of D (read-only)
   let seedNow = 0, needDraw = true, voxDirty = true;
   let places = [], placesVer = 0, selPlace = null, pin = null;
   const view = { z: 1, x: 0, y: 0 };
   const ui = {}; // DOM references
-  const kmPerCell = () => (W ? W.gridMeta.dx_m / 1000 : 1);
-  const latAtY = (y) => (W ? (W.lat_y[clamp(Math.round(y / CF) + W.gridMeta.Py, 0, W.lat_y.length - 1)] * 180) / Math.PI : 0);
+  const kmPerCell = () => (D ? D.km : 1);
+  const latAtY = (y) => (D ? S.latAt(D, y) : 0);
   const fmtLat = (v) => `${Math.abs(v).toFixed(0)}°${v >= 0 ? 'N' : 'S'}`;
   const cellIdx = (x, y) => clamp(Math.round(y), 0, GH - 1) * GW + clamp(Math.round(x), 0, GW - 1);
-  const cIdx = (x, y) => clamp(Math.floor((y + 0.5) / CF), 0, Hc - 1) * Wc + clamp(Math.floor((x + 0.5) / CF), 0, Wc - 1);
-  const sampC = (a, off, x, y) => S.samp(a.subarray(off, off + NC), Wc, Hc, (x + 0.5) / CF - 0.5, (y + 0.5) / CF - 0.5);
   const wake = () => { needDraw = true; if (Lab.wake) Lab.wake(); };
   const animOn = () => isAer() && (st.vec.wind || st.vec.curr);
 
   const scene = {
-    id: 'map', tab: '架空地図', name: '架空地図シミュレーター ver 2.2', desc: '', controls: [], ownUI: true,
-    _dbg: () => ({ W, view, st, det, places, rect, mode }),
+    id: 'map', tab: '架空地図', name: '架空地図シミュレーター ver 3.0', desc: '', controls: [], ownUI: true,
+    _dbg: () => ({ D, A, view, st, det, places, rect, mode, runs: (FS) => riverRuns(FS || D, riverZ(FS || D), FS ? FS.x0 : 0, FS ? FS.y0 : 0, FS ? FS.w * FS.cs : GW, FS ? FS.h * FS.cs : GH) }),
     init(stage) {
       host = stage;
       cv2 = document.createElement('canvas');
@@ -91,7 +98,7 @@
       initPanZoom();
     },
     show() { root.style.display = ''; showStyle(); wake(); },
-    hide() { cv2.style.display = glcv.style.display = 'none'; root.style.display = 'none'; closeEditor(); hideChip(); },
+    hide() { cv2.style.display = glcv.style.display = 'none'; root.style.display = 'none'; if (hud) hud.style.display = 'none'; closeEditor(); hideChip(); },
     layout() {
       const w = innerWidth, h = innerHeight, d = Lab.dpr();
       const m = w >= 1024 ? 'pc' : w >= 768 ? 'tab' : h <= 500 ? 'land' : 'phone';
@@ -109,22 +116,23 @@
       const aw = vw - side - right, ah = vh - top - bottom;
       const s = Math.min(aw / GW, ah / GH);
       rect = { w: GW * s, h: GH * s, x: side + (aw - GW * s) / 2, y: top + (ah - GH * s) / 2 };
-      trails = null; vcv = null;
-      dropViewBakes();
-      return !!W;
+      const k2 = Math.min((rect.w * dpr * 1.15) / GW, 1900 / GW);
+      if (Math.abs(k2 - k) / k > 0.12) { k = k2; dropBakes(); }
+      trail = null; scr = null;
+      return !!D;
     },
     build(seed, reason) {
-      if (reason !== 'resize' || !W) { seedNow = seed; regenerate(false); }
-      else { ensureStyle(); }
+      if (reason !== 'resize' || !D) { seedNow = seed; regenerate(false); }
+      else { ensureStyle(); scheduleDetail(0); }
       wake();
     },
     set() {},
     onKey(e) { return onKey(e); },
-    sleeping() { return !isHex() && !animOn() && !st.play && !needDraw && !job && !detJob; },
+    sleeping() { return !isHex() && !animOn() && !st.play && !needDraw && !job && !bjob; },
     frame(t, dt) {
       if (st.play) autoplay(dt);
-      runJobs();
       if (isHex()) return drawHex(t, dt);
+      if (!runBase(10)) runJob(9);
       if (animOn()) { drawAnim(dt); return; }
       if (needDraw) draw2D();
     },
@@ -134,18 +142,20 @@
   function regenerate(keepView) {
     cancelDetail();
     const t0 = performance.now();
-    W = S.generate(seedNow, { terrain: st.terrain, dyn: st.dyn, lat: st.lat });
-    W.genMs = performance.now() - t0;
+    D = S.generate(seedNow, { terrain: st.terrain, dyn: st.dyn, latDeg: st.lat });
+    A = S.toContract(D);
+    A.genMs = performance.now() - t0;
     if (!keepView) { view.z = 1; view.x = view.y = 0; }
-    prepDerived();
+    TX = null;
     resetPlaces(true);
     pin = null; renderPin();
-    voxDirty = true; oldCache = null; oldHi = null; basinCache = null;
+    voxDirty = true; oldHi = null; basinCache = null; contourSet = null;
     dropBakes();
     ensureStyle();
+    scheduleDetail(0);
     particles = null;
     syncUI();
-    console.info('[map] generated', W.type, Math.round(W.gridMeta.L_map_km) + ' km', W.timing);
+    console.info('[map] generated', D.type, D.Lx + ' km', D.tect.style, Math.round(A.genMs) + ' ms', D.timing);
     wake();
   }
   function rebuildWith(seed) {
@@ -155,7 +165,7 @@
   }
   function regenKeepSeed() { Lab.busy(() => regenerate(true)); }
   function resetPlaces(silent) {
-    places = W ? W.names.map((p, i) => ({ ...p, id: i + 1 })) : [];
+    places = D ? D.places0.map((p, i) => ({ ...p, id: i + 1 })) : [];
     selPlace = null;
     placesVer++;
     needDraw = true;
@@ -339,7 +349,7 @@
     // 古地図: abstraction + hi-res redraw
     const O = (ui.vOld = el('div', 'mp-vgrp', null, sec));
     el('h4', null, '古地図', O);
-    mkRange({ label: '抽象度', tip: '精密な測量図 ↔ あいまいな古航海図。Douglas–Peucker 簡略化＋Chaikin 平滑化。小島・支流・細かな等高線が省かれます。', min: 0, max: 1, step: 0.05, get: () => st.abstr, fmt: (v) => (v < 0.3 ? '精密' : v < 0.65 ? '標準' : 'あいまい') + ' ' + v.toFixed(2), change: (v) => { st.abstr = v; oldCache = null; oldHi = null; Lab.busy(() => { ensureStyle(); wake(); }); } }, O);
+    mkRange({ label: '抽象度', tip: '精密な測量図 ↔ あいまいな古航海図。Douglas–Peucker 簡略化＋Chaikin 平滑化。小島・支流・細かな等高線が省かれます。', min: 0, max: 1, step: 0.05, get: () => st.abstr, fmt: (v) => (v < 0.3 ? '精密' : v < 0.65 ? '標準' : 'あいまい') + ' ' + v.toFixed(2), change: (v) => { st.abstr = v; oldHi = null; Lab.busy(() => { ensureStyle(); wake(); }); } }, O);
     const hb = el('button', 'mp-btn', '◇ 高精細再描画', O); hb.type = 'button'; hb.onclick = () => oldHiRes();
     el('p', 'mp-note', '拡大中の範囲だけ、現在の倍率でベクター線を引き直します。', O);
     // 3Dヘックス
@@ -354,13 +364,13 @@
   }
   function buildGenNature(box) {
     const r = el('div', 'mp-row', null, box);
-    lbl('地形タイプ', '実寸の目安：孤島 90〜120 km／群島・半島 300〜500 km／海峡・大陸沿岸 1200〜1800 km／大陸 3000〜6000 km。', el('div', 'mp-rhead', null, r));
+    lbl('地形タイプ', '実寸の目安：孤島 90〜120 km／群島・半島 300〜500 km／海峡・大陸沿岸 1200〜1800 km。図幅の外側にも同じシードの地形（外洋・隣接陸地）を仮想的に続けて気流・海流を計算します。', el('div', 'mp-rhead', null, r));
     const sel = el('div', 'mp-terr', null, r);
     mkSeg(TERRAINS, () => st.terrain, (v) => { st.terrain = v; syncUI(); regenKeepSeed(); }, sel, 'mp-wrap');
-    mkRange({ label: 'ダイナミック地形', tip: '0.00〜1.00。高いほど起伏の分散が大きく、高峰はより高く、低地はより低く広くなります。', min: 0, max: 1, step: 0.05, get: () => st.dyn, fmt: (v) => v.toFixed(2), change: (v) => { st.dyn = v; regenKeepSeed(); } }, box);
+    mkRange({ label: 'ダイナミック地形', tip: '0.00〜1.00。高いほど標高の分散が大きく、高峰はより高く、低地はより低く広くなります（起伏のコントラスト）。台地・盆地が現れやすくなります。', min: 0, max: 1, step: 0.05, get: () => st.dyn, fmt: (v) => v.toFixed(2), change: (v) => { st.dyn = v; regenKeepSeed(); } }, box);
     mkRange({
-      label: '中心緯度', tip: '図の中心緯度。季節風・海流・気温・植生・積雪を再計算します（南半球は季節が反転）。', min: -60, max: 70, step: 1, get: () => st.lat,
-      fmt: (v) => { const span = W ? W.gridMeta.Ly_km / 111.32 / 2 : 0; return `${fmtLat(v)}${span ? `（南北 ±${span.toFixed(span < 1 ? 2 : 1)}°）` : ''}`; },
+      label: '中心緯度', tip: '低緯度（熱帯）↔ 中緯度（温帯）↔ 高緯度（亜寒帯）。図の中心緯度を変え、季節風・海流・気温・植生を再計算します。', min: 8, max: 90, step: 1, get: () => st.lat,
+      fmt: (v) => { const span = D ? D.latSpan / 2 : 0; return `${fmtLat(v)}${span ? `（南北 ±${span.toFixed(span < 1 ? 2 : 1)}°）` : ''}`; },
       change: (v) => { st.lat = v; regenKeepSeed(); },
     }, box);
   }
@@ -383,22 +393,34 @@
     st.style = s;
     closeEditor(); hideChip();
     showStyle();
+    trailClear = true; particles = null;
+    const need = isHex() ? voxDirty : !cache[baseKey()];
+    if (need) Lab.busy(() => { ensureStyle(); scheduleDetail(0); wake(); }); else { ensureStyle(); scheduleDetail(0); }
     syncUI();
     wake();
   }
-  function setBase(id) { st.base = id; ovCache = null; syncUI(); wake(); }
+  function setBase(id) {
+    st.base = id; trailClear = true;
+    if (isAer() && id !== 'none' && OV_RASTER[id] && !cache[ovKey()]) Lab.busy(() => { ensureStyle(); scheduleDetail(0); wake(); });
+    else { ensureStyle(); scheduleDetail(0); }
+    syncUI(); wake();
+  }
   function onVec(id) {
     syncUI();
-    if (id === 'wind' || id === 'curr') { particles = null; trails = null; }
+    if (id === 'wind' || id === 'curr') { particles = null; trailClear = true; }
     if (id === 'labels') tagVer = -1;
     wake();
   }
   function setMonth(m) {
     if (m === st.month) return;
     st.month = m;
-    voxDirty = true; ovCache = null; particles = null; trails = null;
-    if (isAer()) rebakeAerialMonth();
-    if (isHex()) ensureStyle();
+    voxDirty = true; particles = null; trailClear = true;
+    if (isAer()) {
+      // another month already on screen → sliced bake (UI stays live); the very first bake blocks once
+      const quick = Object.keys(cache).some((q) => q.startsWith('aerial'));
+      if (!quick && !cache[baseKey()]) Lab.busy(() => { ensureStyle(); wake(); }); else ensureStyle();
+      scheduleDetail(0);
+    } else if (isHex()) Lab.busy(ensureStyle);
     if (pin) renderPin();
     syncUI();
     wake();
@@ -423,14 +445,20 @@
     setMonth(st.month >= 11 ? 0 : st.month + 1);
   }
   function updateStatus() {
-    if (!W || !ui.status) return;
-    const G = W.gridMeta;
+    if (!A || !ui.status) return;
+    const G = A.gridMeta;
     const den = (G.L_map_km * 1e6) / (view.z * rect.w * 0.2646); // mm on screen (96 dpi)
     const p = Math.pow(10, Math.floor(Math.log10(den)) - 1);
     const sc = Math.round(den / p) * p;
     const scs = mode === 'phone' ? (sc >= 1e6 ? (sc / 1e6).toFixed(1) + 'M' : Math.round(sc / 1e3) + 'k') : sc.toLocaleString('en-US');
-    const typ = TTYPE_JP[W.type] || W.type;
-    ui.status.textContent = isHex() ? `${fmtLat(W.lat)} · ${Math.round(G.L_map_km)} km · ${typ}` : `1:${scs} · ${fmtLat(W.lat)} · ${Math.round(G.L_map_km)} km · ${typ}`;
+    const typ = TTYPE_JP[A.type] || A.type;
+    let busy = '';
+    if (bjob) busy = '季節を再ベイク中…';
+    else if (job) busy = detStatus === 'SIMULATING' ? '細密グリッド再計算中…' : detStatus === 'OLDHI' ? '高精細再描画中…' : '再ベイク中…';
+    else if (isAer() && det && det.FS && view.z >= 1.5) busy = `細密 ${(det.FS.cs * D.km * 1000).toFixed(0)} m/格子`;
+    else if (isOld() && oldHi && oldHi.z > view.z * 0.7 && oldHi.z < view.z * 1.5) busy = '高精細';
+    ui.status.textContent = (isHex() ? `${fmtLat(A.lat)} · ${Math.round(G.L_map_km)} km · ${typ}` : `1:${scs} · ${fmtLat(A.lat)} · ${Math.round(G.L_map_km)} km · ${typ}`) + (busy && mode !== 'phone' ? ` · ${busy}` : '');
+    ui.status.classList.toggle('busy', !!(job || bjob));
     ui.zLbl.textContent = '×' + view.z.toFixed(view.z < 10 ? 1 : 0);
   }
 
@@ -551,7 +579,7 @@
       ctr.setAttribute('stroke', m >= 12 ? '#22d3ee' : 'rgba(148,163,184,0.3)');
       ctr.setAttribute('stroke-width', m >= 12 ? 2 : 1);
       t1.textContent = m >= 12 ? '年平均' : MJ[m];
-      t2.textContent = m >= 12 ? '中央で月へ' : seasonOf(m) + (W ? ' · ' + fmtLat(W.lat) : '');
+      t2.textContent = m >= 12 ? '中央で月へ' : seasonOf(m) + (A ? ' · ' + fmtLat(A.lat) : '');
     };
     const commit = (m, now) => {
       shown = m; upd();
@@ -589,7 +617,7 @@
     const m = 1 - 1 / view.z;
     view.x = clamp(view.x, 0, m);
     view.y = clamp(view.y, 0, m);
-    trails = null;
+    trailClear = true; needDraw = true;
     updateStatus();
     scheduleDetail();
     wake();
@@ -609,7 +637,7 @@
   const toCell = (sx, sy) => [((sx - rect.x) / rect.w / view.z + view.x) * GW - 0.5, ((sy - rect.y) / rect.h / view.z + view.y) * GH - 0.5];
   const inRect = (sx, sy) => sx >= rect.x && sy >= rect.y && sx <= rect.x + rect.w && sy <= rect.y + rect.h;
   const pxPerCell = () => (rect.w / GW) * view.z; // CSS px per base cell
-  const mPerPx = () => (W ? W.gridMeta.dx_m / pxPerCell() : 1);
+  const mPerPx = () => (D ? (D.km * 1000) / pxPerCell() : 1);
 
   function initPanZoom() {
     const ptrs = new Map();
@@ -677,7 +705,7 @@
       const now = performance.now();
       if (e.pointerType !== 'mouse' && now - lastTap < 300) { lastTap = 0; zoomAt(e.clientX, e.clientY, 2); return; }
       lastTap = now;
-      if (inRect(e.clientX, e.clientY) && W) { const [x, y] = toCell(e.clientX, e.clientY); setPin(clamp(x, 0, GW - 1), clamp(y, 0, GH - 1)); }
+      if (inRect(e.clientX, e.clientY) && D) { const [x, y] = toCell(e.clientX, e.clientY); setPin(clamp(x, 0, GW - 1), clamp(y, 0, GH - 1)); }
     };
     cv2.addEventListener('pointerup', up);
     cv2.addEventListener('pointercancel', up);
@@ -713,59 +741,71 @@
 
   /* ======================= point details: hover chip & pinned card (Details-on-Demand) ======================= */
   function hideChip() { if (ui.chip) ui.chip.style.display = 'none'; }
-  // a sample point: base fields, or the zoom-detail grid where it covers the point
+  const DIRS = ['北', '北北東', '北東', '東北東', '東', '東南東', '南東', '南南東', '南', '南南西', '南西', '西南西', '西', '西北西', '北西', '北北西'];
+  // a sample point: base fields (the UI contract A), refined by the zoom-detail grid where it covers the point
   function probe(x, y) {
     const m = mi(), bi = cellIdx(x, y);
-    let F = null, fx = 0, fy = 0;
-    if (det && det.D && view.z >= 1.5) {
-      const D = det.D, ux = (x + 0.5 - D.rx0) / D.cs - 0.5, uy = (y + 0.5 - D.ry0) / D.cs - 0.5;
-      if (ux >= 0 && uy >= 0 && ux <= D.w - 1 && uy <= D.h - 1) { F = D; fx = ux; fy = uy; }
-    }
     const P = { x, y, bi, m };
-    if (F) {
-      const fi = clamp(Math.round(fy), 0, F.h - 1) * F.w + clamp(Math.round(fx), 0, F.w - 1), n = F.w * F.h;
-      P.wt = F.water_type[fi]; P.z = S.samp(F.z_topo, F.w, F.h, fx, fy); P.zw = F.z_water[fi];
-      P.T = m < 12 ? F.temp_m[m * n + fi] : avg12(F.temp_m, n, fi); P.P = m < 12 ? F.precip_m[m * n + fi] : sum12(F.precip_m, n, fi);
-      P.biome = F.biome_id[fi]; P.AI = F.aridity_AI[fi];
-      P.soil = [0, 1, 2, 3].map((k) => F.soil_comp[k * n + fi]); P.pft = [0, 1, 2, 3, 4, 5].map((k) => F.pft_cover[k * n + fi]);
-      P.Tm = []; P.Pm = []; P.Sw = [];
-      for (let k = 0; k < 12; k++) { P.Tm.push(F.temp_m[k * n + fi]); P.Pm.push(F.precip_m[k * n + fi]); P.Sw.push(F.snow_swe_m[k * n + fi]); }
-      P.lake = F.lakeF[fi];
-    } else {
-      P.wt = W.water_type[bi]; P.z = S.samp(W.z_topo, GW, GH, x, y); P.zw = W.z_water[bi];
-      P.T = S.tempAt(W, bi, m); P.P = S.precAt(W, bi, m);
-      P.biome = W.biome_id[bi]; P.AI = W.aridity_AI[bi];
-      P.soil = [0, 1, 2, 3].map((k) => W.soil_comp[k * N + bi]); P.pft = [0, 1, 2, 3, 4, 5].map((k) => W.pft_cover[k * N + bi]);
-      P.Tm = []; P.Pm = []; P.Sw = [];
-      for (let k = 0; k < 12; k++) { P.Tm.push(W.temp_m[k * N + bi]); P.Pm.push(W.precip_m[k * N + bi]); P.Sw.push(W.snow_swe_m[k * N + bi]); }
-      P.lake = W.lakeId[bi];
+    P.wt = A.water_type[bi]; P.z = S.samp(A.z_topo, GW, GH, x, y); P.zw = A.z_water[bi];
+    P.Tm = []; P.Pm = []; P.Sw = [];
+    for (let q = 0; q < 12; q++) { P.Tm.push(A.temp_m[q * N + bi]); P.Pm.push(A.precip_m[q * N + bi]); P.Sw.push(A.snow_swe_m[q * N + bi]); }
+    P.T = m < 12 ? S.samp(D.Ts[m], GW, GH, x, y) : S.samp(D.Tann, GW, GH, x, y);
+    P.P = m < 12 ? S.samp(D.Ps[m], GW, GH, x, y) : S.samp(D.Pann, GW, GH, x, y);
+    P.slope = S.slopeDeg(S.samp(D.GX, GW, GH, x, y), S.samp(D.GY, GW, GH, x, y), D.kz);
+    P.biome = A.biome_id[bi]; P.AI = m < 12 ? monthAI(D, m, bi) : A.aridity_AI[bi]; P.Sm = D.S[bi];
+    P.soil = [0, 1, 2, 3].map((q) => A.soil_comp[q * N + bi]); P.pft = [0, 1, 2, 3, 4, 5].map((q) => A.pft_cover[q * N + bi]);
+    if (det && det.FS && view.z >= 1.5) {
+      const F = det.FS, ux = (x + 0.5 - F.x0) / F.cs - 0.5, uy = (y + 0.5 - F.y0) / F.cs - 0.5;
+      if (ux >= 0 && uy >= 0 && ux <= F.w - 1 && uy <= F.h - 1) {
+        const fi = clamp(Math.round(uy), 0, F.h - 1) * F.w + clamp(Math.round(ux), 0, F.w - 1), sp = (a) => S.samp(a, F.w, F.h, ux, uy);
+        const land = F.H[fi] > 0, lake = F.lakeF[fi] > 0.5;
+        P.z = sp(F.H) * S.ZU;
+        if (lake && F.zl[fi] > 0) { P.wt = A.water_type[bi] === WT.SALT || A.water_type[bi] === WT.LAGOON ? A.water_type[bi] : WT.LAKE; P.zw = F.zl[fi] * S.ZU; P.z = P.zw + F.H[fi] * S.ZU; }
+        else if (!land) { P.wt = lake ? WT.LAKE : WT.SEA; P.zw = 0; }
+        else if (P.wt === WT.SEA || P.wt === WT.LAKE) P.wt = WT.LAND;
+        P.T = m < 12 ? sp(F.Ts[m]) : sp(F.Tann); P.P = m < 12 ? sp(F.Ps[m]) : sp(F.Pann);
+        P.slope = S.slopeDeg(sp(F.GX), sp(F.GY), F.kz);
+        if (land) { P.biome = F.bio[fi]; P.AI = m < 12 ? monthAI(F, m, fi) : F.AI[fi]; P.Sm = F.S[fi]; P.soil = [F.soilF[fi], F.soilC[fi], F.soilR[fi], F.soilV[fi]]; }
+      }
     }
     return P;
   }
-  const avg12 = (a, n, i) => { let s = 0; for (let k = 0; k < 12; k++) s += a[k * n + i]; return s / 12; };
-  const sum12 = (a, n, i) => { let s = 0; for (let k = 0; k < 12; k++) s += a[k * n + i]; return s; };
   const isLakeT = (t) => t === WT.LAKE || t === WT.SALT;
   function elevText(P) {
     if (isLakeT(P.wt) || P.wt === WT.LAGOON) {
-      const zl = P.zw, dep = Math.max(0, zl - P.z), nm = P.wt === WT.SALT ? '塩湖' : P.wt === WT.LAGOON ? '潟湖' : '湖';
-      return `${nm}：湖面標高 ${zl.toFixed(0)} m・水深 ${dep.toFixed(0)} m`;
+      const nm = P.wt === WT.SALT ? '塩湖' : P.wt === WT.LAGOON ? '潟湖' : '湖';
+      if (P.zw > 0.5) return `${nm}：湖面標高 ${P.zw.toFixed(0)} m・水深 ${Math.max(0, P.zw - P.z).toFixed(0)} m（湖底 ${P.z.toFixed(0)} m）`;
+      return `${nm}：水深 ${Math.max(0, -P.z).toFixed(0)} m（湖面 0 m）`;
     }
     if (P.wt === WT.SEA) return `水深 ${Math.max(0, -P.z).toFixed(0)} m`;
-    if (P.wt === WT.RIVER) return `河道：水面 ${Math.max(0, P.zw).toFixed(0)} m・水深 ${Math.max(0, P.zw - P.z).toFixed(1)} m`;
-    return `標高 ${Math.max(0, P.z).toFixed(0)} m`;
+    return `標高 ${Math.max(0, P.z).toFixed(0)} m・傾斜 ${P.slope.toFixed(1)}°`;
   }
   const kmXY = (x, y) => `${((x + 0.5) * kmPerCell()).toFixed(1)} km E, ${((y + 0.5) * kmPerCell()).toFixed(1)} km S`;
+  const bioName = (P) => (P.wt === WT.SEA ? '海' : isLakeT(P.wt) || P.wt === WT.LAGOON ? (P.wt === WT.SALT ? '塩湖' : P.wt === WT.LAGOON ? '潟湖' : '湖') : BIOMES[P.biome] ? BIOMES[P.biome].name : '—');
+  function windText(x, y, m) {
+    const [u, v] = S.windAt(D, m, x, y), wsp = Math.hypot(u, v);
+    const from = (Math.atan2(-u, v) * 180) / Math.PI; // direction the wind blows FROM (north = up)
+    return `風 ${DIRS[Math.round((((from % 360) + 360) % 360) / 22.5) % 16]}の風 ${wsp.toFixed(1)} m/s`;
+  }
+  function seaText(x, y, m) {
+    const [cu, cv, dts] = S.currentAt(D, x, y, m);
+    return `海流 ${(Math.hypot(cu, cv) * 100).toFixed(0)} cm/s・海面水温偏差 ${dts >= 0 ? '+' : ''}${dts.toFixed(1)} °C`;
+  }
   function hover(e) {
-    if (isHex() || !W || !inRect(e.clientX, e.clientY) || edit) { hideChip(); return; }
+    if (isHex() || !D || !inRect(e.clientX, e.clientY) || edit) { hideChip(); return; }
     if (editOn()) { cv2.style.cursor = hitPlace(e.clientX, e.clientY) ? 'move' : 'crosshair'; hideChip(); return; }
-    const [x, y] = toCell(e.clientX, e.clientY);
-    const P = probe(clamp(x, 0, GW - 1), clamp(y, 0, GH - 1));
-    const notes = terrainNotes(P.x, P.y, P);
-    let h = `<div class="c1">${fmtLat(latAtY(P.y))} · ${kmXY(P.x, P.y)}</div>`;
-    h += `<b>${elevText(P)}</b><br>`;
-    h += `${monthLabel(P.m)}：${P.T.toFixed(1)} °C・${P.P.toFixed(0)} mm/${P.m < 12 ? '月' : '年'}<br>`;
-    h += `<span class="c2">${BIOME[P.biome] ? BIOME[P.biome].name : '—'}</span>`;
+    const [x0, y0] = toCell(e.clientX, e.clientY), x = clamp(x0, 0, GW - 1), y = clamp(y0, 0, GH - 1);
+    const P = probe(x, y), m = P.m;
+    const notes = terrainNotes(x, y, m);
+    let h = `<div class="c1">${fmtLat(latAtY(y))} · ${kmXY(x, y)}</div>`;
+    h += `<b>${bioName(P)}</b><br>${elevText(P)}<br>`;
+    h += `気温 ${P.T.toFixed(1)} °C・降水量 ${P.P.toFixed(0)} mm/${m < 12 ? '月' : '年'}（${MJP[m]}）<br>`;
+    if (P.wt === WT.LAND || P.wt === WT.RIVER) h += `乾燥指数 AI ${Math.min(P.AI, 99).toFixed(2)}・土壌水分 S ${P.Sm.toFixed(0)}<br>`;
+    h += windText(x, y, m) + '<br>';
+    if (P.wt === WT.SEA) h += seaText(x, y, m) + '<br>';
     if (notes.length) h += `<div class="c3">地形特記：${notes.join('・')}</div>`;
+    const bi = P.bi, stv = D.stress[bi];
+    h += `<span class="c2">プレート${'ABCD'[D.tect.plate[bi] % 4]}・${BT_JP[D.tect.btype[bi]] || '—'}・応力 ${stv >= 0 ? '圧縮' : '引張'} ${Math.abs(stv).toFixed(2)}</span>`;
     ui.chip.innerHTML = h;
     ui.chip.style.display = 'block';
     const w = ui.chip.offsetWidth, hh = ui.chip.offsetHeight;
@@ -775,26 +815,27 @@
   function setPin(x, y) { pin = { x, y, more: false }; renderPin(); wake(); }
   function renderPin() {
     const card = ui.card;
-    if (!pin || !W) { card.style.display = 'none'; return; }
-    const P = probe(pin.x, pin.y), bi = P.bi, notes = terrainNotes(P.x, P.y, P);
+    if (!pin || !A) { card.style.display = 'none'; return; }
+    const P = probe(pin.x, pin.y), bi = P.bi, notes = terrainNotes(P.x, P.y, P.m);
     const compact = mode === 'phone' && !pin.more;
     let h = `<div class="mp-card-h"><b>${elevText(P)}</b><span class="sp"></span>`;
     if (mode === 'phone') h += `<button type="button" data-a="more">${pin.more ? '簡易 ▾' : '詳細 ▴'}</button>`;
     h += `<button type="button" data-a="x" aria-label="閉じる">×</button></div>`;
-    h += `<div class="mp-card-s">${fmtLat(latAtY(P.y))} · ${kmXY(P.x, P.y)} · ${BIOME[P.biome] ? BIOME[P.biome].name : ''}</div>`;
-    h += `<div class="mp-card-s">${monthLabel(P.m)}：${P.T.toFixed(1)} °C・${P.P.toFixed(0)} mm/${P.m < 12 ? '月' : '年'}</div>`;
+    h += `<div class="mp-card-s">${fmtLat(latAtY(P.y))} · ${kmXY(P.x, P.y)} · ${bioName(P)}</div>`;
+    h += `<div class="mp-card-s">${monthLabel(P.m)}：${P.T.toFixed(1)} °C・${P.P.toFixed(0)} mm/${P.m < 12 ? '月' : '年'} · ${windText(P.x, P.y, P.m)}</div>`;
+    if (P.wt === WT.SEA) h += `<div class="mp-card-s">${seaText(P.x, P.y, P.m)}</div>`;
     if (notes.length) h += `<div class="mp-card-n">地形特記：${notes.join('・')}</div>`;
     if (!compact) {
       h += climograph(P);
-      h += stackBar('土壌組成', P.soil, SOIL_JP, ['#7a5a3a', '#cdb68a', '#8a847e', '#3e393c']);
-      h += stackBar('植生 PFT', P.pft, PFT_JP, ['#2f6b3a', '#7aa04a', '#2c5848', '#c2c070', '#4f8a80', '#9a9878']);
-      const acc = W.flow_acc[bi], rw = W.riverDist[bi] < W.riverW[bi] * 0.5 + W.gridMeta.dx_m ? W.riverW[bi] : 0, st0 = W.stress[bi];
-      h += `<div class="mp-met"><div><span>流域面積</span><b>${P.wt === WT.LAND || P.wt === WT.RIVER ? fmtA(acc) : '—'}</b></div>`;
+      h += stackBar('土壌組成', P.wt === WT.LAND || P.wt === WT.RIVER ? P.soil : [0, 0, 0, 0], SOIL_JP, ['#7a5a3a', '#cdb68a', '#8a847e', '#3e393c']);
+      h += stackBar('植生 PFT', P.wt === WT.LAND || P.wt === WT.RIVER ? P.pft : [0, 0, 0, 0, 0, 0], PFT_JP, ['#2f6b3a', '#7aa04a', '#2c5848', '#c2c070', '#9a9878', '#4f8a80']);
+      const land = P.wt === WT.LAND || P.wt === WT.RIVER, acc = A.flow_acc[bi], rw = A.river_w[bi], st0 = A.stress[bi];
+      h += `<div class="mp-met"><div><span>流域面積</span><b>${land ? fmtA(acc) : '—'}</b></div>`;
       h += `<div><span>実寸川幅</span><b>${rw > 0 ? rw.toFixed(rw < 10 ? 1 : 0) + ' m' : '—'}</b></div>`;
-      h += `<div><span>乾燥指数 AI</span><b>${P.wt === WT.LAND ? Math.min(P.AI, 99).toFixed(2) : '—'}</b></div>`;
-      h += `<div><span>岩石硬度 R</span><b>${W.rock_hard[bi].toFixed(2)}</b></div>`;
+      h += `<div><span>乾燥指数 AI</span><b>${land ? Math.min(P.AI, 99).toFixed(2) : '—'}</b></div>`;
+      h += `<div><span>岩石硬度 R</span><b>${A.rock_hard[bi].toFixed(2)}</b></div>`;
       h += `<div><span>地殻応力 σ</span><b>${st0 >= 0 ? '圧縮' : '引張'} ${Math.abs(st0).toFixed(2)}</b></div>`;
-      h += `<div><span>プレート境界</span><b>${BT_JP[W.btype[bi]] || '—'}</b></div></div>`;
+      h += `<div><span>プレート境界</span><b>${BT_JP[A.btype[bi]] || '—'}</b></div></div>`;
     }
     card.innerHTML = h;
     card.style.display = 'block';
@@ -808,9 +849,9 @@
     let s = 0; for (const x of v) s += Math.max(0, x);
     if (s < 1e-4) return `<div class="mp-bar"><div class="t">${title}</div><div class="b empty">—</div></div>`;
     let h = `<div class="mp-bar"><div class="t">${title}</div><div class="b">`;
-    v.forEach((x, k) => { const p = (Math.max(0, x) / s) * 100; if (p > 0.5) h += `<i style="width:${p.toFixed(1)}%;background:${cols[k]}" title="${names[k]} ${p.toFixed(0)}%"></i>`; });
+    v.forEach((x, q) => { const p = (Math.max(0, x) / s) * 100; if (p > 0.5) h += `<i style="width:${p.toFixed(1)}%;background:${cols[q]}" title="${names[q]} ${p.toFixed(0)}%"></i>`; });
     h += '</div><div class="k">';
-    v.forEach((x, k) => { const p = (Math.max(0, x) / s) * 100; if (p >= 8) h += `<span><em style="background:${cols[k]}"></em>${names[k]} ${p.toFixed(0)}%</span>`; });
+    v.forEach((x, q) => { const p = (Math.max(0, x) / s) * 100; if (p >= 8) h += `<span><em style="background:${cols[q]}"></em>${names[q]} ${p.toFixed(0)}%</span>`; });
     return h + '</div></div>';
   }
   // 12-month climograph: temperature line, precipitation bars, snow water equivalent (SWE) area
@@ -842,1105 +883,844 @@
     s += `<div class="mp-clim-k"><span style="color:#f97316">● 気温 年平均 ${tav.toFixed(1)} °C</span><span style="color:#38bdf8">■ 降水 年 ${ann.toFixed(0)} mm</span>${Math.max(...P.Sw) > 1 ? `<span style="color:#e2f0ff">▨ 積雪SWE 最大 ${Math.max(...P.Sw).toFixed(0)} mm</span>` : ''}</div>`;
     return s;
   }
-  // 地形特記: judged from the simulated fields (no forced shapes)
-  let notesIdx = null;
-  function terrainNotes(x, y, P) {
-    const bi = cellIdx(x, y), out = [], wt = P.wt;
-    if (!notesIdx || notesIdx.W !== W) {
+  // 地形特記: landform notes judged automatically from the simulation fields at the hovered base cell
+  function terrainNotes(x, y, m) {
+    const bi = clamp(Math.round(y), 0, GH - 1) * GW + clamp(Math.round(x), 0, GW - 1), T = D.tect, out = [];
+    const land = D.H[bi] > 0, lake = D.lake[bi];
+    if (!D._nd) {
       const fm = new Uint8Array(N);
-      for (const L of W.faultLines) for (let k = 0; k < L.pts.length; k += 2) fm[cellIdx(L.pts[k], L.pts[k + 1])] = 1;
-      const dm = new Uint8Array(N);
-      for (const d of W.riverGraph.deltas) for (let yy = 0; yy < d.h; yy++) for (let xx = 0; xx < d.w; xx++) if (d.land[yy * d.w + xx]) dm[cellIdx(d.x0 + (xx + 0.5) * d.cs - 0.5, d.y0 + (yy + 0.5) * d.cs - 0.5)] = 1;
-      const om = new Uint8Array(N);
-      for (const o of W.riverGraph.oxbows) for (let k = 0; k < o.pts.length; k += 2) om[cellIdx(o.pts[k], o.pts[k + 1])] = 1;
-      notesIdx = { W, fault: Lab.distField(fm, GW, GH), delta: dm, ox: Lab.distField(om, GW, GH) };
+      for (const L of T.lines) if (L.kind === 'fault') for (const [px, py] of L.pts) fm[clamp(Math.round(py), 0, GH - 1) * GW + clamp(Math.round(px), 0, GW - 1)] = 1;
+      const ox = new Uint8Array(N);
+      for (const o of D.oxbows) for (const [px, py] of o.pts) ox[clamp(Math.round(py), 0, GH - 1) * GW + clamp(Math.round(px), 0, GW - 1)] = 1;
+      const hd = new Uint8Array(N);
+      for (const r of D.rivers) if (r[0][3] <= 1) hd[clamp(Math.round(r[0][1]), 0, GH - 1) * GW + clamp(Math.round(r[0][0]), 0, GW - 1)] = 1;
+      D._nd = { fault: Lab.distField(fm, GW, GH), ria: Lab.distField(D.ria || new Uint8Array(N), GW, GH), ox: Lab.distField(ox, GW, GH), head: Lab.distField(hd, GW, GH), bfill: S.blur(D.basinFill, GW, GH, 2, 1) };
     }
-    const nd = notesIdx, km = kmPerCell(), cf = W.coastal_feats, land = wt === WT.LAND;
-    for (const v of W.volcanoes) {
-      const r = (Math.hypot(x - v.x, y - v.y) * km) / Math.max(0.5, v.R_km);
+    const nd = D._nd, km = D.km;
+    // crust & volcanoes
+    for (const v of T.volc) {
+      const r = Math.hypot(x - v.x, y - v.y) / v.R;
       if (r > 1) continue;
-      out.push((v.act > 0.45 ? '活火山' : '休火山') + '（' + (VTYPE_JP[v.type] || v.type) + '）');
-      if (v.type === 'caldera' && isLakeT(wt)) out.push('カルデラ湖');
+      if (v.kind === 'caldera' && r < v.rc + 0.06) out.push(lake ? 'カルデラ湖' : 'カルデラ');
+      else out.push((v.act > 0.45 ? '活火山' : '休火山') + (v.kind === 'shield' ? '（盾状火山）' : v.kind === 'caldera' ? '（カルデラ外輪山）' : '（成層火山）'));
       break;
     }
-    const bt = W.btype[bi];
-    if (land && (bt === 1 || bt === 4) && W.stress[bi] > 0.25 && W.z_topo[bi] > 400) out.push('造山帯（褶曲山脈）');
-    if (bt === 2 && (land || isLakeT(wt))) out.push(isLakeT(wt) ? '構造湖（地溝湖）' : '地溝帯');
-    if (land && nd.fault[bi] * km < Math.max(2, km * 1.5)) out.push('断層');
-    if (wt === WT.SEA && W.uplift_U[bi] < -0.5 && W.z_topo[bi] < -4000) out.push('海溝');
-    const slp = W.slope[bi];
-    if (land && W.rock_hard[bi] > 0.6 && W.z_topo[bi] > 300 && slp < 0.03) out.push('台地／高原');
-    if (land && slp > 0.35) out.push('急斜面・崖');
-    if (W.perm[bi]) out.push('氷河・万年雪');
-    if (land && cf.terrace && cf.terrace[bi] > 0.3) out.push('河岸段丘');
-    if (land && cf.levee[bi] > 0.15) out.push('自然堤防');
-    if (land && cf.backswamp[bi] > 0.2) out.push('後背湿地');
-    if (land && cf.dune[bi] > 0.2) out.push('海岸砂丘');
-    if (cf.cliff[bi] > 0.4) out.push('海食崖');
-    if (cf.ria[bi] > 0.3) out.push('リアス海岸');
-    if (cf.barrier[bi] > 0.3) out.push('砂州・砂嘴');
-    if (wt === WT.LAGOON) out.push('潟湖（ラグーン）');
-    if (nd.delta[bi]) out.push('三角州（デルタ）');
-    if (nd.ox[bi] * km < 1 + km) out.push('旧河道（三日月湖）');
-    if (P.lake >= 0 && W.lakes[P.lake] && isLakeT(wt)) { const L = W.lakes[P.lake]; if (L.closed) out.push(L.salt ? '内陸塩湖（閉塞流域）' : '閉塞湖'); }
-    if (wt === WT.RIVER || (land && W.riverDist[bi] < W.riverW[bi])) {
-      const R = nearestRiver(x, y);
-      if (R && R.estuary && R.zw[Math.max(0, R.n - 1)] < 0.5 && Math.hypot(R.x[R.n - 1] - x, R.y[R.n - 1] - y) * km < 30) out.push('エスチュアリー（三角江）');
-    }
-    if (wt === WT.SEA) {
-      const ci = cIdx(x, y), m = st.month >= 12 ? 6 : st.month;
-      const up = W.upwelling_m[m * NC + ci], dT = W.sst_anom_m[m * NC + ci];
-      const cu = W.curr_m[m * 2 * NC + ci], cv = W.curr_m[(m * 2 + 1) * NC + ci], sp = Math.hypot(cu, cv);
-      if (up > 2e-6) out.push('沿岸湧昇域');
-      if (dT > 1 && sp > 0.08) out.push('暖流'); else if (dT < -1 && sp > 0.05) out.push('寒流');
+    const bt = T.btype[bi], sd = Math.abs(T.sdist[bi]);
+    if (land && (bt === 1 || bt === 4) && D.H[bi] > 0.12 && T.stress[bi] > 0.25) out.push('造山帯（褶曲山脈）');
+    if (bt === 2 && sd < 30 && (land || lake)) out.push(lake ? '構造湖（地溝湖）' : '地溝帯（リフトバレー）');
+    else if (lake && nd.fault[bi] * km < 6) out.push('構造湖');
+    if (land && nd.fault[bi] * km < 4) out.push(bt === 3 ? '横ずれ断層／断層谷' : '断層崖／断層谷');
+    if (!land && !lake && T.Ut[bi] < -1500) out.push('海溝');
+    // large landforms (judged from rock hardness R, slope and the sediment budget — no forced shapes)
+    const slp = D.SL[bi] * D.kz, Rh = D.R[bi];
+    if (land && Rh > 0.6 && D.H[bi] > 0.06 && slp < 0.06) out.push('台地／高原（硬い岩盤の平坦面）');
+    if (land && Rh > 0.55 && slp > 0.14 && D.H[bi] > 0.04) out.push('急崖（侵食に抗する硬岩の崖）');
+    if (land && nd.bfill[bi] > 0.0004 && slp < 0.03) out.push('盆地（堆積で平坦化した底）');
+    if (land && D.fan[bi] > 0.002) out.push('扇状地');
+    if (land && D.H[bi] > 0.06 && slp > 0.12 && D.acc[bi] > D.Fth * 0.08) out.push('渓谷／V字谷');
+    // rivers: from the source to the sea
+    if (land && nd.head[bi] * km < 1.5 + km) out.push('源流');
+    if (land && D.RV[bi] && D.strahler[bi] >= Math.max(4, (D.maxOrder || 4) - 1)) out.push('大河（本流）');
+    const fpv = land ? D.fp[bi] : 0;
+    if (fpv === 1) out.push('谷底平野');
+    else if (fpv === 2) out.push(D.H[bi] < 0.03 ? '氾濫平野（沖積平野）' : '氾濫平野');
+    else if (fpv === 3) out.push('河岸段丘');
+    else if (fpv === 4) out.push('後背湿地');
+    if (land && D.levee[bi] > 0.1) out.push('自然堤防');
+    if (nd.ox[bi] * km < 1.2 + km) out.push('旧河道（三日月湖／河跡湖）');
+    if (D.delta[bi] > 0.3 && (land || D.H[bi] > -0.01)) out.push('三角州（デルタ）');
+    if (nd.ria[bi] < 2.5 && (D.ria && D.riaCells > 0)) out.push('入り江（リアス海岸）');
+    if (land && D.dune[bi] > 0.2) out.push('海岸砂丘');
+    if (land && D.backDune[bi]) out.push('砂丘背後の湿地');
+    if (D.cliff[bi] > 0.4) out.push('海食崖');
+    if (D.sand[bi] > 0.5) out.push('砂嘴／砂州');
+    if (D.lagF[bi] > 0.4) out.push('ラグーン（潟湖）');
+    if (!land && !lake) {
+      const [cu, cv, dts, up] = S.currentAt(D, x, y, m);
+      const spd = Math.hypot(cu, cv);
+      if (up > 0.2) out.push('沿岸湧昇域');
+      if (dts > 1.2 && spd > 0.25) out.push('暖流');
+      else if (dts < -1.2 && spd > 0.2) out.push('寒流');
     }
     return [...new Set(out)];
   }
-  function nearestRiver(x, y) {
-    let best = null, bd = 9;
-    for (const R of W.riverGraph.rivers) for (let k = 0; k < R.n; k += 2) { const d = Math.abs(R.x[k] - x) + Math.abs(R.y[k] - y); if (d < bd) { bd = d; best = R; } }
-    return best;
-  }
 
-  /* ======================= Layer 6: photoreal aerial composite (ver 2.2) ======================= */
-  // Texture tiles in OUTPUT-PIXEL space (so the finest grain is always ≈ 1 screen pixel):
-  //  TF = 6-octave fBm with a periodic domain warp (canopy / micro-relief, mean ≈ 0.5)
-  //  TR = ridged periodic noise (rock joints, cracks) · TG = white noise (grain) · TS2 = periodic sand-ripple phase
-  const TS = 256;
-  let TF = null, TR = null, TG = null;
-  function buildTiles() {
-    const nz = Lab.Noise(0x51ab), nw = Lab.Noise(0x7e11), rng = Lab.RNG(0x51ab);
-    TF = new Float32Array(TS * TS); TR = new Float32Array(TS * TS); TG = new Float32Array(TS * TS);
-    const P = 8; // lattice period (cells) of the lowest octave over the tile
-    let mn = 1e9, mx = -1e9;
-    for (let y = 0; y < TS; y++) for (let x = 0; x < TS; x++) {
-      const u = (x / TS) * P, v = (y / TS) * P;
-      const wx = nw.fbmp(u, v, P, P, 3) * 0.9, wy = nw.fbmp(u + 3.7, v + 1.9, P, P, 3) * 0.9; // periodic warp
-      const f = nz.fbmp(u + wx, v + wy, P, P, 6, 0.55);
-      TF[y * TS + x] = f; mn = Math.min(mn, f); mx = Math.max(mx, f);
-      let r = 0, a = 1, nrm = 0;
-      for (let o = 0, q = P * 2; o < 4 && q <= 256; o++, q *= 2) { r += a * (1 - Math.abs(nz.n2p((x / TS) * q + 17, (y / TS) * q + 5, q, q))); nrm += a; a *= 0.55; }
-      TR[y * TS + x] = Math.pow(r / nrm, 3);
-      TG[y * TS + x] = rng();
-    }
-    for (let i = 0; i < TS * TS; i++) TF[i] = (TF[i] - mn) / (mx - mn || 1);
-  }
-  const tex = (T, x, y) => T[((y & (TS - 1)) << 8) | (x & (TS - 1))];
-  const texL = (T, u, v) => { // bilinear, periodic
-    const x0 = Math.floor(u), y0 = Math.floor(v), fx = u - x0, fy = v - y0;
-    const a = tex(T, x0, y0), b = tex(T, x0 + 1, y0), c = tex(T, x0, y0 + 1), d = tex(T, x0 + 1, y0 + 1);
-    return a + (b - a) * fx + (c - a) * fy + (a - b - c + d) * fx * fy;
-  };
-  const SOIL_C = [[104, 84, 60], [186, 168, 132], [128, 122, 114], [70, 64, 64]]; // fertile, coarse/sand, rock, volcanic
-  const PFT_ORDER = [3, 5, 4, 1, 2, 0];
-  const TREE = [1, 1, 1, 0, 0.4, 0]; // how strongly a PFT follows the wet valleys (trees) vs the dry ridges (grass, tundra)
-  // Horn (1981) hillshade on any grid; light from azimuth `azD` (deg), altitude 45°; returns ≈1 on flat ground
-  function hornShade(z, w, h, dxm, surfOf, azD) {
-    const out = new Float32Array(w * h), km = dxm / 1000, kz = clamp(4 * Math.pow(km, -0.6), 1.4, 8);
-    // kz (Layer 0, V1): effective gradient E = kz·Δx_km/4 ≥ 1; the display exaggeration never drops below it
-    const ex = Math.max((kz * km) / 4, clamp(Math.pow(dxm / 120, 0.42), 1, 4.5));
-    const zen = Math.PI / 4, az = ((azD === undefined ? 315 : azD) * Math.PI) / 180, cz = Math.cos(zen), sz = Math.sin(zen);
-    const at = (x, y) => surfOf(clamp(y, 0, h - 1) * w + clamp(x, 0, w - 1));
-    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
-      const a = at(x - 1, y - 1), b = at(x, y - 1), c = at(x + 1, y - 1), d = at(x - 1, y), f = at(x + 1, y), g = at(x - 1, y + 1), hh = at(x, y + 1), i = at(x + 1, y + 1);
-      const dzdx = ((c + 2 * f + i) - (a + 2 * d + g)) / (8 * dxm) * ex, dzdy = ((g + 2 * hh + i) - (a + 2 * b + c)) / (8 * dxm) * ex;
-      const slope = Math.atan(Math.hypot(dzdx, dzdy)), asp = Math.atan2(dzdy, -dzdx);
-      const hs = cz * Math.cos(slope) + sz * Math.sin(slope) * Math.cos(az - asp - Math.PI / 2);
-      out[y * w + x] = clamp(hs / cz, 0, 1.6);
-    }
-    return out;
-  }
-  // per-cell optical inputs for one grid F (base W or a zoom-detail D) and month m
-  function cellOptics(F, m) {
-    const w = F.w, h = F.h, n = w * h, mm = m >= 12 ? (W.lat >= 0 ? 6 : 0) : m;
-    const O = { w, h, n, wat: new Float32Array(n), dep: new Float32Array(n), wk: new Uint8Array(n), soil: new Float32Array(3 * n), rock: new Float32Array(n), sand: new Float32Array(n),
-      p: new Float32Array(6 * n), leaf: new Float32Array(n), dry: new Float32Array(n), snow: new Float32Array(n), haze: new Float32Array(n), ice: new Float32Array(n), surf: new Float32Array(n) };
-    const surfZ = (j) => (F.water_type[j] === WT.LAND || F.water_type[j] === WT.RIVER ? Math.max(0, F.z_topo[j]) : Math.max(0, F.z_water[j] || 0));
-    const cellA = (F.dxm / 1000) ** 2, acc = F.flow_acc || F.flow_accF, expo = F.expo;
-    for (let i = 0; i < n; i++) {
-      const t = F.water_type[i], z = F.z_topo[i], zw = F.z_water[i];
-      const x = i % w, y = (i / w) | 0, bx = F.bx0 + (x + 0.5) * F.bcs - 0.5, by = F.by0 + (y + 0.5) * F.bcs - 0.5;
-      O.haze[i] = W.humidity_m ? sampC(W.humidity_m, mm * NC, bx, by) : 0.5;
-      O.ice[i] = m >= 12 ? F.ice_cover_m[6 * n + i] : F.ice_cover_m[mm * n + i];
-      if (t !== WT.LAND && (t === WT.SEA || zw - z > 0 || t === WT.RIVER)) {
-        const d = Math.max(0, (t === WT.SEA || t === WT.LAGOON ? 0 : zw) - z);
-        // signed surface from the continuous elevation: z_topo − water level (the shore is its zero crossing)
-        O.wat[i] = t === WT.RIVER ? -3 : -clamp(d, 0.6, 12); // shore-softened (≤ 12 m): the zero crossing lies between land and water cells
-        O.dep[i] = t === WT.RIVER ? 2 : Math.max(0.3, d);
-        O.wk[i] = t === WT.SEA ? 1 : t === WT.LAGOON ? 4 : t === WT.SALT ? 3 : t === WT.RIVER ? 5 : 2;
-      } else O.wat[i] = NaN; // land: filled below from the neighbouring water level
-      let sr = 0, sg = 0, sb = 0, sw = 0;
-      for (let k = 0; k < 4; k++) { const v = F.soil_comp[k * n + i]; sr += v * SOIL_C[k][0]; sg += v * SOIL_C[k][1]; sb += v * SOIL_C[k][2]; sw += v; }
-      if (sw > 1e-3) { sr /= sw; sg /= sw; sb /= sw; O.rock[i] = F.soil_comp[2 * n + i] / sw; O.sand[i] = F.soil_comp[n + i] / sw; } else { sr = 150; sg = 136; sb = 112; }
-      O.soil[i * 3] = sr; O.soil[i * 3 + 1] = sg; O.soil[i * 3 + 2] = sb;
-      for (let k = 0; k < 6; k++) O.p[k * n + i] = F.pft_cover[k * n + i];
-      O.leaf[i] = F.phenology_m[(2 * mm) * n + i]; O.dry[i] = F.phenology_m[(2 * mm + 1) * n + i];
-      // snow cover: saturating with SWE, shed by steep slopes (avalanching), permanent ice kept
-      const swe = m >= 12 ? (F.perm && F.perm[i] ? 400 : 0) : F.snow_swe_m[mm * n + i];
-      const sdeg = (F.slope ? F.slope[i] : 0) * 57.2958, sf = 1 - smooth(28, 48, sdeg);
-      const aRaw = 1 - Math.exp(-swe / 80);
-      O.snow[i] = t === WT.LAND || t === WT.RIVER ? Math.max(aRaw, F.perm && F.perm[i] ? 0.97 : 0) * (0.08 + 0.92 * sf) : 0;
-      O.surf[i] = expo ? expo[i] : 0.4;
-    }
-    // land: height above the water level of the nearest water among the 8 neighbours (sea 0, lake z_lake), so that
-    // the zero crossing of the bicubic surface follows the continuous z_topo — never the cell staircase
-    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
-      const i = y * w + x;
-      if (!Number.isNaN(O.wat[i])) continue;
-      let lv = 0, found = false;
-      for (let dy = -1; dy <= 1 && !found; dy++) for (let dx = -1; dx <= 1; dx++) {
-        const xx = x + dx, yy = y + dy; if (xx < 0 || yy < 0 || xx >= w || yy >= h) continue;
-        const j = yy * w + xx, tj = F.water_type[j];
-        if (tj === WT.LAKE || tj === WT.SALT) { lv = F.z_water[j]; found = true; break; }
-        if (tj === WT.SEA || tj === WT.LAGOON) { lv = 0; found = true; break; }
-      }
-      O.wat[i] = clamp(F.z_topo[i] - lv, 0.6, 12);
-    }
-    // multi-scale terrain descriptors
-    O.shade = hornShade(F.z_topo, w, h, F.dxm, surfZ);
-    const sunEq = hornShade(F.z_topo, w, h, F.dxm, surfZ, W.lat >= 0 ? 180 : 0); // midday sun from the equator side
-    // curvature is measured at ≥ 1 base cell on zoom-detail grids: second derivatives of the bicubic upsampling jump
-    // at base-cell borders and would print a checkerboard; the fine term only keeps the micro relief
-    const bcs = F.bcs || 1, rC = Math.max(2, Math.round(1.2 / bcs)), kF = 0.35 * Math.min(1, 1.5 * bcs);
-    const zc = S.blur(Float32Array.from({ length: n }, (_, j) => surfZ(j)), w, h, rC, 2);
-    O.curv = new Float32Array(n); O.vm = new Float32Array(n);
-    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
-      const i = y * w + x, xl = Math.max(0, x - 1), xr = Math.min(w - 1, x + 1), yu = Math.max(0, y - 1), yd = Math.min(h - 1, y + 1);
-      const z0 = surfZ(i), nb = [surfZ(y * w + xl), surfZ(y * w + xr), surfZ(yu * w + x), surfZ(yd * w + x)];
-      const mean = (nb[0] + nb[1] + nb[2] + nb[3]) / 4, mad = (Math.abs(nb[0] - z0) + Math.abs(nb[1] - z0) + Math.abs(nb[2] - z0) + Math.abs(nb[3] - z0)) / 4;
-      // concave (valley) > 0, convex (ridge) < 0 — fine scale relative to the local relief, plus the 2-cell scale
-      const cF = (mean - z0) / (mad + 2), cC = (zc[i] - z0) / (Math.abs(zc[i] - z0) + mad + 6);
-      O.curv[i] = clamp(kF * cF + 0.85 * cC, -1, 1);
-      const wet = acc ? clamp(Math.log10(Math.max(1, acc[i] / cellA)) / 2.6, 0, 1) : 0;
-      const sm = F.soil_moisture ? smooth(40, 420, F.soil_moisture[i]) : 0;
-      // vegetation terrain modulation: wet hollows / channels (+), sun-baked equator-facing slopes and ridges (−)
-      O.vm[i] = 0.45 * wet + 0.35 * sm - 0.55 * (sunEq[i] - 1);
-    }
-    O.curv = S.blur(O.curv, w, h, Math.max(1, Math.round(0.5 / bcs)), 1); // no single-cell pits / spikes
-    for (let i = 0; i < n; i++) O.vm[i] = clamp(O.vm[i] + 0.55 * O.curv[i], -1, 1);
-    O.snow = S.blur(O.snow, w, h, 1, 1);
-    // chamfer distance (cells) to the opposite medium (land ↔ water): a lower bound for the shore distance where the
-    // signed surface is flat (shallow flats) so surf and beaches stay at their true width
-    O.sd = new Float32Array(n);
-    {
-      const D = O.sd, BIG = 1e6;
-      for (let i = 0; i < n; i++) {
-        const x = i % w, y = (i / w) | 0, me = O.wat[i] > 0;
-        let edge = false;
-        for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) { const xx = x + dx, yy = y + dy; if (xx >= 0 && yy >= 0 && xx < w && yy < h && (O.wat[yy * w + xx] > 0) !== me) { edge = true; break; } }
-        D[i] = edge ? 0.5 : BIG;
-      }
-      const a = 1, b = 1.4142;
-      for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { const i = y * w + x; let v = D[i]; if (x > 0) v = Math.min(v, D[i - 1] + a); if (y > 0) { v = Math.min(v, D[i - w] + a); if (x > 0) v = Math.min(v, D[i - w - 1] + b); if (x < w - 1) v = Math.min(v, D[i - w + 1] + b); } D[i] = v; }
-      for (let y = h - 1; y >= 0; y--) for (let x = w - 1; x >= 0; x--) { const i = y * w + x; let v = D[i]; if (x < w - 1) v = Math.min(v, D[i + 1] + a); if (y < h - 1) { v = Math.min(v, D[i + w] + a); if (x < w - 1) v = Math.min(v, D[i + w + 1] + b); if (x > 0) v = Math.min(v, D[i + w - 1] + b); } D[i] = v; }
-    }
-    O.seaW = S.blur(Float32Array.from(O.wk, (k) => (k === 1 || k === 4 ? 1 : 0)), w, h, Math.max(2, Math.round(1.5 / (F.bcs || 1))), 2);
-    // gradient magnitude of the signed water surface → per-pixel distance to the shoreline (cells)
-    O.g = new Float32Array(n);
-    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
-      const i = y * w + x, xl = Math.max(0, x - 1), xr = Math.min(w - 1, x + 1), yu = Math.max(0, y - 1), yd = Math.min(h - 1, y + 1);
-      O.g[i] = Math.max(1, Math.hypot((O.wat[y * w + xr] - O.wat[y * w + xl]) / (xr - xl || 1), (O.wat[yd * w + x] - O.wat[yu * w + x]) / (yd - yu || 1)));
-    }
-    return O;
-  }
-  // water optics (Beer–Lambert, per channel): the bottom (sand / mud) shows through shallow water, the column
-  // colour takes over with depth — emerald / turquoise reefs → blue-green shelf → navy ocean
-  const KSEA = [0.22, 0.045, 0.028], KLAKE = [0.3, 0.09, 0.08];
-  function waterRGB(kind, d, out) {
-    let K, bot, col;
-    if (kind === 1 || kind === 4) { d = Math.max(d, 2.2); /* optical depth ≥ 2.2 m: emerald / turquoise shallows, never white */ K = KSEA; bot = [196, 182, 146]; const g = smooth(40, 2600, d); col = [lerp(14, 6, g), lerp(70, 26, g), lerp(96, 58, g)]; }
-    else if (kind === 3) { K = [0.12, 0.08, 0.07]; bot = [228, 226, 214]; col = [96, 140, 144]; }
-    else if (kind === 5) { out[0] = 66; out[1] = 94; out[2] = 96; return out; }
-    else { K = KLAKE; bot = [120, 116, 86]; col = [16, 52, 64]; }
-    for (let c = 0; c < 3; c++) { const T = Math.exp(-2 * K[c] * d); out[c] = col[c] + (bot[c] - col[c]) * T; }
-    return out;
-  }
-  // render optics O (grid F) into an RGBA image of outW × outH covering the whole grid; rows [r0, r1)
-  function composeRows(F, O, img, outW, outH, r0, r1) {
-    const w = O.w, h = O.h, n = O.n, d = img.data;
-    const mpp = (F.dxm * w) / outW, cpp = w / outW; // metres and grid cells per output pixel
-    const fine = smooth(400, 30, mpp);              // how much sub-cell texture is resolvable
-    const P = new Float32Array(6), wc = [0, 0, 0];
-    const gr = TG, kTile = 1; // texture lookup scale: 1 texel per output pixel
-    for (let py = r0; py < r1; py++) {
-      const fy = ((py + 0.5) * h) / outH - 0.5, y0 = clamp(Math.floor(fy), 0, h - 1), y1 = Math.min(h - 1, y0 + 1), ty = clamp(fy - y0, 0, 1);
-      for (let px = 0; px < outW; px++) {
-        const fx = ((px + 0.5) * w) / outW - 0.5, x0 = clamp(Math.floor(fx), 0, w - 1), x1 = Math.min(w - 1, x0 + 1), tx = clamp(fx - x0, 0, 1);
-        const i00 = y0 * w + x0, i10 = y0 * w + x1, i01 = y1 * w + x0, i11 = y1 * w + x1;
-        const w00 = (1 - tx) * (1 - ty), w10 = tx * (1 - ty), w01 = (1 - tx) * ty, w11 = tx * ty;
-        const L = (a, o) => a[o + i00] * w00 + a[o + i10] * w10 + a[o + i01] * w01 + a[o + i11] * w11;
-        const L3 = (a, c) => a[i00 * 3 + c] * w00 + a[i10 * 3 + c] * w10 + a[i01 * 3 + c] * w01 + a[i11 * 3 + c] * w11;
-        let wv = L(O.wat, 0);
-        const mixed = (O.wat[i00] > 0) !== (O.wat[i11] > 0) || (O.wat[i10] > 0) !== (O.wat[i01] > 0) || (O.wat[i00] > 0) !== (O.wat[i10] > 0);
-        if (mixed) wv = S.cubic(O.wat, w, h, fx, fy); // Catmull–Rom bicubic at the shore → sub-pixel, curved coastlines
-        const dEst = (wv / L(O.g, 0)) * F.dxm, dLow = Math.max(0, L(O.sd, 0) - 1) * F.dxm;
-        const dm = (wv >= 0 ? 1 : -1) * Math.max(Math.abs(dEst), dLow); // signed distance to the shore (m), + land
-        const wf = clamp(0.5 - dm / Math.max(1, mpp), 0, 1); // shoreline = zero crossing, anti-aliased over one output pixel
-        // pixel-space textures
-        const tf = tex(TF, px * kTile, py * kTile), tf2 = texL(TF, px * 0.37 + 61, py * 0.37 + 17), tg = tex(gr, px, py), tr = tex(TR, px, py);
-        let r = 0, g = 0, b = 0;
-        if (wf < 0.999) {
-          const rock = L(O.rock, 0), sand = L(O.sand, 0), cv = L(O.curv, 0), vm = L(O.vm, 0), sh = L(O.shade, 0);
-          // bare ground: soil colour + grain, rock joints on rocky ground, wind ripples on sand
-          const gnoise = (tg - 0.5) * (0.1 + 0.08 * fine) + (tf - 0.5) * 0.12;
-          r = L3(O.soil, 0); g = L3(O.soil, 1); b = L3(O.soil, 2);
-          const crack = 1 - 0.28 * rock * tr * (0.4 + 0.6 * fine), rip = 1 + 0.06 * sand * Math.sin((px * 0.9 + py * 0.35) + tf * 9) * fine;
-          const kk = (1 + gnoise) * crack * rip;
-          r *= kk; g *= kk; b *= kk;
-          // ridges: dry, bright rock; hollows: darker, moister
-          const ridge = Math.max(0, -cv), hollow = Math.max(0, cv);
-          r = lerp(r, 150, 0.25 * ridge * rock); g = lerp(g, 142, 0.25 * ridge * rock); b = lerp(b, 132, 0.25 * ridge * rock);
-          const leaf = L(O.leaf, 0), dry = L(O.dry, 0);
-          let pv = 0;
-          for (let k = 0; k < 6; k++) { P[k] = L(O.p, k * n); pv += P[k]; }
-          // understory / litter between crowns
-          const us = 0.65 * smooth(0.25, 0.9, pv);
-          r = lerp(r, lerp(74, 140, dry), us); g = lerp(g, lerp(88, 126, dry), us); b = lerp(b, lerp(50, 84, dry), us);
-          // vegetation density = PFT probability × terrain modulation (dendritic: valleys, shade) × warped fBm grain
-          const micro = 0.55 + 0.9 * tf2 * (0.6 + 0.4 * tf);
-          for (const k of PFT_ORDER) {
-            const p = P[k];
-            if (p < 0.004) continue;
-            const tv = TREE[k] ? vm : -0.7 * vm;
-            const M = clamp(p * (1 + 0.85 * tv) * micro, 0, 1);
-            let cr, cg, cb;
-            if (k === 0) { cr = 34; cg = 64; cb = 38; }
-            else if (k === 1) { const a = leaf; if (a > 0.5) { const q = (a - 0.5) * 2; cr = lerp(132, 62, q); cg = lerp(100, 92, q); cb = lerp(56, 46, q); } else { const q = a * 2; cr = lerp(104, 132, q); cg = lerp(92, 100, q); cb = lerp(80, 56, q); } }
-            else if (k === 2) { cr = 32; cg = 52; cb = 42; }
-            else if (k === 3) { cr = lerp(118, 176, dry); cg = lerp(132, 158, dry); cb = lerp(72, 106, dry); }
-            else if (k === 4) { cr = 72; cg = 92; cb = 70; }
-            else { cr = lerp(116, 138, dry); cg = lerp(116, 120, dry); cb = lerp(88, 96, dry); }
-            if (TREE[k] === 1) { const cg2 = 0.8 + 0.4 * tg * fine + 0.25 * (tf - 0.5); cr *= cg2; cg *= cg2; cb *= cg2; } // crown grain
-            const a = M * 0.95;
-            r += (cr - r) * a; g += (cg - g) * a; b += (cb - b) * a;
-          }
-          const ao = 1 - 0.24 * hollow, hl = 1 + 0.1 * ridge;
-          // snow FIRST (capped brightness: sunlit 238/243/248, shaded blue 145/168/195; fractal edge), shading AFTER
-          let sn = L(O.snow, 0);
-          if (sn > 0.004) {
-            sn = clamp(sn + (tf - 0.5) * 1.6 * sn * (1 - sn) * 2 + (hollow - ridge) * 0.25 * sn * (1 - sn) * 2, 0, 1);
-            const lit = clamp(0.2 + 0.75 * sh, 0, 1);
-            r = lerp(r, lerp(145, 238, lit), sn); g = lerp(g, lerp(168, 243, lit), sn); b = lerp(b, lerp(195, 248, lit), sn);
-          }
-          // multi-scale shading on everything incl. snow: directional Horn hillshade (kz) × valley AO × ridge highlight
-          const sf = Math.min(lerp(1.6, 1.04, sn), (0.38 + 0.68 * sh) * ao * hl);
-          r *= sf; g *= sf; b *= sf;
-          // beach: sandy strip on the land side of exposed, low shores (true width, ≥ sub-pixel blend)
-          const seaG = smooth(0.02, 0.25, L(O.seaW, 0)); // smooth sea-shore gate (no cell staircase on the beach edge)
-          if (seaG > 0 && dm >= 0 && dm < 400 + mpp) {
-            const bw = (40 + 180 * sand) * smooth(0.1, 0.5, L(O.surf, 0) + sand);
-            if (bw > 1) { const cov = seaG * clamp((bw - dm) / mpp + 0.5, 0, 1) * clamp(bw / mpp * 2, 0, 1) * (1 - L(O.snow, 0)); r = lerp(r, 206 * (0.9 + 0.2 * tg), cov); g = lerp(g, 192 * (0.9 + 0.2 * tg), cov); b = lerp(b, 156 * (0.9 + 0.2 * tg), cov); }
-          }
-        }
-        if (wf > 0.001) {
-          // depth & kind from the water corners only (no land bleed), colour per pixel by Beer–Lambert
-          const q00 = O.wat[i00] < 0 ? w00 : 0, q10 = O.wat[i10] < 0 ? w10 : 0, q01 = O.wat[i01] < 0 ? w01 : 0, q11 = O.wat[i11] < 0 ? w11 : 0, qsum = q00 + q10 + q01 + q11;
-          let kind = 1, dep = 1;
-          if (qsum > 0.001) {
-            dep = (O.dep[i00] * q00 + O.dep[i10] * q10 + O.dep[i01] * q01 + O.dep[i11] * q11) / qsum;
-            kind = O.wk[q00 >= q10 && q00 >= q01 && q00 >= q11 ? i00 : q10 >= q01 && q10 >= q11 ? i10 : q01 >= q11 ? i01 : i11];
-          }
-          dep = lerp(dep, Math.min(dep, Math.max(1.5, -dm * 0.05 + 1.5)), fine); // shoaling toward the shore (resolvable zoom only)
-          waterRGB(kind, dep, wc);
-          const ripple = 1 + (tf - 0.5) * 0.06 + (tg - 0.5) * 0.03 * fine;
-          let wr = wc[0] * ripple, wg = wc[1] * ripple, wb = wc[2] * ripple;
-          const ice = L(O.ice, 0);
-          if (ice > 0.05) { wr = lerp(wr, 222, ice); wg = lerp(wg, 232, ice); wb = lerp(wb, 240, ice); }
-          // surf: thin white fringe on exposed sea coasts (true width ≈ 20–90 m)
-          if ((kind === 1 || kind === 4) && dm < 0 && dm > -(200 + mpp)) {
-            const fw = 20 + 70 * L(O.surf, 0);
-            const cov = clamp((fw + dm) / mpp + 0.5, 0, 1) * clamp(fw / mpp * 2.5, 0, 1) * (0.6 + 0.4 * tf);
-            wr = lerp(wr, 236, cov * 0.85); wg = lerp(wg, 242, cov * 0.85); wb = lerp(wb, 240, cov * 0.85);
-          }
-          r = lerp(r, wr, wf); g = lerp(g, wg, wf); b = lerp(b, wb, wf);
-        }
-        // atmosphere: faint humidity haze
-        const hz = 0.03 + 0.08 * clamp(L(O.haze, 0), 0, 1);
-        r = lerp(r, 184, hz); g = lerp(g, 196, hz); b = lerp(b, 210, hz);
-        // satellite true-colour grading: muted saturation, gentle S-curve
-        const lum = 0.299 * r + 0.587 * g + 0.114 * b;
-        r = lum + (r - lum) * 0.84; g = lum + (g - lum) * 0.84; b = lum + (b - lum) * 0.84;
-        const o = (py * outW + px) * 4;
-        d[o] = curve(r); d[o + 1] = curve(g); d[o + 2] = curve(b); d[o + 3] = 255;
-      }
-    }
-  }
-  const CURVE = new Uint8ClampedArray(512);
-  for (let i = 0; i < 512; i++) { const x = clamp(i / 255, 0, 1.6); const y = x < 1 ? x + 0.12 * x * (1 - x) * (x - 0.5) * 2 : 1; CURVE[i] = Math.round(clamp(y, 0, 1) * 255); }
-  const curve = (v) => CURVE[clamp(v | 0, 0, 511)];
-  function baseGrid() {
-    return { w: GW, h: GH, dxm: W.gridMeta.dx_m, bx0: 0, by0: 0, bcs: 1, z_topo: W.z_topo, z_water: W.z_water, water_type: W.water_type, soil_comp: W.soil_comp, pft_cover: W.pft_cover, phenology_m: W.phenology_m, snow_swe_m: W.snow_swe_m, ice_cover_m: W.ice_cover_m, perm: W.perm,
-      slope: W.slope, flow_acc: W.flow_acc, soil_moisture: W.soil_moisture, expo: W.coastal_feats.expo };
-  }
-  // sliced bake job: generator that fills a canvas a few rows per frame (keeps the UI responsive)
-  function* bakeJob(F, outW, outH, m) {
-    const O = cellOptics(F, m);
-    yield;
-    const cv = Lab.canvas(outW, outH), cx = cv.getContext('2d'), img = cx.createImageData(outW, outH);
-    const step = Math.max(2, Math.floor(60000 / outW));
-    for (let r = 0; r < outH; r += step) { composeRows(F, O, img, outW, outH, r, Math.min(outH, r + step)); yield; }
-    cx.putImageData(img, 0, 0);
-    return cv;
-  }
-
-  /* ---------------- bake management ---------------- */
-  let aer = null;      // { cv, m } base aerial image
-  let job = null;      // active generator for the base aerial bake
-  let det = null;      // { D, cv, m, key } zoom detail
-  let detJob = null, detTimer = 0;
-  let ovCache = null;  // base-layer overlay
-  let oldCache = null, oldHi = null;
-  let riverChunks = null, basinCache = null;
-  function dropBakes() { aer = null; job = null; ovCache = null; det = null; detJob = null; }
-  function dropViewBakes() { oldCache = null; oldHi = null; }
-  function prepDerived() {
-    if (!TF) buildTiles();
-    riverChunks = buildRiverChunks();
-    notesIdx = null;
-    for (const d of W.riverGraph.deltas) d._cv = null;
-  }
-  function startAerialBake(sync) {
-    const kb = clamp(Math.round((rect.w * dpr) / GW), 2, 3);
-    const g = bakeJob(baseGrid(), GW * kb, GH * kb, st.month);
-    const m = st.month;
-    if (sync) { let s; do s = g.next(); while (!s.done); aer = { cv: s.value, m }; job = null; return; }
-    job = { g, m };
-  }
-  function rebakeAerialMonth() {
-    if (!W) return;
-    if (!aer) startAerialBake(true);
-    else startAerialBake(false); // keep showing the previous month until the new one is ready
-    if (det && det.D) { det.cv = null; startDetailBake(); }
-  }
-  function runJobs() {
-    const t0 = performance.now();
-    while (job && performance.now() - t0 < 12) {
-      const s = job.g.next();
-      if (s.done) { aer = { cv: s.value, m: job.m }; job = null; needDraw = true; }
-    }
-    while (detJob && performance.now() - t0 < 14) {
-      const s = detJob.g.next();
-      if (s.done) { const dj = detJob; detJob = null; dj.done(s.value); needDraw = true; }
-    }
-    updateBusyLine();
-  }
-  function updateBusyLine() { if (!ui.status) return; const v = job || detJob ? (detJob && detJob.label) || '描画中…' : ''; if (ui.status.dataset.busy !== v) ui.status.dataset.busy = v; }
+  /* ======================= style switching & bake cache ======================= */
   function showStyle() {
-    if (!cv2) return;
-    cv2.style.display = isHex() ? 'none' : 'block';
-    glcv.style.display = isHex() ? 'block' : 'none';
-    root.dataset.style = st.style;
-    if (hud) hud.style.display = isHex() ? '' : 'none';
-    ensureStyle();
-    syncUI();
-  }
-  function ensureStyle() {
-    if (!W) return;
-    if (isAer() && !aer && !job) startAerialBake(true);
-    if (isOld() && !oldCache) oldCache = bakeOld(null);
-    if (isHex() && voxDirty) buildHex();
-    if (isAer()) scheduleDetail();
+    const vox = isHex();
+    cv2.style.display = vox ? 'none' : 'block';
+    glcv.style.display = vox ? 'block' : 'none';
+    if (hud) hud.style.display = vox ? '' : 'none';
+    cv2.style.cursor = editOn() ? 'crosshair' : 'grab';
     needDraw = true;
   }
-
-  /* ---------------- zoom LOD: viewport-limited re-simulation (debounced, sliced) ---------------- */
-  function cancelDetail() { clearTimeout(detTimer); detJob = null; det = null; }
-  function visRegion() {
-    const vwC = GW / view.z, vhC = GH / view.z;
-    return { x: view.x * GW, y: view.y * GH, w: vwC, h: vhC };
-  }
-  function scheduleDetail() {
-    clearTimeout(detTimer);
-    if (!W || !isAer() || view.z < 2) { if (view.z < 2) det = null; return; }
-    detTimer = setTimeout(startDetail, 320);
-  }
-  function startDetail() {
-    if (!W || !isAer() || view.z < 2) return;
-    const v = visRegion();
-    if (det && det.D) { // still good: covers the view at a similar zoom
-      const D = det.D;
-      if (v.x >= D.rx0 && v.y >= D.ry0 && v.x + v.w <= D.rx0 + D.rw && v.y + v.h <= D.ry0 + D.rh && Math.abs(Math.log(det.z / view.z)) < 0.45) return;
-    }
-    const mx = v.w * 0.12, my = v.h * 0.12;
-    const rx0 = clamp(v.x - mx, 0, GW - 1), ry0 = clamp(v.y - my, 0, GH - 1);
-    const rw = Math.min(GW - rx0, v.w + 2 * mx), rh = Math.min(GH - ry0, v.h + 2 * my);
-    const scrW = rw * pxPerCell(), scale = clamp(scrW / 1.7 / rw, 1, 24); // fine cells per base cell ≈ 1.7 CSS px per fine cell
-    let fw = Math.round(rw * scale), fh = Math.round(rh * scale);
-    const cap = Math.min(1, (mode === 'phone' ? 320 : 440) / fw, (mode === 'phone' ? 320 : 330) / fh);
-    fw = Math.max(16, Math.round(fw * cap)); fh = Math.max(12, Math.round(fh * cap));
-    const z = view.z, g = S.detailGen(W, rx0, ry0, rw, rh, fw, fh);
-    detJob = { g, label: '細密化中…', done: (D) => { det = { D, cv: null, z, m: -1 }; startDetailBake(); } };
-    updateBusyLine();
-    wake();
-  }
-  function startDetailBake() {
-    const D = det && det.D;
+  const baseKey = () => (isOld() ? 'old_' + st.abstr : isAer() ? 'aerial' + mi() : 'hex');
+  const ovKey = () => 'ov_' + st.base + (st.base === 'elev' || st.base === 'tect' || st.base === 'soil' ? '' : '_' + mi()); // static layers: one bake
+  const OV_RASTER = { elev: 1, tect: 1, soil: 1, temp: 1, prec: 1, sst: 1, biome: 1 };
+  const cache = {};
+  function dropBakes() { for (const q in cache) delete cache[q]; bjob = null; lastAer = null; oldHi = null; if (det) det = null; job = null; }
+  function ensureStyle() {
     if (!D) return;
-    const F = Object.assign({}, D, { bx0: D.rx0, by0: D.ry0, bcs: D.cs, dxm: D.dxm });
-    const outW = Math.round(clamp(D.rw * pxPerCell() * dpr, 64, 1400)), outH = Math.round((outW * D.h) / D.w);
-    const m = st.month, mine = det;
-    detJob = { g: bakeJob(F, outW, outH, m), label: '細密描画中…', done: (cv) => { if (det === mine) { det.cv = cv; det.m = m; } } };
-    wake();
-  }
-
-  /* ---------------- rivers: true width W/(m/px). Thin (≤ 2.5 px) reaches are stroked; anything wider is a filled
-     water polygon built from the two banks of a Catmull–Rom-densified centre-line (no round-capped fat strokes);
-     mouths fade into the shallow sea along the polygon with a smooth gradient. ---------------- */
-  function buildRiverChunks() {
-    const out = [];
-    const isLk = (x, y) => { const t = W.water_type[cellIdx(x, y)]; return t === WT.LAKE || t === WT.SALT; };
-    for (const R of W.riverGraph.rivers) {
-      let cur = null;
-      for (let k = 0; k < R.n; k++) {
-        const inLake = isLk(R.x[k], R.y[k]) && R.zw[k] > 0.5;
-        if (inLake) { if (cur) { out.push(cur); cur = null; } continue; }
-        const Wk = R.W[k], zw = R.zw[k];
-        const blend = smooth(1.5, 0.05, zw);
-        if (cur && (Math.abs(Math.log(Wk / cur.W)) > 0.18 || Math.abs(blend - cur.blend) > 0.2 || cur.pts.length > 80)) {
-          cur.pts.push(R.x[k], R.y[k]); out.push(cur); cur = null;
+    const key = baseKey();
+    if (isOld() && !cache[key]) cache[key] = bakeOld(null);
+    else if (isAer()) {
+      if (!cache[key]) {
+        if (!TX) TX = makeTextures(D.seed);
+        const cv = Lab.canvas(Math.round(GW * k), Math.round(GH * k));
+        const shown = Object.keys(cache).some((q) => q.startsWith('aerial'));
+        if (!shown) {
+          const g = renderAerialGen(D, S.appearance(D, mi()), cv, 0, 0, GW, GH, false);
+          while (!g.next().done);
+          cache[key] = cv;
+        } else if (!bjob || bjob.key !== key) {
+          // another month is already on screen: bake this one in slices across frames (UI stays live)
+          const g = (function* () { const app = S.appearance(D, mi()); yield; yield* renderAerialGen(D, app, cv, 0, 0, GW, GH, false, true); cache[key] = cv; })();
+          bjob = { key, g };
         }
-        if (!cur) { cur = { pts: [], W: Wk, blend, ord: R.ord[k], R, k0: k }; if (k > 0 && !isLk(R.x[k - 1], R.y[k - 1])) cur.pts.push(R.x[k - 1], R.y[k - 1]); }
-        cur.pts.push(R.x[k], R.y[k]);
-        cur.W = (cur.W + Wk) / 2; cur.ord = Math.max(cur.ord, R.ord[k]);
       }
-      if (cur && cur.pts.length >= 4) out.push(cur);
-    }
-    for (const c of out) c.bb = bboxOf(c.pts);
-    out.sort((a, b) => a.W - b.W);
-    riverSecs = buildRiverSections();
-    return out;
+      if (st.base !== 'none' && OV_RASTER[st.base] && !cache[ovKey()]) cache[ovKey()] = dataImage(D, st.base, mi());
+    } else if (isHex() && voxDirty) buildHex();
+    trimCache();
   }
-  function bboxOf(p) { let x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9; for (let i = 0; i < p.length; i += 2) { x0 = Math.min(x0, p[i]); x1 = Math.max(x1, p[i]); y0 = Math.min(y0, p[i + 1]); y1 = Math.max(y1, p[i + 1]); } return [x0, y0, x1, y1]; }
-  // Catmull–Rom densification (≤ 0.35 base cells per step) of every river run outside lakes, with W and z_w per point
-  let riverSecs = null;
-  function buildRiverSections() {
-    const secs = [];
-    const isLk = (x, y) => { const t = W.water_type[cellIdx(x, y)]; return t === WT.LAKE || t === WT.SALT; };
-    for (const R of W.riverGraph.rivers) {
-      let a = 0;
-      while (a < R.n) {
-        while (a < R.n && isLk(R.x[a], R.y[a]) && R.zw[a] > 0.5) a++;
-        let b = a;
-        while (b < R.n && !(isLk(R.x[b], R.y[b]) && R.zw[b] > 0.5)) b++;
-        const a0 = Math.max(0, a - 1), b0 = Math.min(R.n - 1, b);
-        if (b0 - a0 >= 1) {
-          const X = [], Y = [], Wd = [], Z = [];
-          let wmax = 0;
-          for (let k = a0; k < b0; k++) {
-            const p0 = Math.max(a0, k - 1), p3 = Math.min(b0, k + 2), k1 = k + 1;
-            const sl = Math.hypot(R.x[k1] - R.x[k], R.y[k1] - R.y[k]), sub = clamp(Math.ceil(sl / 0.35), 1, 8);
-            for (let t = 0; t < sub; t++) {
-              const u = t / sub, u2 = u * u, u3 = u2 * u;
-              const c0 = -0.5 * u3 + u2 - 0.5 * u, c1 = 1.5 * u3 - 2.5 * u2 + 1, c2 = -1.5 * u3 + 2 * u2 + 0.5 * u, c3 = 0.5 * u3 - 0.5 * u2;
-              X.push(c0 * R.x[p0] + c1 * R.x[k] + c2 * R.x[k1] + c3 * R.x[p3]);
-              Y.push(c0 * R.y[p0] + c1 * R.y[k] + c2 * R.y[k1] + c3 * R.y[p3]);
-              const wv = lerp(R.W[k], R.W[k1], u); Wd.push(wv); wmax = Math.max(wmax, wv);
-              Z.push(lerp(R.zw[k], R.zw[k1], u));
-            }
-          }
-          X.push(R.x[b0]); Y.push(R.y[b0]); Wd.push(R.W[b0]); Z.push(R.zw[b0]); wmax = Math.max(wmax, R.W[b0]);
-          // small (uncarved, W ≤ 0.6 Δx) and island rivers end exactly on the continuous coastline: first crossing of
-          // the bicubic z_topo(x, y) ≤ 0 along the line, refined by bisection; the last cell fades into the shallows
-          if (R.mouth === 'sea' && b0 === R.n - 1 && wmax <= 0.6 * W.gridMeta.dx_m) {
-            const zAt = (x, y) => S.cubic(W.z_topo, GW, GH, x, y);
-            let cut = -1;
-            for (let k = 1; k < X.length; k++) if (zAt(X[k], Y[k]) <= 0 && zAt(X[k - 1], Y[k - 1]) > 0) { cut = k; break; }
-            if (cut > 0) {
-              let lo = 0, hi = 1;
-              for (let it = 0; it < 14; it++) { const mdl = (lo + hi) / 2; if (zAt(lerp(X[cut - 1], X[cut], mdl), lerp(Y[cut - 1], Y[cut], mdl)) > 0) lo = mdl; else hi = mdl; }
-              X[cut] = lerp(X[cut - 1], X[cut], hi); Y[cut] = lerp(Y[cut - 1], Y[cut], hi); Wd[cut] = lerp(Wd[cut - 1], Wd[cut], hi);
-              X.length = Y.length = Wd.length = Z.length = cut + 1;
-            }
-            // colour fade (Z → 0 drives the mouth gradient) over the last ≈ 1.2 cells
-            let acc = 0;
-            for (let k = X.length - 1; k > 0 && acc < 1.2; k--) { Z[k] = Math.min(Z[k], 1.5 * acc / 1.2); acc += Math.hypot(X[k] - X[k - 1], Y[k] - Y[k - 1]); }
-          }
-          const pts = []; for (let i = 0; i < X.length; i++) pts.push(X[i], Y[i]);
-          secs.push({ X: Float32Array.from(X), Y: Float32Array.from(Y), Wd: Float32Array.from(Wd), Z: Float32Array.from(Z), wmax, bb: bboxOf(pts), sea: R.mouth === 'sea' && b0 === R.n - 1 });
-        }
-        a = b;
+  // bounded bake cache: keep the most recent bakes (insertion order), never the ones on screen or the fallback
+  const CACHE_MAX = 20;
+  function trimCache() {
+    const keys = Object.keys(cache);
+    let extra = keys.length - CACHE_MAX;
+    if (extra <= 0) return;
+    const keep = new Set([baseKey(), ovKey(), lastAer]);
+    for (const q of keys) {
+      if (extra <= 0) break;
+      if (!keep.has(q)) { delete cache[q]; extra--; }
+    }
+  }
+  /* ======================= sliced jobs + viewport detail re-simulation (aerial) ======================= */
+  let job = null, detTimer = 0, det = null, detStatus = '', bjob = null, lastAer = null;
+  function runBase(budget) {
+    if (!bjob) return false;
+    const t0 = performance.now();
+    try {
+      while (performance.now() - t0 < budget) {
+        if (bjob.g.next().done) { bjob = null; needDraw = true; scheduleDetail(0); if (st.base !== 'none') ensureStyle(); break; }
       }
-    }
-    return secs;
+    } catch (err) { console.error(err); bjob = null; }
+    return true;
   }
-  // filled ribbon between the two banks of a screen-space polyline (sx, sy) with half-widths hw; [i0, i1]
-  function ribbonPath(c, sx, sy, hw, i0, i1) {
-    const nP = i1 - i0 + 1, lx = new Float32Array(nP), ly = new Float32Array(nP), rx = new Float32Array(nP), ry = new Float32Array(nP);
-    for (let j = 0; j < nP; j++) {
-      const i = i0 + j, ia = Math.max(i0, i - 1), ib = Math.min(i1, i + 1);
-      let tx = sx[ib] - sx[ia], ty = sy[ib] - sy[ia]; const tl = Math.hypot(tx, ty) || 1; tx /= tl; ty /= tl;
-      lx[j] = sx[i] - ty * hw[i]; ly[j] = sy[i] + tx * hw[i]; rx[j] = sx[i] + ty * hw[i]; ry[j] = sy[i] - tx * hw[i];
-    }
-    c.moveTo(lx[0], ly[0]);
-    for (let j = 1; j < nP; j++) c.lineTo(lx[j], ly[j]);
-    for (let j = nP - 1; j >= 0; j--) c.lineTo(rx[j], ry[j]);
-    c.closePath();
-  }
-  const RIV = [66, 94, 96], SHALLOW = [102, 168, 160];
-  const POLY_PX = 2.5;
-  // open polyline (base coords) with a constant true width (m): stroke if thin, polygon if wider than 2.5 px
-  function drawBand(c, pts, Wm, fill, s, mpp) {
-    const lw = (Wm / mpp) * s;
-    if (lw <= POLY_PX) {
-      c.lineCap = 'round'; c.lineJoin = 'round'; c.strokeStyle = fill; c.lineWidth = Math.max(lw, 0.6);
-      c.beginPath(); for (let i = 0; i < pts.length; i += 2) { const [x, y] = toScr(pts[i], pts[i + 1]); i ? c.lineTo(x * s, y * s) : c.moveTo(x * s, y * s); } c.stroke();
-      return;
-    }
-    const m = pts.length >> 1, sx = new Float32Array(m), sy = new Float32Array(m), hw = new Float32Array(m).fill(lw / 2);
-    for (let i = 0; i < m; i++) { const [x, y] = toScr(pts[2 * i], pts[2 * i + 1]); sx[i] = x * s; sy[i] = y * s; }
-    c.fillStyle = fill; c.beginPath(); ribbonPath(c, sx, sy, hw, 0, m - 1); c.fill();
-  }
-  function drawRivers(c, hydroEmph) {
-    const s = dpr, mpp = mPerPx(), v = visRegion(), pad = 2;
-    const inV = (bb) => bb[2] > v.x - pad && bb[3] > v.y - pad && bb[0] < v.x + v.w + pad && bb[1] < v.y + v.h + pad;
-    // oxbow lakes (always outside the main channel, see Layer 3)
-    for (const o of W.riverGraph.oxbows) {
-      const lw = (o.W / mpp) * s;
-      if (lw < 0.15) continue;
-      drawBand(c, o.pts, o.W, `rgba(48,90,94,${clamp(lw / 0.6, 0.15, 0.95)})`, s, mpp);
-    }
-    // thin reaches: strokes (≤ 2.5 px)
-    for (const ch of riverChunks) {
-      if (!inV(ch.bb)) continue;
-      const lw = (ch.W / mpp) * s; // device px, no cap
-      if (lw < 0.06 && !hydroEmph) continue;
-      if (lw > POLY_PX) continue;
-      const a = clamp(lw / 0.7, 0.08, 0.96);
-      const col = [lerp(RIV[0], SHALLOW[0], ch.blend), lerp(RIV[1], SHALLOW[1], ch.blend), lerp(RIV[2], SHALLOW[2], ch.blend)];
-      c.lineCap = 'round'; c.lineJoin = 'round';
-      c.strokeStyle = css(col, a * (1 - 0.55 * ch.blend));
-      c.lineWidth = Math.max(lw, 0.7);
-      c.beginPath();
-      for (let i = 0; i < ch.pts.length; i += 2) { const [x, y] = toScr(ch.pts[i], ch.pts[i + 1]); i ? c.lineTo(x * s, y * s) : c.moveTo(x * s, y * s); }
-      c.stroke();
-    }
-    // wide reaches: water polygons from both banks
-    const thr = (2.0 / s) * mpp; // metres at which a reach reaches 2 device px
-    for (const S_ of riverSecs) {
-      if (S_.wmax < thr || !inV(S_.bb)) continue;
-      const m = S_.X.length, sx = new Float32Array(m), sy = new Float32Array(m), hw = new Float32Array(m);
-      for (let i = 0; i < m; i++) { const [x, y] = toScr(S_.X[i], S_.Y[i]); sx[i] = x * s; sy[i] = y * s; hw[i] = ((S_.Wd[i] / mpp) * s) / 2; }
-      let i = 0;
-      while (i < m) {
-        while (i < m && hw[i] * 2 < 2.0) i++;
-        if (i >= m) break;
-        let j = i;
-        while (j < m - 1 && hw[j + 1] * 2 >= 2.0) j++;
-        const i0 = Math.max(0, i - 1), i1 = Math.min(m - 1, j + 1);
-        if (i1 > i0) {
-          c.fillStyle = css(RIV, 1); c.beginPath(); ribbonPath(c, sx, sy, hw, i0, i1); c.fill();
-          // estuary / mouth: a smooth gradient along the polygon into the shallow-sea colour
-          let k0 = -1;
-          for (let k = i0; k <= i1; k++) if (S_.Z[k] < 1.5) { k0 = k; break; }
-          if (k0 >= 0 && i1 - k0 >= 1) {
-            const g = c.createLinearGradient(sx[k0], sy[k0], sx[i1], sy[i1]);
-            g.addColorStop(0, css(RIV, 0)); g.addColorStop(0.35, css([lerp(RIV[0], SHALLOW[0], 0.5), lerp(RIV[1], SHALLOW[1], 0.5), lerp(RIV[2], SHALLOW[2], 0.5)], 0.9)); g.addColorStop(1, css(SHALLOW, 1));
-            c.fillStyle = g; c.beginPath(); ribbonPath(c, sx, sy, hw, k0, i1); c.fill();
-          }
-        }
-        i = j + 1;
+  function runJob(budget) {
+    if (!job) return;
+    const t0 = performance.now();
+    try {
+      while (performance.now() - t0 < budget) {
+        const r = job.next();
+        if (r.done) { job = null; break; }
       }
-    }
-    // braided reaches (Murray–Paola strips): gravel-bar polygon + channel threads once they are resolvable
-    for (const B of W.riverGraph.braids) {
-      const R = W.riverGraph.rivers[B.river]; if (!R) continue;
-      const nR = B.v1 - B.v0 + 1, k0 = B.v0;
-      const hwPx = (B.hw * R.W[k0 + (nR >> 1)]) / mpp;
-      if (hwPx < 3) continue;
-      if (!inV([R.x[k0] - 3, R.y[k0] - 3, R.x[B.v1] + 3, R.y[B.v1] + 3]) && !inV([R.x[B.v1] - 3, R.y[B.v1] - 3, R.x[k0] + 3, R.y[k0] + 3])) continue;
-      const off = (k, f) => {
-        const ka = Math.max(0, k - 1), kb = Math.min(R.n - 1, k + 1), tx = R.x[kb] - R.x[ka], ty = R.y[kb] - R.y[ka], tl = Math.hypot(tx, ty) || 1;
-        const d = (f * B.hw * R.W[k]) / W.gridMeta.dx_m;
-        return toScr(R.x[k] - (ty / tl) * d, R.y[k] + (tx / tl) * d);
-      };
-      {
-        const sx = new Float32Array(nR), sy = new Float32Array(nR), hw = new Float32Array(nR);
-        for (let r = 0; r < nR; r++) { const [x, y] = toScr(R.x[k0 + r], R.y[k0 + r]); sx[r] = x * s; sy[r] = y * s; hw[r] = ((B.hw * R.W[k0 + r]) / mpp) * s; }
-        c.fillStyle = 'rgba(176,166,138,0.85)'; c.beginPath(); ribbonPath(c, sx, sy, hw, 0, nR - 1); c.fill();
+    } catch (err) { console.error(err); job = null; detStatus = ''; }
+    needDraw = true;
+  }
+  function cancelDetail() { clearTimeout(detTimer); job = null; det = null; detStatus = ''; }
+  function scheduleDetail(delay) {
+    clearTimeout(detTimer);
+    if (!isAer()) return;
+    detTimer = setTimeout(startDetail, delay === undefined ? 260 : delay);
+  }
+  // the region the screen shows, with a margin, on a fine grid of roughly constant size (cost ∝ screen, not zoom)
+  function wantedRegion() {
+    if (!D || view.z < 1.5) return null;
+    const vw = GW / view.z, vh = GH / view.z, mx = vw * 0.12, my = vh * 0.12;
+    const rx0 = clamp(view.x * GW - mx, 0, GW), ry0 = clamp(view.y * GH - my, 0, GH);
+    const rx1 = clamp(view.x * GW + vw + mx, 0, GW), ry1 = clamp(view.y * GH + vh + my, 0, GH);
+    const fw = Math.round(clamp((rx1 - rx0) * view.z * 1.15, 64, 460));
+    const fh = Math.max(8, Math.round((fw * (ry1 - ry0)) / (rx1 - rx0)));
+    return { rx0, ry0, rw: rx1 - rx0, rh: ry1 - ry0, fw, fh, z: view.z };
+  }
+  const covers = (d, r) => d && d.z >= r.z * 0.85 && d.z <= r.z * 1.6 && d.rx0 <= r.rx0 + 0.5 && d.ry0 <= r.ry0 + 0.5 && d.rx0 + d.rw >= r.rx0 + r.rw - 0.5 && d.ry0 + d.rh >= r.ry0 + r.rh - 0.5;
+  function startDetail() {
+    if (!D || !isAer()) return;
+    if (!cache[baseKey()]) { scheduleDetail(150); return; } // base bake still pending (Lab.busy)
+    const r = wantedRegion();
+    if (!r) { if (det) { det = null; needDraw = true; } job = null; detStatus = ''; return; }
+    const reuse = det && covers(det, { ...r, rx0: view.x * GW, ry0: view.y * GH, rw: GW / view.z, rh: GH / view.z });
+    const key = baseKey(), okey = st.base !== 'none' && OV_RASTER[st.base] ? ovKey() : null;
+    if (reuse && det.imgs[key] && det.imgs[key].done && (!okey || det.imgs[okey])) return;
+    job = (function* () {
+      if (!reuse) {
+        const nd = { ...r, FS: null, imgs: {}, app: {} };
+        detStatus = 'SIMULATING';
+        nd.FS = yield* S.detailGen(D, r.rx0, r.ry0, r.rw, r.rh, r.fw, r.fh);
+        det = nd;
       }
-      let fm = 0; for (const f of B.flux) fm = Math.max(fm, f);
-      const thW = Math.max(0.8, ((2 * hwPx) / B.nC) * 0.9) * s;
-      for (let col = 0; col < B.nC; col++) {
-        const f = ((col + 0.5) / B.nC) * 2 - 1;
-        let run = [];
-        const flush = () => {
-          if (run.length >= 4) {
-            if (thW <= POLY_PX) { c.lineCap = 'butt'; c.strokeStyle = css(RIV, 0.95); c.lineWidth = thW; c.beginPath(); for (let q = 0; q < run.length; q += 2) q ? c.lineTo(run[q], run[q + 1]) : c.moveTo(run[q], run[q + 1]); c.stroke(); }
-            else { const m = run.length >> 1, sx = new Float32Array(m), sy = new Float32Array(m), hw = new Float32Array(m).fill(thW / 2); for (let q = 0; q < m; q++) { sx[q] = run[2 * q]; sy[q] = run[2 * q + 1]; } c.fillStyle = css(RIV, 0.95); c.beginPath(); ribbonPath(c, sx, sy, hw, 0, m - 1); c.fill(); }
-          }
-          run = [];
-        };
-        for (let r = 0; r < nR; r++) {
-          if (B.flux[r * B.nC + col] > fm * 0.06) { const [x, y] = off(k0 + r, f); run.push(x * s, y * s); } else flush();
-        }
-        flush();
-      }
-    }
-    // DeltaRCM distributary networks
-    for (const D of W.riverGraph.deltas) {
-      const [ax, ay] = toScr(D.x0 - 0.5, D.y0 - 0.5), wpx = D.w * D.cs * pxPerCell();
-      if (wpx < 24) continue;
-      if (!D._cv) {
-        const cv = Lab.canvas(D.w, D.h), cx = cv.getContext('2d'), im = cx.createImageData(D.w, D.h);
-        for (let i = 0; i < D.w * D.h; i++) if (D.chan[i]) { im.data[i * 4] = RIV[0]; im.data[i * 4 + 1] = RIV[1]; im.data[i * 4 + 2] = RIV[2]; im.data[i * 4 + 3] = 235; }
-        cx.putImageData(im, 0, 0); D._cv = cv;
-      }
-      c.imageSmoothingEnabled = true;
-      c.drawImage(D._cv, ax * s, ay * s, wpx * s, D.h * D.cs * pxPerCell() * s);
-    }
-    // detail tributaries (zoom LOD) — same true-width rule
-    if (det && det.D && det.cv) {
-      for (const R of det.D.tribs) {
-        let lwS = 0; for (let k = 0; k < R.n; k++) lwS += R.W[k];
-        const pts = []; for (let k = 0; k < R.n; k++) pts.push(R.x[k], R.y[k]);
-        const Wm = lwS / R.n, lw = (Wm / mpp) * s;
-        drawBand(c, pts, Wm, css(RIV, clamp(lw / 0.7, 0.1, 0.9)), s, mpp);
-      }
-    }
+      if (!det.imgs[key] || !det.imgs[key].done) yield* bakeDetail(det, key);
+      if (okey && !det.imgs[okey]) { yield; det.imgs[okey] = { cv: dataImage(det.FS, st.base, mi()), done: true }; }
+      detStatus = '';
+    })();
+    wake(); // the frame loop sleeps when idle: pump the job
   }
-
-  /* ======================= A. base-surface layers (exclusive) ======================= */
-  const ramp = (stops, v) => {
-    if (v <= stops[0][0]) return stops[0][1];
-    for (let i = 1; i < stops.length; i++) if (v <= stops[i][0]) { const [a, ca] = stops[i - 1], [b, cb] = stops[i], t = (v - a) / (b - a); return [lerp(ca[0], cb[0], t), lerp(ca[1], cb[1], t), lerp(ca[2], cb[2], t)]; }
-    return stops[stops.length - 1][1];
-  };
-  const R_ELEV_L = [[0, [52, 110, 62]], [200, [120, 160, 84]], [600, [196, 190, 120]], [1500, [176, 128, 82]], [3000, [140, 110, 100]], [4500, [220, 214, 210]], [7200, [255, 255, 255]]];
-  const R_ELEV_S = [[-7000, [8, 18, 52]], [-4000, [18, 46, 110]], [-1500, [36, 92, 160]], [-200, [80, 150, 200]], [0, [170, 220, 236]]];
-  const R_LAKE = [[0, [150, 228, 214]], [30, [60, 176, 170]], [150, [16, 100, 112]], [600, [6, 52, 70]]];
-  const R_TEMP = [[-30, [70, 40, 140]], [-15, [60, 90, 210]], [0, [150, 210, 245]], [10, [130, 210, 120]], [20, [245, 220, 90]], [30, [235, 110, 40]], [40, [150, 20, 30]]];
-  const R_PREC_M = [[0, [250, 240, 214]], [20, [214, 226, 150]], [60, [120, 200, 150]], [150, [50, 150, 200]], [300, [40, 70, 180]], [600, [80, 30, 140]]];
-  const R_STRESS = [[-1, [40, 90, 220]], [-0.3, [130, 180, 240]], [0, [236, 236, 236]], [0.3, [245, 170, 110]], [1, [200, 40, 30]]];
-  const R_SST = [[-5, [30, 70, 200]], [-1.5, [120, 170, 240]], [0, [236, 236, 236]], [1.5, [245, 160, 120]], [5, [200, 30, 40]]];
-  function layerColor(id, i, m, shade) {
-    const t = W.water_type[i], z = W.z_topo[i];
-    if (id === 'elev') {
-      let c;
-      if (t === WT.LAKE || t === WT.SALT || (t === WT.LAGOON)) c = ramp(R_LAKE, Math.max(0, W.z_water[i] - z));
-      else if (t === WT.SEA) c = ramp(R_ELEV_S, z);
-      else c = ramp(R_ELEV_L, Math.max(0, t === WT.RIVER ? W.z_water[i] : z));
-      const k = t === WT.SEA ? 0.85 + 0.15 * shade : 0.55 + 0.5 * shade;
-      return [c[0] * k, c[1] * k, c[2] * k, 255];
-    }
-    if (id === 'tect') { const c = ramp(R_STRESS, clamp(W.stress[i], -1, 1)), u = 0.75 + 0.25 * clamp(W.uplift_U[i] * 0.5, -1, 1); return [c[0] * u, c[1] * u, c[2] * u, 255]; }
-    if (id === 'soil') {
-      if (t !== WT.LAND) return null;
-      const a = W.soil_comp, f = a[i], g = a[N + i], r = a[2 * N + i], v = a[3 * N + i], fe = 0.6 + 0.4 * clamp(W.soil_fert[i], 0, 1);
-      return [(f * 60 + g * 236 + r * 160 + v * 210) * fe, (f * 170 + g * 200 + r * 150 + v * 70) * fe, (f * 70 + g * 120 + r * 160 + v * 190) * fe, 255];
-    }
-    if (id === 'temp') { const c = ramp(R_TEMP, S.tempAt(W, i, m)); return [c[0], c[1], c[2], 255]; }
-    if (id === 'prec') { const p = S.precAt(W, i, m); const c = ramp(R_PREC_M, m >= 12 ? p / 12 : p); return [c[0], c[1], c[2], 255]; }
-    if (id === 'sst') {
-      if (t !== WT.SEA && t !== WT.LAGOON) return null;
-      const x = i % GW, y = (i / GW) | 0, mm = m >= 12 ? -1 : m;
-      let dT = 0;
-      if (mm < 0) { for (let k = 0; k < 12; k++) dT += sampC(W.sst_anom_m, k * NC, x, y); dT /= 12; } else dT = sampC(W.sst_anom_m, mm * NC, x, y);
-      const c = ramp(R_SST, dT);
-      return [c[0], c[1], c[2], 255];
-    }
-    if (id === 'biome') { const b = BIOME[W.biome_id[i]]; return b ? [b.col[0], b.col[1], b.col[2], 255] : null; }
-    return null;
+  function* bakeDetail(d, key) {
+    const FS = d.FS;
+    detStatus = 'BAKING';
+    // output covers the region at about screen resolution (capped)
+    const pxPerCell = (rect.w * dpr * view.z) / GW;
+    const q = Math.min(1, 1700 / (rect.w * dpr));
+    const ow = Math.max(16, Math.round(d.rw * pxPerCell * q)), oh = Math.max(16, Math.round(d.rh * pxPerCell * q));
+    const cv = Lab.canvas(ow, oh);
+    const rec = { cv, done: false };
+    d.imgs[key] = rec;
+    if (!d.app[mi()]) d.app[mi()] = S.appearance(FS, mi());
+    yield;
+    if (!TX) TX = makeTextures(D.seed);
+    yield* renderAerialGen(FS, d.app[mi()], cv, d.rx0, d.ry0, d.rw, d.rh, true);
+    rec.done = true;
   }
-  function buildLayer() {
-    const id = st.base, m = st.month;
-    if (ovCache && ovCache.id === id && ovCache.m === m && ovCache.W === W) return ovCache;
-    const cv = Lab.canvas(GW, GH), cx = cv.getContext('2d'), img = cx.createImageData(GW, GH);
-    if (!W._shade) W._shade = hornShade(W.z_topo, GW, GH, W.gridMeta.dx_m, (j) => (W.water_type[j] === WT.SEA ? W.z_topo[j] * 0.15 : Math.max(0, isLakeT(W.water_type[j]) ? W.z_water[j] : W.z_topo[j])));
-    for (let i = 0; i < N; i++) {
-      const c = layerColor(id, i, m, W._shade[i]);
-      if (!c) continue;
-      img.data[i * 4] = c[0]; img.data[i * 4 + 1] = c[1]; img.data[i * 4 + 2] = c[2]; img.data[i * 4 + 3] = c[3];
-    }
-    cx.putImageData(img, 0, 0);
-    const lines = [];
-    if (id === 'temp') { const f = new Float32Array(N); for (let i = 0; i < N; i++) f[i] = S.tempAt(W, i, m); lines.push({ pl: Lab.contours(f, GW, GH, 0), col: 'rgba(255,255,255,0.95)', w: 1.6, dash: null }); }
-    if (id === 'prec') { // rain shadow: P < 60 % of the 40 km mean, land only
-      const f = new Float32Array(N); for (let i = 0; i < N; i++) f[i] = S.precAt(W, i, m);
-      const r = Math.max(1, Math.round(20 / kmPerCell())), mean = S.blur(f, GW, GH, Math.min(r, 40), 2), q = new Float32Array(N);
-      for (let i = 0; i < N; i++) q[i] = W.water_type[i] === WT.LAND ? f[i] / Math.max(1e-3, mean[i]) : 1;
-      lines.push({ pl: Lab.contours(S.blur(q, GW, GH, 1, 1), GW, GH, 0.6), col: 'rgba(40,20,10,0.85)', w: 1.3, dash: [5, 4] });
-    }
-    let hatch = null;
-    if (id === 'sst') {
-      hatch = [];
-      const mm = m >= 12 ? 6 : m;
-      for (let y = 0; y < Hc; y++) for (let x = 0; x < Wc; x++) { const c = y * Wc + x; if (W.upwelling_m[mm * NC + c] > 2e-6 && W.water_type[cellIdx(x * CF + 1, y * CF + 1)] === WT.SEA) hatch.push(x * CF + 1, y * CF + 1); }
-    }
-    ovCache = { id, m, W, cv, lines, hatch };
-    return ovCache;
-  }
-  const LEGENDS = {
-    elev: () => ({ t: '標高・水深（m）', g: [...R_ELEV_S, ...R_ELEV_L.slice(1)].map(([v, c]) => [(v + 7000) / 14200, c]), ticks: [[-7000, '−7000'], [-200, ''], [0, '0'], [1500, '1500'], [4500, '4500'], [7200, '+7200']].map(([v, s]) => [(v + 7000) / 14200, s]), extra: '<span class="sw" style="background:linear-gradient(90deg,#96e4d6,#063446)"></span>湖（水深）' }),
-    tect: () => ({ t: '地殻応力 σ', g: R_STRESS.map(([v, c]) => [(v + 1) / 2, c]), ticks: [[0, '引張'], [0.5, '0'], [1, '圧縮']] }),
-    soil: () => ({ t: '土壌組成', sw: [['肥沃土', [60, 170, 70]], ['砂礫', [236, 200, 120]], ['裸岩', [160, 150, 160]], ['火山性', [210, 70, 190]]] }),
-    temp: () => ({ t: `気温（°C・${monthLabel(st.month)}）`, g: R_TEMP.map(([v, c]) => [(v + 30) / 70, c]), ticks: [[0, '−30'], [30 / 70, '0'], [50 / 70, '20'], [1, '40']], extra: '<span class="ln"></span>0 °C 凍結線' }),
-    prec: () => ({ t: `降水量（mm/月・${monthLabel(st.month)}）`, g: R_PREC_M.map(([v, c]) => [v / 600, c]), ticks: [[0, '0'], [60 / 600, '60'], [150 / 600, '150'], [300 / 600, '300'], [1, '600+']], extra: '<span class="ln dash"></span>雨陰域' }),
-    sst: () => ({ t: '海面水温偏差 ΔT（°C）', g: R_SST.map(([v, c]) => [(v + 5) / 10, c]), ticks: [[0, '−5 寒流'], [0.5, '0'], [1, '+5 暖流']], extra: '<span class="sw hatch"></span>沿岸湧昇域' }),
-    biome: () => {
-      const cnt = new Map(); for (let i = 0; i < N; i += 3) cnt.set(W.biome_id[i], (cnt.get(W.biome_id[i]) || 0) + 1);
-      return { t: 'バイオーム（要約）', sw: [...cnt.entries()].sort((a, b) => b[1] - a[1]).slice(0, 8).map(([b]) => [BIOME[b].name, BIOME[b].col]) };
-    },
-  };
-  function updateLegend() {
-    const L = ui.legend;
-    if (!L) return;
-    const f = isAer() && W && LEGENDS[st.base];
-    L.style.display = f ? '' : 'none';
-    if (!f) return;
-    const d = f();
-    let h = `<div class="lt">${d.t}</div>`;
-    if (d.g) {
-      h += `<div class="lg" style="background:linear-gradient(90deg,${d.g.map(([p, c]) => `rgb(${c.map(Math.round).join(',')}) ${(p * 100).toFixed(1)}%`).join(',')})"></div><div class="lk">`;
-      for (const [p, s] of d.ticks) if (s) h += `<span style="left:${(p * 100).toFixed(1)}%">${s}</span>`;
-      h += '</div>';
-    }
-    if (d.sw) h += '<div class="ls">' + d.sw.map(([n, c]) => `<span><em style="background:rgb(${c.join(',')})"></em>${n}</span>`).join('') + '</div>';
-    if (d.extra) h += `<div class="lx">${d.extra}</div>`;
-    L.innerHTML = h;
-  }
-
-  /* ======================= B. vector overlays (any combination) ======================= */
-  function strokePolys(c, pls, col, w, dash) {
-    const s = dpr;
-    c.strokeStyle = col; c.lineWidth = w * s; c.setLineDash(dash ? dash.map((d) => d * s) : []);
-    c.beginPath();
-    for (const pl of pls) for (let i = 0; i < pl.length; i += 2) { const [x, y] = toScr(pl[i], pl[i + 1]); i ? c.lineTo(x * s, y * s) : c.moveTo(x * s, y * s); }
-    c.stroke(); c.setLineDash([]);
-  }
-  let contourSet = null;
-  function contours() {
-    if (contourSet && contourSet.W === W) return contourSet;
-    const sea = new Float32Array(N), z = new Float32Array(N);
-    for (let i = 0; i < N; i++) { const t = W.water_type[i]; sea[i] = t === WT.SEA || t === WT.LAGOON ? -1 : 1; z[i] = t === WT.SEA ? W.z_topo[i] : Math.max(1, isLakeT(t) ? W.z_water[i] : W.z_topo[i]); }
-    let zmax = 0; for (let i = 0; i < N; i++) zmax = Math.max(zmax, z[i]);
-    const step = zmax > 3000 ? 500 : zmax > 1200 ? 200 : 100;
-    const main = [];
-    for (let lv = step; lv < zmax; lv += step) main.push({ lv, pl: Lab.contours(z, GW, GH, lv), bold: lv % (step * 5) === 0 });
-    contourSet = { W, coast: Lab.contours(S.blur(sea, GW, GH, 1, 1), GW, GH, 0), shelf: Lab.contours(z, GW, GH, -200), main, step };
-    return contourSet;
-  }
-  function drawContours(c) {
-    const C = contours();
-    strokePolys(c, C.shelf, 'rgba(160,220,255,0.65)', 0.9, [4, 3]);
-    for (const L of C.main) strokePolys(c, L.pl, L.bold ? 'rgba(80,46,20,0.75)' : 'rgba(90,56,26,0.45)', L.bold ? 1.0 : 0.6, null);
-    strokePolys(c, C.coast, 'rgba(255,250,235,0.95)', 1.3, null);
-  }
-  function drawCrust(c) {
-    const s = dpr;
-    for (const L of W.faultLines) {
-      const col = L.type === 1 || L.type === 4 ? 'rgba(255,120,80,0.95)' : L.type === 2 ? 'rgba(110,200,255,0.95)' : L.type === 3 ? 'rgba(250,220,100,0.95)' : 'rgba(255,255,255,0.8)';
-      const fault = !(L.type >= 1 && L.type <= 4);
-      strokePolys(c, [L.pts], col, fault ? 1.1 : 1.6, fault ? [5, 4] : null);
-      if (fault) continue;
-      // boundary symbols along the line: convergent ▲ (teeth), divergent | (ticks), transform ⇀ (half arrows)
-      let acc = 0;
-      for (let i = 2; i < L.pts.length; i += 2) {
-        const [ax, ay] = toScr(L.pts[i - 2], L.pts[i - 1]), [bx, by] = toScr(L.pts[i], L.pts[i + 1]);
-        const dl = Math.hypot(bx - ax, by - ay); acc += dl;
-        if (acc < 26) continue;
-        acc = 0;
-        const ux = (bx - ax) / (dl || 1), uy = (by - ay) / (dl || 1), nx = -uy, ny = ux;
-        c.fillStyle = col; c.strokeStyle = col; c.lineWidth = 1.4 * s;
-        c.beginPath();
-        if (L.type === 1 || L.type === 4) { c.moveTo((bx - ux * 4) * s, (by - uy * 4) * s); c.lineTo((bx + ux * 4) * s, (by + uy * 4) * s); c.lineTo((bx + nx * 6) * s, (by + ny * 6) * s); c.closePath(); c.fill(); }
-        else if (L.type === 2) { c.moveTo((bx - nx * 5) * s, (by - ny * 5) * s); c.lineTo((bx + nx * 5) * s, (by + ny * 5) * s); c.stroke(); }
-        else { c.moveTo((bx - ux * 6 + nx * 3) * s, (by - uy * 6 + ny * 3) * s); c.lineTo((bx + ux * 6 + nx * 3) * s, (by + uy * 6 + ny * 3) * s); c.lineTo((bx + ux * 2 + nx * 6) * s, (by + uy * 2 + ny * 6) * s); c.stroke(); }
-      }
-    }
-    for (const v of W.volcanoes) {
-      const [x, y] = toScr(v.x, v.y), r = 5.5 * s;
-      c.fillStyle = v.act > 0.45 ? 'rgba(255,80,40,0.95)' : 'rgba(200,120,90,0.9)';
-      c.strokeStyle = 'rgba(20,10,8,0.9)'; c.lineWidth = 1 * s;
-      c.beginPath(); c.moveTo(x * s, y * s - r); c.lineTo(x * s + r, y * s + r * 0.7); c.lineTo(x * s - r, y * s + r * 0.7); c.closePath(); c.fill(); c.stroke();
-      if (v.type === 'caldera') { c.beginPath(); c.arc(x * s, y * s, r * 1.5, 0, 6.283); c.stroke(); }
-    }
-  }
-  // flow-direction basins (D∞ angle → steepest neighbour) for the main divides
-  function basins() {
-    if (basinCache && basinCache.W === W) return basinCache;
-    const nxt = new Int32Array(N).fill(-1), lab = new Int32Array(N).fill(-1);
-    for (let i = 0; i < N; i++) {
-      if (W.water_type[i] !== WT.LAND && W.water_type[i] !== WT.RIVER) continue;
-      const th = W.flow_dir[i], dx = Math.round(Math.cos(th)), dy = Math.round(-Math.sin(th));
-      const x = (i % GW) + dx, y = ((i / GW) | 0) + dy;
-      if ((dx || dy) && x >= 0 && y >= 0 && x < GW && y < GH) nxt[i] = y * GW + x;
-    }
-    const stack = [];
-    for (let i = 0; i < N; i++) {
-      if (lab[i] >= 0 || (W.water_type[i] !== WT.LAND && W.water_type[i] !== WT.RIVER)) continue;
-      let j = i, guard = 0; stack.length = 0;
-      while (j >= 0 && lab[j] < 0 && guard++ < 4000 && (W.water_type[j] === WT.LAND || W.water_type[j] === WT.RIVER)) { stack.push(j); lab[j] = -2; j = nxt[j]; }
-      const L = j >= 0 && lab[j] >= 0 ? lab[j] : stack[stack.length - 1];
-      for (const k of stack) lab[k] = L;
-    }
-    const area = new Map(); for (let i = 0; i < N; i++) if (lab[i] >= 0) area.set(lab[i], (area.get(lab[i]) || 0) + 1);
-    const top = new Set([...area.entries()].sort((a, b) => b[1] - a[1]).slice(0, 10).map((e) => e[0]));
-    const segs = [];
-    for (let y = 0; y < GH - 1; y++) for (let x = 0; x < GW - 1; x++) {
-      const i = y * GW + x, a = lab[i];
-      if (a < 0) continue;
-      const r = lab[i + 1], d = lab[i + GW];
-      if (r >= 0 && r !== a && (top.has(a) || top.has(r))) segs.push([x + 0.5, y - 0.5, x + 0.5, y + 0.5]);
-      if (d >= 0 && d !== a && (top.has(a) || top.has(d))) segs.push([x - 0.5, y + 0.5, x + 0.5, y + 0.5]);
-    }
-    basinCache = { W, segs };
-    return basinCache;
-  }
-  function drawHydro(c) {
-    const s = dpr, B = basins();
-    c.strokeStyle = 'rgba(255,214,120,0.8)'; c.lineWidth = 1.1 * s; c.setLineDash([3 * s, 3 * s]);
-    c.beginPath();
-    for (const [x0, y0, x1, y1] of B.segs) { const [a, b] = toScr(x0, y0), [e, f] = toScr(x1, y1); c.moveTo(a * s, b * s); c.lineTo(e * s, f * s); }
-    c.stroke(); c.setLineDash([]);
-    const OC = ['#7dd3fc', '#38bdf8', '#22d3ee', '#06b6d4', '#0ea5e9', '#2563eb', '#1d4ed8', '#1e40af'];
-    c.lineCap = 'round';
-    for (const ch of riverChunks) {
-      if (ch.ord < 2 && view.z < 3) continue;
-      c.strokeStyle = OC[clamp(ch.ord - 1, 0, 7)]; c.lineWidth = (0.6 + 0.45 * ch.ord) * s;
-      c.beginPath();
-      for (let i = 0; i < ch.pts.length; i += 2) { const [x, y] = toScr(ch.pts[i], ch.pts[i + 1]); i ? c.lineTo(x * s, y * s) : c.moveTo(x * s, y * s); }
-      c.stroke();
-    }
-  }
-
-  /* ---- animated particles: wind (white) / currents (warm red · cold blue), on the selected month ---- */
-  let particles = null, trails = null, vcv = null;
-  // display speed of current particles: the map's 90th-percentile surface current moves ≈ 60 px/s
-  let curScale = null;
-  function curPxs() {
-    if (curScale && curScale.W === W) return curScale.v;
-    const a = [];
-    for (let i = 0; i < NC; i += 3) { const s_ = Math.hypot(W.curr_m[6 * 2 * NC + i], W.curr_m[(6 * 2 + 1) * NC + i]); if (s_ > 1e-4) a.push(s_); }
-    a.sort((p, q) => p - q);
-    const p90 = a.length ? a[(a.length * 0.9) | 0] : 0.1;
-    curScale = { W, v: clamp(60 / Math.max(p90, 0.01), 90, 2400) };
-    return curScale.v;
-  }
-  function drawAnim(dt) {
-    if (!vcv || vcv.width !== cv2.width || vcv.height !== cv2.height) { vcv = Lab.canvas(cv2.width, cv2.height); needDraw = true; }
-    if (needDraw) { draw2D(vcv.getContext('2d')); trails = null; }
-    if (!trails || trails.width !== cv2.width) trails = Lab.canvas(cv2.width, cv2.height);
-    const tc = trails.getContext('2d'), s = dpr, v = visRegion();
-    const m = st.month >= 12 ? 6 : st.month, kf = mode === 'phone' ? 0.6 : 1;
-    const kinds = [];
-    if (st.vec.wind) kinds.push('wind');
-    if (st.vec.curr) kinds.push('curr');
-    const isSea = (x, y) => W.water_type[cellIdx(x, y)] === WT.SEA;
-    const spawn = (p) => {
-      for (let t = 0; t < 16; t++) {
-        p.x = v.x + Math.random() * v.w; p.y = v.y + Math.random() * v.h;
-        if (p.k !== 'curr' || isSea(p.x, p.y)) break;
-      }
-      p.age = 0; p.life = 1.5 + Math.random() * 3; p.dead = p.k === 'curr' && !isSea(p.x, p.y);
-    };
-    // particle budget: currents 1 400, winds 1 200 (phone × 0.6)
-    const key = kinds.join() + kf;
-    if (!particles || particles.kinds !== key) {
-      particles = []; particles.kinds = key;
-      for (const k of kinds) { const nK = Math.round((k === 'curr' ? 1400 : 1200) * kf); for (let i = 0; i < nK; i++) { const p = { k }; spawn(p); p.age = Math.random() * p.life; particles.push(p); } }
-    }
-    // trails on an off-screen canvas: residual decay 0.93 per 60 Hz frame (frame-rate independent)
-    tc.globalCompositeOperation = 'destination-out';
-    tc.fillStyle = `rgba(0,0,0,${clamp(1 - Math.pow(0.93, dt * 60), 0.03, 0.5)})`;
-    tc.fillRect(0, 0, trails.width, trails.height);
-    tc.globalCompositeOperation = 'source-over';
-    tc.lineCap = 'round'; tc.lineJoin = 'round';
-    const ppc = pxPerCell();
-    // buckets: wind by speed (alpha / width), currents by SST anomaly (warm red→orange, cold cyan→blue, neutral) × speed
-    const WB = 4, CB = 7, wP = [], cP = [];
-    for (let b = 0; b < WB; b++) wP.push(new Path2D());
-    for (let b = 0; b < CB * 2; b++) cP.push(new Path2D());
-    for (const p of particles) {
-      const off = m * 2 * NC;
-      const A = p.k === 'wind' ? W.wind_m : W.curr_m;
-      const pxs = p.k === 'wind' ? 7 : curPxs(), kk = (pxs * dt) / ppc; // screen px per second per (m/s)
-      const ox = p.x, oy = p.y;
-      // RK2 (midpoint) streamline advection on the non-divergent field: particles follow curved gyres without drifting outward
-      const u1 = sampC(A, off, ox, oy), v1 = sampC(A, off + NC, ox, oy);
-      const mx = ox + 0.5 * u1 * kk, my = oy - 0.5 * v1 * kk;
-      const u = sampC(A, off, mx, my), vv = sampC(A, off + NC, mx, my);
-      p.x = ox + u * kk; p.y = oy - vv * kk;
-      p.age += dt;
-      // a current particle that touches land dies at once and respawns at sea (no visible landfall)
-      const bad = p.k === 'curr' && (p.dead || !isSea(p.x, p.y) || !isSea(mx, my));
-      if (p.age > p.life || bad || p.x < v.x || p.y < v.y || p.x > v.x + v.w || p.y > v.y + v.h) { spawn(p); continue; }
-      const [ax, ay] = toScr(ox, oy), [bx, by] = toScr(p.x, p.y);
-      const sp = Math.hypot(u, vv);
-      let P2;
-      if (p.k === 'wind') P2 = wP[clamp(Math.floor(sp / 4), 0, WB - 1)];
-      else {
-        const dT = sampC(W.sst_anom_m, m * NC, p.x, p.y);
-        const cls = dT > 0.5 ? 1 + clamp(Math.floor((dT - 0.5) / 1.2), 0, 2) : dT < -0.5 ? 4 + clamp(Math.floor((-dT - 0.5) / 1.2), 0, 2) : 0;
-        P2 = cP[cls * 2 + (sp > 0.25 ? 1 : 0)];
-      }
-      P2.moveTo(ax * s, ay * s); P2.lineTo(bx * s, by * s);
-    }
-    // winds: white streamlines, opacity and width with speed, a very thin dark rim (visible on snow and desert)
-    for (let b = 0; b < WB; b++) {
-      const lw = (1.2 + 0.2 * b) * s, al = 0.45 + 0.17 * b;
-      tc.lineWidth = lw + 1.1 * s; tc.strokeStyle = `rgba(10,16,22,${(al * 0.35).toFixed(3)})`; tc.stroke(wP[b]);
-      tc.lineWidth = lw; tc.strokeStyle = `rgba(255,255,255,${al.toFixed(3)})`; tc.stroke(wP[b]);
-    }
-    // currents: warm #ff5e3a…#ff9f43, cold #00d2ff…#2e86de, neutral pale white; width 1.6–2.4 px with speed
-    const CC = [[232, 240, 246], [255, 159, 67], [255, 126, 61], [255, 94, 58], [0, 210, 255], [23, 172, 239], [46, 134, 222]];
-    for (let cls = 0; cls < CB; cls++) for (let f = 0; f < 2; f++) {
-      const c = CC[cls], lw = (f ? 2.4 : 1.6) * s;
-      tc.lineWidth = lw + 1 * s; tc.strokeStyle = 'rgba(6,14,24,0.28)'; tc.stroke(cP[cls * 2 + f]);
-      tc.lineWidth = lw; tc.strokeStyle = `rgba(${c[0]},${c[1]},${c[2]},${cls ? 0.95 : 0.75})`; tc.stroke(cP[cls * 2 + f]);
-    }
-    c2.setTransform(1, 0, 0, 1, 0, 0);
-    c2.drawImage(vcv, 0, 0);
-    c2.save(); c2.beginPath(); c2.rect(rect.x * s, rect.y * s, rect.w * s, rect.h * s); c2.clip();
-    c2.drawImage(trails, 0, 0);
+  // draw a baked image covering base region (rx0, ry0, rw, rh) through the current view
+  function blitRegion(img, rx0, ry0, rw, rh, alpha) {
+    const sx = rect.x + (rx0 / GW - view.x) * view.z * rect.w, sy = rect.y + (ry0 / GH - view.y) * view.z * rect.h;
+    const sw = (rw / GW) * view.z * rect.w, sh = (rh / GH) * view.z * rect.h;
+    c2.save();
+    c2.beginPath();
+    c2.rect(rect.x * dpr, rect.y * dpr, rect.w * dpr, rect.h * dpr);
+    c2.clip();
+    if (alpha !== undefined) c2.globalAlpha = alpha;
+    c2.drawImage(img, sx * dpr, sy * dpr, sw * dpr, sh * dpr);
     c2.restore();
   }
-
-  /* ======================= composition ======================= */
-  function drawMapImage(c, img, x0, y0, w, h) { // img covers base cells [x0, x0+w) × [y0, y0+h)
-    const s = dpr, [ax, ay] = toScr(x0 - 0.5, y0 - 0.5), sc = pxPerCell();
-    c.drawImage(img, ax * s, ay * s, w * sc * s, h * sc * s);
+  function blitView(img, alpha) {
+    const sw = img.width / view.z, sh = img.height / view.z;
+    if (alpha !== undefined) c2.globalAlpha = alpha;
+    c2.drawImage(img, view.x * img.width, view.y * img.height, sw, sh, rect.x * dpr, rect.y * dpr, rect.w * dpr, rect.h * dpr);
+    c2.globalAlpha = 1;
   }
+
+  /* ======================= 2D frame composition ======================= */
   function draw2D(target) {
-    const c = target || c2, s = dpr;
-    needDraw = false;
+    let key = baseKey();
+    let base = cache[key];
+    if (!base && isAer() && lastAer && cache[lastAer]) { key = lastAer; base = cache[key]; } // previous month while the new one bakes
+    const c = target || c2;
+    const prev = c2;
+    c2 = c;
     c.setTransform(1, 0, 0, 1, 0, 0);
-    c.fillStyle = '#0b1117';
+    if (isOld()) {
+      const g = c.createRadialGradient(cv2.width / 2, cv2.height / 2, 0, cv2.width / 2, cv2.height / 2, Math.hypot(cv2.width, cv2.height) / 2);
+      g.addColorStop(0, '#2a1d14');
+      g.addColorStop(1, '#0d0906');
+      c.fillStyle = g;
+    } else c.fillStyle = '#07090c';
     c.fillRect(0, 0, cv2.width, cv2.height);
-    if (!W) return;
-    c.save();
-    c.beginPath(); c.rect(rect.x * s, rect.y * s, rect.w * s, rect.h * s); c.clip();
-    c.imageSmoothingEnabled = true; c.imageSmoothingQuality = 'high';
-    if (isAer()) {
-      if (aer) drawMapImage(c, aer.cv, 0, 0, GW, GH);
-      if (det && det.D && det.cv && view.z >= 1.5) drawMapImage(c, det.cv, det.D.rx0, det.D.ry0, det.D.rw, det.D.rh);
-      drawRivers(c, st.vec.hydro);
-      if (st.base !== 'none') {
-        const L = buildLayer();
-        c.globalAlpha = st.baseAlpha;
-        drawMapImage(c, L.cv, 0, 0, GW, GH);
-        c.globalAlpha = 1;
-        for (const ln of L.lines) strokePolys(c, ln.pl, ln.col, ln.w, ln.dash);
-        if (L.hatch) {
-          c.strokeStyle = 'rgba(34,211,238,0.9)'; c.lineWidth = 1 * s;
-          c.beginPath();
-          const r = (CF / 2) * pxPerCell();
-          for (let k = 0; k < L.hatch.length; k += 2) { const [x, y] = toScr(L.hatch[k], L.hatch[k + 1]); c.moveTo((x - r) * s, (y + r) * s); c.lineTo((x + r) * s, (y - r) * s); }
-          c.stroke();
-        }
-      }
-      if (st.vec.contour) drawContours(c);
-      if (st.vec.hydro) drawHydro(c);
-      if (st.vec.crust) drawCrust(c);
-    } else if (isOld()) {
-      if (!oldCache) oldCache = bakeOld(null);
-      drawMapImage(c, oldCache, 0, 0, GW, GH);
-      if (oldHi && Math.abs(oldHi.z - view.z) < 0.01) drawMapImage(c, oldHi.cv, oldHi.rx0, oldHi.ry0, oldHi.rw, oldHi.rh);
+    if (!base) { c2 = prev; return; }
+    if (isAer()) lastAer = key;
+    needDraw = false;
+    if (isOld()) {
+      c.shadowColor = 'rgba(0,0,0,0.6)'; c.shadowBlur = 24 * dpr; c.shadowOffsetY = 6 * dpr;
+      c.fillStyle = '#000';
+      c.fillRect(rect.x * dpr, rect.y * dpr, rect.w * dpr, rect.h * dpr);
+      c.shadowColor = 'transparent';
     }
-    if (st.vec.labels || editOn()) drawPlaces(c);
+    c.imageSmoothingEnabled = true;
+    c.imageSmoothingQuality = 'high';
+    blitView(base);
+    let FS = D;
+    if (isAer()) {
+      const dimg = det && det.imgs[key];
+      if (dimg) blitRegion(dimg.cv, det.rx0, det.ry0, det.rw, det.rh);
+      if (det && det.FS && dimg) FS = det.FS;
+      // A. base-surface layer (exclusive): raster + the lines that belong to it
+      if (st.base !== 'none') {
+        const ov = cache[ovKey()];
+        if (ov) blitView(ov, st.baseAlpha);
+        const dov = det && det.imgs[ovKey()];
+        if (dov) blitRegion(dov.cv, det.rx0, det.ry0, det.rw, det.rh, st.baseAlpha);
+        c.globalAlpha = 1;
+        overlayVectors(FS, st.base);
+      }
+      // B. vector overlays (any combination)
+      if (st.vec.contour) overlayVectors(FS, 'contour');
+      if (st.vec.hydro) drawHydro(FS);
+      if (st.vec.crust) overlayVectors(FS, 'crust');
+      tacticalHud();
+    } else if (isOld() && oldHi && oldHi.key === key && oldHi.z > view.z * 0.7 && oldHi.z < view.z * 1.5) blitRegion(oldHi.cv, oldHi.rx0, oldHi.ry0, oldHi.rw, oldHi.rh);
+    if (st.vec.labels || editOn()) drawPlaces();
     if (pin) {
-      const [x, y] = toScr(pin.x, pin.y);
+      const [x, y] = toScr(pin.x, pin.y), s = dpr;
+      c.save(); c.beginPath(); c.rect(rect.x * s, rect.y * s, rect.w * s, rect.h * s); c.clip();
       c.fillStyle = '#22d3ee'; c.strokeStyle = '#0b1117'; c.lineWidth = 1.5 * s;
       c.beginPath(); c.arc(x * s, (y - 12) * s, 6 * s, Math.PI * 0.85, Math.PI * 2.15); c.lineTo(x * s, y * s); c.closePath(); c.fill(); c.stroke();
       c.fillStyle = '#0b1117'; c.beginPath(); c.arc(x * s, (y - 12) * s, 2.2 * s, 0, 6.283); c.fill();
+      c.restore();
     }
-    c.restore();
-    c.strokeStyle = 'rgba(148,163,184,0.25)'; c.lineWidth = 1;
-    c.strokeRect(rect.x * s + 0.5, rect.y * s + 0.5, rect.w * s - 1, rect.h * s - 1);
+    c.strokeStyle = isOld() ? 'rgba(0,0,0,0)' : 'rgba(240,236,224,0.25)';
+    c.lineWidth = 1;
+    c.strokeRect(rect.x * dpr + 0.5, rect.y * dpr + 0.5, rect.w * dpr - 1, rect.h * dpr - 1);
+    c2 = prev;
     updateStatus();
   }
 
-  /* ======================= place names (shared by every style) ======================= */
-  const elevOfPlace = (p) => Math.round(Math.max(0, S.samp(W.z_topo, GW, GH, p.x, p.y)));
-  function drawPlaces(c) {
-    const s = dpr, sty = st.style;
-    c.textBaseline = 'alphabetic';
-    for (const p of places) {
-      const [x, y] = toScr(p.x, p.y);
-      p._hb = null;
-      if (x < rect.x - 80 || y < rect.y - 30 || x > rect.x + rect.w + 80 || y > rect.y + rect.h + 30) continue;
-      const X = x * s, Y = y * s, big = p.kind === 'region' || p.kind === 'sea';
-      const fs = p.kind === 'region' ? 17 : p.kind === 'sea' ? 13 : 11.5;
-      const mtn = p.kind === 'peak' || p.kind === 'volcano';
-      let text = p.name;
-      if (sty === 'aerial' && mtn) text = `${p.name}  ${elevOfPlace(p)} m`;
-      if (sty === 'aerial' && p.kind === 'lake') { const i = cellIdx(p.x, p.y); if (isLakeT(W.water_type[i])) text = `${p.name}  湖面 ${W.z_water[i].toFixed(0)} m`; }
-      c.font = sty === 'old' ? `${p.kind === 'region' ? '' : 'italic '}${fs * s}px ${serif}` : `${p.kind === 'region' ? '600 ' : ''}${fs * s}px ${sans}`;
-      const sp = big ? fs * 0.3 * s : 0;
-      const tw = c.measureText(text).width + sp * Math.max(0, [...text].length - 1);
-      if (!big) {
-        if (sty === 'old') {
-          c.strokeStyle = 'rgba(58,38,24,0.95)'; c.lineWidth = 0.9 * s;
-          if (mtn) { c.beginPath(); c.moveTo(X, Y - 5 * s); c.lineTo(X + 4 * s, Y + 2 * s); c.lineTo(X - 4 * s, Y + 2 * s); c.closePath(); c.fillStyle = p.kind === 'volcano' ? 'rgba(190,80,50,0.95)' : 'rgba(226,206,164,0.95)'; c.fill(); c.stroke(); }
-          else { c.beginPath(); c.arc(X, Y, 2.4 * s, 0, 6.2832); c.fillStyle = 'rgba(236,222,186,0.9)'; c.fill(); c.stroke(); }
-        } else {
-          c.strokeStyle = 'rgba(244,238,222,0.9)'; c.lineWidth = 0.9 * s;
-          if (mtn) { c.beginPath(); c.moveTo(X, Y - 3.5 * s); c.lineTo(X + 3.2 * s, Y + 2 * s); c.lineTo(X - 3.2 * s, Y + 2 * s); c.closePath(); if (p.kind === 'volcano') { c.fillStyle = 'rgba(255,110,60,0.9)'; c.fill(); } c.stroke(); }
-          else { c.beginPath(); c.arc(X, Y, 2.2 * s, 0, 6.2832); c.fillStyle = 'rgba(244,238,222,0.95)'; c.fill(); }
+  /* ======================= AERIAL — satellite image of the simulated surface ======================= */
+  let TX = null;
+  function makeTextures(seed) {
+    const S = 256, n = Lab.Noise(seed + 3), n2 = Lab.Noise(seed + 4), r = Lab.RNG(seed + 5);
+    const mid = new Float32Array(S * S), grain = new Float32Array(S * S), strata = new Float32Array(S * S), crack = new Float32Array(S * S);
+    for (let y = 0; y < S; y++)
+      for (let x = 0; x < S; x++) {
+        const i = y * S + x;
+        mid[i] = n.fbmp(x / 32, y / 32, 8, 8, 4);
+        grain[i] = n2.fbmp(x / 4, y / 4, 64, 64, 2) * 0.6 + (r() - 0.5) * 0.7;
+        const w = n.fbmp(x / 64 + 3, y / 64, 4, 4, 2);
+        strata[i] = Math.sin(((y / S) * 20 + (x / S) * 4 + w * 2.5) * Math.PI * 2);
+        crack[i] = smooth(0.955, 0.995, 1 - Math.abs(n2.n2p(x / 7.11, y / 7.11, 36, 36))) * (0.5 + 0.5 * smooth(-0.2, 0.3, n.n2p(x / 32 + 5, y / 32, 8, 8)));
+      }
+    // dense tree-crown texture: thousands of small lit/shaded crowns stamped on a dark understorey
+    const cc = Lab.canvas(S, S), c = cc.getContext('2d');
+    c.fillStyle = '#0b0b0b';
+    c.fillRect(0, 0, S, S);
+    for (let i = 0; i < 5200; i++) {
+      const x = r() * S, y = r() * S, rad = r.range(1.2, 3.1), v = r.range(0.45, 1);
+      for (const ox of [-S, 0, S])
+        for (const oy of [-S, 0, S]) {
+          const X = x + ox, Y = y + oy;
+          if (X < -4 || X > S + 4 || Y < -4 || Y > S + 4) continue;
+          const g = c.createRadialGradient(X - rad * 0.4, Y - rad * 0.4, 0, X, Y, rad);
+          g.addColorStop(0, `rgba(255,255,255,${v})`);
+          g.addColorStop(0.65, `rgba(140,140,140,${v})`);
+          g.addColorStop(1, 'rgba(30,30,30,0.85)');
+          c.fillStyle = g;
+          c.beginPath();
+          c.arc(X, Y, rad, 0, 6.2832);
+          c.fill();
         }
+    }
+    const d = c.getImageData(0, 0, S, S).data, canopy = new Float32Array(S * S);
+    for (let i = 0; i < S * S; i++) canopy[i] = d[i * 4] / 255;
+    return { mid, grain, strata, crack, canopy };
+  }
+  // Renders field set FS (base or detail) into cv. Colours come from the seasonal appearance channels
+  // (biome mix × phenology × snow), detail from tiling noise textures, light from the relief gradient.
+  /* ---- river geometry shared by the aerial & old-map renderers: coast clipping, estuaries, deltas ---- */
+  // elevation at base-cell coords (x, y) on the grid being drawn (detail grid where it covers the point)
+  function riverZ(FS) {
+    if (!FS.detail) return (x, y) => S.samp(D.H, GW, GH, x, y);
+    return (x, y) => {
+      const fx = (x + 0.5 - FS.x0) / FS.cs - 0.5, fy = (y + 0.5 - FS.y0) / FS.cs - 0.5;
+      return fx >= 0 && fy >= 0 && fx <= FS.w - 1 && fy <= FS.h - 1 ? S.samp(FS.H, FS.w, FS.h, fx, fy) : S.samp(D.H, GW, GH, x, y);
+    };
+  }
+  const runCache = new WeakMap();
+  // Split every river into on-land runs. A run ends EXACTLY at the z ≤ 0 crossing (sub-sampled at the grid
+  // resolution + bisection), so no channel is ever drawn over open water. Runs that reach the sea get either an
+  // estuary flare (funnel: width ∝ exp(−d / Lc), Savenije 2005) or, where the delta field says sediment builds
+  // out, a fan of braided distributaries; the water colour blends toward the shallows over the last stretch.
+  function riverRuns(FS, zAt, rx0, ry0, rw, rh) {
+    const ck = FS.detail ? FS : D;
+    let cached = runCache.get(ck);
+    if (cached && cached.rx0 <= rx0 && cached.ry0 <= ry0 && cached.rx1 >= rx0 + rw && cached.ry1 >= ry0 + rh) return cached.runs;
+    if (!D.maxOrder) { let m = 1; for (const r of D.rivers) for (const p of r) if (p[3] > m) m = p[3]; D.maxOrder = m; }
+    const TH = 0.0005, step = FS.detail ? Math.max(0.08, FS.cs * 0.8) : 0.45;
+    const mx = 6, X0 = rx0 - mx, Y0 = ry0 - mx, X1 = rx0 + rw + mx, Y1 = ry0 + rh + mx;
+    const kmU = D.km * 1000; // metres per base cell
+    const runs = [];
+    for (const r of D.rivers) {
+      if (!r._bb) { let a = 1e9, b = 1e9, cc = -1e9, d = -1e9; for (const p of r) { if (p[0] < a) a = p[0]; if (p[0] > cc) cc = p[0]; if (p[1] < b) b = p[1]; if (p[1] > d) d = p[1]; } r._bb = [a, b, cc, d]; }
+      const bb = r._bb;
+      if (bb[2] < X0 - 30 || bb[0] > X1 + 30 || bb[3] < Y0 - 30 || bb[1] > Y1 + 30) continue; // (margin: flares / deltas)
+      let cur = zAt(r[0][0], r[0][1]) > TH ? { pts: [r[0].slice(0, 5)] } : null;
+      for (let i = 1; i < r.length; i++) {
+        const a = r[i - 1], b = r[i];
+        if (!cur) { if (zAt(b[0], b[1]) > TH) cur = { pts: [b.slice(0, 5)] }; continue; }
+        const L = Math.hypot(b[0] - a[0], b[1] - a[1]), ns = Math.min(24, Math.max(1, Math.ceil(L / step)));
+        let hit = -1;
+        for (let k = 1; k <= ns; k++) {
+          const t = k / ns;
+          if (zAt(a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t) <= TH) { hit = k; break; }
+        }
+        if (hit < 0) { cur.pts.push(b.slice(0, 5)); continue; }
+        let lo = (hit - 1) / ns, hi = hit / ns;
+        for (let q = 0; q < 6; q++) { const m = (lo + hi) / 2; if (zAt(a[0] + (b[0] - a[0]) * m, a[1] + (b[1] - a[1]) * m) > TH) lo = m; else hi = m; }
+        const ex = a[0] + (b[0] - a[0]) * lo, ey = a[1] + (b[1] - a[1]) * lo;
+        cur.pts.push([ex, ey, b[2], b[3], b[4] || 0]);
+        if (r.ce) cur.tail = r.ce[i] + Math.hypot(b[0] - ex, b[1] - ey); // channel length still to the true mouth
+        const ci = clamp(Math.round(a[1] + (b[1] - a[1]) * hi), 0, GH - 1) * GW + clamp(Math.round(a[0] + (b[0] - a[0]) * hi), 0, GW - 1);
+        cur.sea = !D.lake[ci];
+        if (cur.pts.length > 1) runs.push(cur);
+        cur = null;
       }
-      const tx = big ? X - tw / 2 : X + 7 * s, ty = big ? Y + fs * 0.35 * s : Y + 4 * s;
-      if (editOn()) {
-        c.fillStyle = p === selPlace ? 'rgba(8,52,64,0.9)' : 'rgba(6,10,16,0.72)';
-        c.fillRect(tx - 4 * s, ty - fs * s, tw + 8 * s, fs * s * 1.35);
-        if (p === selPlace) { c.strokeStyle = '#22d3ee'; c.lineWidth = 1 * s; c.strokeRect(tx - 4 * s, ty - fs * s, tw + 8 * s, fs * s * 1.35); }
+      if (cur && cur.pts.length > 1) {
+        // the traced river reached its mouth cell without a crossing on this grid: does it end at the sea?
+        const e = cur.pts[cur.pts.length - 1];
+        cur.sea = zAt(e[0] + (e[0] - cur.pts[cur.pts.length - 2][0]) * 2, e[1] + (e[1] - cur.pts[cur.pts.length - 2][1]) * 2) <= TH && r[r.length - 1][3] > 0;
+        runs.push(cur);
       }
-      const fill = editOn() ? '#f2f6fa' : sty === 'old' ? (big ? 'rgba(58,38,24,0.72)' : 'rgba(58,38,24,0.96)') : big ? 'rgba(232,226,206,0.7)' : 'rgba(246,242,230,0.96)';
-      const halo = sty === 'old' && !editOn() ? 'rgba(236,220,182,0.78)' : null;
-      if (sty !== 'old') { c.shadowColor = 'rgba(0,0,0,0.85)'; c.shadowBlur = 3 * s; }
-      let cx = tx;
-      for (const ch of sp ? [...text] : [text]) {
-        if (halo) { c.strokeStyle = halo; c.lineWidth = 3 * s; c.lineJoin = 'round'; c.strokeText(ch, cx, ty); }
-        c.fillStyle = fill; c.fillText(ch, cx, ty);
-        cx += c.measureText(ch).width + sp;
-      }
-      c.shadowBlur = 0;
-      p._hb = [Math.min(x - 6, tx / s - 4), ty / s - fs - 2, Math.max(x + 6, tx / s + tw / s + 4), ty / s + fs * 0.4 + 2];
+    }
+    for (const run of runs) if (run.sea) mouthShape(run, zAt, kmU, TH);
+    runCache.set(ck, { rx0: X0, ry0: Y0, rx1: X1, ry1: Y1, runs });
+    return runs;
+  }
+  function mouthShape(run, zAt, kmU, TH) {
+    const p = run.pts, n = p.length, e = p[n - 1];
+    const Wm = e[2], o = e[3];
+    if (o < 2 && Wm < 25) return;
+    const dl = new Float32Array(n);
+    dl[n - 1] = (run.tail || 0) * kmU; // measured from the river's real mouth (estuary carved in the detail grid)
+    for (let i = n - 2; i >= 0; i--) dl[i] = dl[i + 1] + Math.hypot(p[i + 1][0] - p[i][0], p[i + 1][1] - p[i][1]) * kmU;
+    // a DeltaRCM delta at this mouth? (its distributary network is drawn from the simulation, not here)
+    const isDelta = (D.deltas || []).some((d) => Math.hypot(d.mx - e[0], d.my - e[1]) < 4);
+    const Le = Math.max(6000, 25 * Wm); // estuary convergence length (m)
+    run.flare = new Float32Array(n).fill(1);
+    run.mix = new Float32Array(n);
+    for (let i = 0; i < n; i++) {
+      // Savenije (2005): W(x) = W_r + (W_m − W_r)·exp(−x / L_b), W_m ≈ 2.9 W_r (the same funnel is carved into the bed)
+      run.flare[i] = 1 + (isDelta ? 0.25 : 1.9) * Math.exp(-dl[i] / (Le * 0.3));
+      run.mix[i] = 0.75 * smooth(Le * 1.3, 0, dl[i]);
     }
   }
-  function hitPlace(cx, cy) {
-    for (let i = places.length - 1; i >= 0; i--) { const b = places[i]._hb; if (b && cx >= b[0] && cx <= b[2] && cy >= b[1] && cy <= b[3]) return places[i]; }
-    return null;
+  // local-frame helpers: braid reach (axis + normals, cells across) and delta grid (origin, axis) → base coords
+  function drawBraids(c, X, Y, mpx, pc, cold, winter) {
+    for (const B of D.braids || []) {
+      const cpx = B.c * pc; // px per local cell
+      if (B.Bw * pc < 3) continue; // narrower than a few pixels: the single channel line already shows it
+      const { ax, ay, nx, ny, NX, NY, wet } = B;
+      const P = (x, y) => { const o = (x - NX / 2) * B.c; return [X(ax[y] + nx[y] * o), Y(ay[y] + ny[y] * o)]; };
+      // braid plain: bare gravel / sand between the threads (vegetated only at the margins)
+      c.lineCap = 'round';
+      c.beginPath();
+      for (let y = 0; y < NY; y++) { const xx = X(ax[y]), yy = Y(ay[y]); y ? c.lineTo(xx, yy) : c.moveTo(xx, yy); }
+      c.strokeStyle = 'rgba(120,124,96,0.35)'; c.lineWidth = B.Bw * pc * 1.08; c.stroke();
+      c.strokeStyle = 'rgba(158,150,124,0.9)'; c.lineWidth = B.Bw * pc * 0.86; c.stroke();
+      if (cpx < 0.3) continue;
+      const ice = winter && cold(ax[0], ay[0]);
+      for (const lv of [1, 2]) {
+        c.fillStyle = ice ? 'rgba(176,194,206,0.9)' : lv === 2 ? 'rgb(24,42,50)' : 'rgba(46,66,70,0.75)';
+        c.beginPath();
+        for (let y = 0; y < NY - 1; y++)
+          for (let x = 0; x < NX; x++) {
+            if (wet[y * NX + x] < lv) continue;
+            const a = P(x - 0.55, y), b = P(x + 0.55, y), d2 = P(x + 0.55, y + 1), e = P(x - 0.55, y + 1);
+            c.moveTo(a[0], a[1]); c.lineTo(b[0], b[1]); c.lineTo(d2[0], d2[1]); c.lineTo(e[0], e[1]); c.closePath();
+          }
+        c.fill();
+      }
+    }
   }
-  let edit = null, editEl = null;
-  const KINDS = [['peak', '山・峰'], ['volcano', '火山'], ['lake', '湖'], ['river', '川'], ['region', '地方・島'], ['sea', '海・湾'], ['place', 'その他']];
-  function buildEditor() {
-    editEl = el('div', 'mp-editor', null, root);
-    editEl.style.display = 'none';
-    editEl.innerHTML = `<div class="et"></div><input type="text" maxlength="40" placeholder="地名を入力"><select>${KINDS.map(([v, t]) => `<option value="${v}">${t}</option>`).join('')}</select>
-      <div class="eb"><button type="button" data-a="ok" class="mp-btn mp-primary">保存</button><button type="button" data-a="del" class="mp-btn mp-danger">削除</button><button type="button" data-a="x" class="mp-btn">閉じる</button></div>`;
-    const inp = editEl.querySelector('input'), sel = editEl.querySelector('select');
-    editEl.addEventListener('keydown', (e) => { e.stopPropagation(); if (e.key === 'Enter') save(); if (e.key === 'Escape') closeEditor(); });
-    editEl.addEventListener('pointerdown', (e) => e.stopPropagation());
-    const save = () => {
-      const name = inp.value.trim();
-      if (!edit) return;
-      if (!name) { closeEditor(); return; }
-      if (edit.p) { edit.p.name = name; edit.p.kind = sel.value; } else places.push({ id: Date.now(), x: edit.x, y: edit.y, name, kind: sel.value });
-      placesVer++; closeEditor();
+  function drawDeltas(c, X, Y, mpx, pc, zAt, rgb, SHAL) {
+    for (const Dl of D.deltas || []) {
+      const { mx, my, dx, dy, cu, NG, IV0, land, links, W } = Dl;
+      const px = -dy, py = dx;
+      const cpx = cu * pc;
+      if (cpx < 0.35) continue;
+      // fixed sub-cell offset per local cell (≤ 0.3 cell) so neither lobes nor channels look grid-aligned
+      const jx = (u, v) => (hash2(u * 7 + 3, v * 13 + 1) - 0.5) * 0.6, jy = (u, v) => (hash2(u * 11 + 5, v * 3 + 9) - 0.5) * 0.6;
+      const BX = (u, v) => mx + dx * (v - IV0) * cu + px * (u - NG / 2) * cu, BY = (u, v) => my + dy * (v - IV0) * cu + py * (u - NG / 2) * cu;
+      const PJ = (u, v) => { const uu = u + jx(u, v), vv = v + jy(u, v); return [X(BX(uu, vv)), Y(BY(uu, vv))]; };
+      // new land of the lobes (beyond the base shoreline) and submerged mouth bars, as overlapping discs
+      for (const [lv, col, rr] of [[1, 'rgba(150,146,112,0.35)', 0.8], [2, 'rgba(86,98,62,0.95)', 0.78]]) {
+        c.fillStyle = col;
+        c.beginPath();
+        for (let v = IV0; v < NG; v++)
+          for (let u = 0; u < NG; u++) {
+            if (land[v * NG + u] !== lv) continue;
+            if (lv === 2 && zAt(BX(u, v), BY(u, v)) > 0.0005) continue; // already land on the drawn relief
+            const [qx, qy] = PJ(u, v), r = Math.max(0.6, cpx * rr);
+            c.moveTo(qx + r, qy); c.arc(qx, qy, r, 0, Math.PI * 2);
+          }
+        c.fill();
+      }
+      // distributary links (share f of the parcels → width W·√f), sandy levees under the water
+      c.lineCap = c.lineJoin = 'round';
+      for (const pass of [0, 1]) {
+        for (let k = 0; k < links.length; k += 5) {
+          const f = links[k + 4], w = Math.max(0.5, W * Math.sqrt(f) * mpx);
+          const a = PJ(links[k], links[k + 1]), b = PJ(links[k + 2], links[k + 3]);
+          c.beginPath(); c.moveTo(a[0], a[1]); c.lineTo(b[0], b[1]);
+          if (pass === 0) { c.strokeStyle = 'rgba(160,150,112,0.5)'; c.lineWidth = w + Math.min(6, 1 + w * 0.6); }
+          else { c.strokeStyle = rgb(SHAL, 0.25 + 0.4 * (1 - f)); c.lineWidth = w; }
+          c.stroke();
+        }
+      }
+    }
+  }
+  function* renderAerialGen(FS, app, cv, rx0, ry0, rw, rh, isDetail, sliced) {
+    const c = cv.getContext('2d'), MW = cv.width, MH = cv.height;
+    const fw = FS.w, fh = FS.h, sxF = fw / MW, syF = fh / MH;
+    const Ll = Math.hypot(-0.5, -0.62, 0.6), lx = -0.5 / Ll, ly = -0.62 / Ll, lz = 0.6 / Ll;
+    const Z = 20;
+    const MUD = [62, 58, 42], SAND = [150, 138, 106], SNOW = [222, 226, 232], SALT = [214, 208, 192], LAKE = [26, 46, 58], ICEW = [178, 196, 208];
+    const DEEP = [10, 19, 30], MIDW = [16, 30, 44], SHAL = [32, 50, 56], COAST = [52, 68, 64], SEAICE = [196, 206, 214];
+    const AU1 = [158, 50, 28], AU2 = [196, 112, 36], AU3 = [204, 166, 58];
+    const ROOF = [[118, 114, 108], [128, 102, 88], [146, 140, 130], [94, 94, 98], [160, 154, 142]];
+    const FIELD = [[92, 100, 62], [132, 120, 82], [108, 94, 70], [86, 98, 60], [142, 132, 94]];
+    const FIELDW = [[150, 146, 128], [140, 128, 104], [128, 118, 98]];
+    const { mid, grain, strata, crack, canopy } = TX;
+    const cities = D.cities, ms = mi() < 12 ? MSEASON[mi()] : -1, winter = ms === 3, autumn = ms === 2;
+    const LG = FS.lagF, BE = FS.detail ? FS.beach : FS._beB || (FS._beB = S.blur(Float32Array.from(FS.beach, (v) => v * 2.2), FS.w, FS.h, 1, 1)), SD = FS.sand, CL = FS.cliff, FA = FS.fan;
+    const LAG = [34, 64, 62], GRAV = [148, 138, 118], CLIFF = [96, 90, 84], DUNE = [178, 164, 122], LEVEE = [138, 136, 96], BSW = [46, 60, 44];
+    const DU = FS.dune, LV = FS.levee, TE = FS.terF, BS = FS.bswF;
+    // real-size urban fabric: farm plots ≈ 420 × 260 m, city blocks ≈ 120 × 90 m (base-cell units); below ~3 px
+    // a pattern would alias into a block grid, so it fades into its average colour instead
+    const mPerPx = (rw / MW) * D.km * 1000, cellM = D.km * 1000;
+    const FLx = 420 / cellM, FLy = 260 / cellM, BKx = 120 / cellM, BKy = 90 / cellM;
+    const farmLod = smooth(2.5, 5, 260 / mPerPx), urbLod = smooth(2.5, 5, 90 / mPerPx);
+    const FAVG = (winter || autumn ? FIELDW : FIELD).reduce((a, c) => [a[0] + c[0], a[1] + c[1], a[2] + c[2]], [0, 0, 0]).map((v) => v / (winter || autumn ? FIELDW : FIELD).length);
+    const Hh = FS.H, GXa = FS.GX, GYa = FS.GY, LK = FS.lakeF, SA = FS.saltF, Ua = FS.U, LDa = FS.LD, WDa = FS.WD;
+    const csB = rw / fw; // base cells per FS cell
+    const bw = isDetail ? Math.max(0.07, csB * 1.6) : 1; // beach width (base cells)
+    const img = c.createImageData(MW, MH), d = img.data;
+    const col = [0, 0, 0];
+    const mc = (b0, b1, b2, t) => { col[0] += (b0 - col[0]) * t; col[1] += (b1 - col[1]) * t; col[2] += (b2 - col[2]) * t; };
+    const ROWS = 12;
+    for (let py0 = 0; py0 < MH; py0 += ROWS) {
+      const py1 = Math.min(MH, py0 + ROWS);
+      for (let py = py0; py < py1; py++) {
+        const fyc = clamp((py + 0.5) * syF - 0.5, 0, fh - 1.001);
+        const y0 = fyc | 0, fy = fyc - y0;
+        const rb = (py & 255) << 8, rb2 = ((py + 97) & 255) << 8, rU = ((py - 1) & 255) << 8, rD = ((py + 1) & 255) << 8;
+        const gyBase = ry0 + fyc * csB; // base-cell y (for city frames)
+        for (let px = 0; px < MW; px++) {
+          const fxc = clamp((px + 0.5) * sxF - 0.5, 0, fw - 1.001);
+          const x0 = fxc | 0, fx = fxc - x0, i = y0 * fw + x0;
+          const w00 = (1 - fx) * (1 - fy), w10 = fx * (1 - fy), w01 = (1 - fx) * fy, w11 = fx * fy;
+          const bl = (g) => g[i] * w00 + g[i + 1] * w10 + g[i + fw] * w01 + g[i + fw + 1] * w11;
+          const ia = i * STRIDE, ib = ia + STRIDE, ic = ia + fw * STRIDE, id = ic + STRIDE;
+          const ap = (ch) => app[ia + ch] * w00 + app[ib + ch] * w10 + app[ic + ch] * w01 + app[id + ch] * w11;
+          const h = bl(Hh), lk = bl(LK);
+          const ti = rb | (px & 255);
+          const m1 = mid[rb2 | ((px + 41) & 255)], gr = grain[ti];
+          let r, g, b;
+          if (h > 0 && lk < 0.5) {
+            col[0] = ap(0); col[1] = ap(1); col[2] = ap(2);
+            const wF = ap(3), wD = ap(4), wR = ap(5), wS = ap(6), wW = ap(7), wAu = ap(8);
+            const gxv = bl(GXa), gyv = bl(GYa);
+            const tone = 0.9 + gr * 0.12 + m1 * 0.05;
+            col[0] *= tone; col[1] *= tone; col[2] *= tone;
+            let cn = 0;
+            // forests: dense crowns; autumn deciduous crowns get individual red / orange / yellow
+            if (wF > 0.02) {
+              cn = canopy[ti] * 0.8 + canopy[rb2 | ((px * 2 + 7) & 255)] * 0.2;
+              const f = 0.4 + 0.88 * cn, t = Math.min(1, wF);
+              let fr = col[0] * f, fg = col[1] * f, fb = col[2] * f;
+              if (wAu > 0.02) {
+                const v = canopy[rb2 | ((px + 131) & 255)] + m1 * 0.6, a = clamp(wAu / Math.max(wF, 0.05), 0, 1);
+                const A = v < 0.32 ? AU1 : v < 0.7 ? AU2 : AU3;
+                fr += (A[0] * f - fr) * a; fg += (A[1] * f - fg) * a; fb += (A[2] * f - fb) * a;
+              }
+              col[0] += (fr - col[0]) * t; col[1] += (fg - col[1]) * t; col[2] += (fb - col[2]) * t;
+            }
+            // deserts: dune ripples, dry strata, cracked pans
+            if (wD > 0.02) {
+              const rip = Math.sin(px * 0.55 + py * 0.22 + m1 * 14) * 0.5 + 0.5;
+              const f = (0.9 + rip * 0.12 + (strata[ti] * 0.5 + 0.5) * 0.06) * (1 - crack[ti] * 0.16), t = Math.min(1, wD);
+              col[0] *= 1 + (f - 1) * t; col[1] *= 1 + (f - 1) * t; col[2] *= 1 + (f - 1) * t;
+            }
+            // rock faces: strata + cracks
+            if (wR > 0.02) {
+              const f = (0.74 + 0.42 * (strata[ti] * 0.5 + 0.5)) * (1 - crack[ti] * 0.3), t = Math.min(1, wR);
+              col[0] *= 1 + (f - 1) * t; col[1] *= 1 + (f - 1) * t; col[2] *= 1 + (f - 1) * t;
+            }
+            // wetland pools
+            if (wW > 0.05) {
+              mc(MUD[0], MUD[1], MUD[2], smooth(0.1, 0.6, wW) * 0.45);
+              mc(24, 34, 36, smooth(0.25, 0.45, m1 + gr * 0.18 + wW * 0.3) * smooth(0.3, 0.7, wW) * (winter ? 0.2 : 1));
+            }
+            // farmland & towns around the settlements
+            const u = bl(Ua) + m1 * 0.1, ct = cities[FS.CI[i]];
+            if (u > 0.05 && ct) {
+              const gxB = rx0 + fxc * csB, ca = Math.cos(ct.ang), sa = Math.sin(ct.ang);
+              const rx = (gxB - ct.x) * ca + (gyBase - ct.y) * sa, ry = -(gxB - ct.x) * sa + (gyBase - ct.y) * ca;
+              const farm = smooth(0.05, 0.12, u) * (1 - smooth(0.3, 0.42, u)) * (1 - Math.min(1, wF)) * (1 - wS);
+              if (farm > 0.01) {
+                const fxp = Math.floor(rx / FLx), fyp = Math.floor(ry / FLy);
+                const fc = winter || autumn ? FIELDW[(hash2(fxp, fyp) * FIELDW.length) | 0] : FIELD[(hash2(fxp, fyp) * FIELD.length) | 0];
+                const edge = Math.min(rx / FLx - fxp, ry / FLy - fyp) < 0.07 ? 0.78 : 1 + gr * 0.06;
+                const e2 = 1 + (edge - 1) * farmLod;
+                mc((FAVG[0] + (fc[0] - FAVG[0]) * farmLod) * e2, (FAVG[1] + (fc[1] - FAVG[1]) * farmLod) * e2, (FAVG[2] + (fc[2] - FAVG[2]) * farmLod) * e2, farm * 0.9);
+              }
+              const urb = smooth(0.3, 0.48, u);
+              if (urb > 0.01) {
+                const bx = rx / BKx, by = ry / BKy, fbx = bx - Math.floor(bx), fby = by - Math.floor(by);
+                const hb = hash2(Math.floor(bx), Math.floor(by));
+                let u0, u1, u2;
+                if (fbx < 0.15 || fby < 0.13) { u0 = 146; u1 = 142; u2 = 134; }
+                else if (hb < 0.06) { u0 = 70; u1 = 80; u2 = 56; }
+                else {
+                  const rf = ROOF[((hb * 97) | 0) % ROOF.length], sub = 0.8 + 0.32 * hash2(Math.floor(bx * 3), Math.floor(by * 3) + 7);
+                  u0 = rf[0] * sub; u1 = rf[1] * sub; u2 = rf[2] * sub;
+                }
+                mc(128 + (u0 - 128) * urbLod, 122 + (u1 - 122) * urbLod, 114 + (u2 - 114) * urbLod, urb);
+              }
+            }
+            // snow cover (seasonal snow line + perennial snow); conifer crowns poke through
+            if (wS > 0.02) {
+              const sn = smooth(0.3, 0.7, wS + m1 * 0.22 + gr * 0.04) * (1 - 0.45 * Math.min(1, wF) * (1 - cn));
+              const v = 0.93 + gr * 0.06;
+              mc(SNOW[0] * v, SNOW[1] * v, SNOW[2] * v, sn);
+            }
+            const ldv = bl(LDa), sdv = bl(SD), fav = bl(FA), clv = bl(CL);
+            if (fav > 0.0006) mc(GRAV[0] * (0.92 + gr * 0.1), GRAV[1] * (0.92 + gr * 0.1), GRAV[2] * (0.92 + gr * 0.1), smooth(0.0006, 0.006, fav) * 0.38 * (1 - Math.min(1, wF) * 0.6) * (1 - wS));
+            // river corridor & coast landforms: natural levees (light, drier, often settled), back swamps (dark,
+            // ponded), terrace benches (cleared flats), coastal dunes (bare sand ridges with wind ripples, marram)
+            const lvv = bl(LV), bsv = bl(BS), tev = bl(TE), duv = bl(DU);
+            if (lvv > 0.05) mc(LEVEE[0] * (0.95 + gr * 0.08), LEVEE[1] * (0.95 + gr * 0.08), LEVEE[2], smooth(0.05, 0.6, lvv) * 0.35 * (1 - wS));
+            if (bsv > 0.05 && !winter) mc(BSW[0], BSW[1] + m1 * 10, BSW[2], smooth(0.05, 0.6, bsv) * (0.35 + 0.3 * smooth(0.3, 0.6, m1 + gr * 0.2)));
+            if (tev > 0.05) { const f = 1.06 + 0.04 * Math.sin(px * 0.9 + py * 0.3); col[0] *= 1 + (f - 1) * tev; col[1] *= 1 + (f - 1) * tev; col[2] *= 1 + (f - 1) * tev * 0.6; }
+            if (duv > 0.04) {
+              const rip = Math.sin(px * 0.8 - py * 0.35 + m1 * 9) * 0.5 + 0.5, veg = smooth(0.45, 0.75, m1 + gr * 0.3) * 0.35;
+              const v = 0.9 + rip * 0.14;
+              mc(DUNE[0] * v * (1 - veg) + 90 * veg, DUNE[1] * v * (1 - veg) + 104 * veg, DUNE[2] * v * (1 - veg) + 66 * veg, smooth(0.04, 0.4, duv) * 0.9 * (1 - wS * 0.7));
+            }
+            const beach = Math.max(smooth(0.5, 0.8, sdv), smooth(0.08, 0.4, bl(BE) + m1 * 0.12) * (1 - smooth(0.8 * bw, 1.7 * bw, ldv + m1 * 0.7 * bw))) * (1 - wS * 0.8);
+            if (beach > 0) { const v = 1 + gr * 0.05; mc(SAND[0] * v, SAND[1] * v, SAND[2] * v, beach); }
+            const clf = smooth(0.15, 0.5, clv) * (1 - smooth(1.2 * bw, 2.6 * bw, ldv));
+            if (clf > 0.01) { const v = 0.8 + (strata[ti] * 0.5 + 0.5) * 0.35; mc(CLIFF[0] * v, CLIFF[1] * v, CLIFF[2] * v, clf * 0.85); }
+            // relief shading: macro gradient + micro bump from the detail textures
+            const bump = 0.8 + wR * 3.2 + clf * 3;
+            const ddx = (mid[rb | ((px + 1) & 255)] - mid[rb | ((px - 1) & 255)]) * bump + (strata[rb | ((px + 1) & 255)] - strata[rb | ((px - 1) & 255)]) * wR * 0.12;
+            const ddy = (mid[rD | (px & 255)] - mid[rU | (px & 255)]) * bump + (strata[rD | (px & 255)] - strata[rU | (px & 255)]) * wR * 0.12;
+            const nx = -gxv * Z - ddx, ny = -gyv * Z - ddy;
+            const diff = Math.max(0, (nx * lx + ny * ly + lz) / Math.sqrt(nx * nx + ny * ny + 1));
+            const sh = clamp(0.3 + 0.74 * (diff / lz), 0.3, 1.28);
+            r = col[0] * sh; g = col[1] * sh; b = col[2] * sh;
+            const lum = r * 0.3 + g * 0.59 + b * 0.11;
+            r += (lum - r) * 0.12; g += (lum - g) * 0.12; b += (lum - b) * 0.12;
+          } else if (lk >= 0.5) {
+            // lakes (salt pans in arid basins), frozen in cold seasons
+            const fr = ap(9), sa = bl(SA);
+            col[0] = LAKE[0] + 26; col[1] = LAKE[1] + 26; col[2] = LAKE[2] + 18;
+            mc(LAKE[0] * 0.7, LAKE[1] * 0.7, LAKE[2] * 0.75, smooth(0.0008, 0.02, -h)); // deeper below its own surface z_lake → darker
+            const lgv = bl(LG);
+            if (lgv > 0.2) mc(LAG[0], LAG[1], LAG[2], smooth(0.2, 0.6, lgv));
+            if (sa > 0.3) mc(SALT[0] * (0.94 + gr * 0.08), SALT[1] * (0.94 + gr * 0.08), SALT[2] * (0.94 + gr * 0.08), smooth(0.3, 0.7, sa) * (0.75 + 0.25 * m1));
+            mc(ICEW[0], ICEW[1], ICEW[2], fr * 0.9);
+            const tone = 1 + gr * 0.04 + m1 * 0.05;
+            r = col[0] * tone; g = col[1] * tone; b = col[2] * tone;
+          } else {
+            const wd = bl(WDa), fr = ap(9);
+            col[0] = MIDW[0]; col[1] = MIDW[1]; col[2] = MIDW[2];
+            mc(DEEP[0], DEEP[1], DEEP[2], smooth(0.05, 0.6, -h));
+            mc(SHAL[0], SHAL[1], SHAL[2], Math.exp(-wd * 0.5) * 0.9);
+            mc(COAST[0], COAST[1], COAST[2], Math.exp(-wd * 1.6) * 0.7);
+            if (fr > 0.02) mc(SEAICE[0], SEAICE[1], SEAICE[2], fr * smooth(0.25, 0.6, fr + m1 * 0.3 - wd * 0.03));
+            const tone = 1 + gr * 0.035 + m1 * 0.05;
+            r = col[0] * tone; g = col[1] * tone; b = col[2] * tone;
+          }
+          const o = (py * MW + px) * 4;
+          d[o] = r; d[o + 1] = g; d[o + 2] = b; d[o + 3] = 255;
+        }
+      }
+      c.putImageData(img, 0, 0, 0, py0, MW, py1 - py0);
+      if (isDetail || sliced) yield;
+    }
+    // water courses: seed-fixed vector rivers drawn at true width W = 6 Q^(3/8) S^(-3/16) m (Finnegan et al. 2005),
+    // clipped exactly where the line meets z ≤ 0 on the elevation grid being drawn (never over the sea), ending in
+    // an estuary flare or delta distributaries, inside a floodplain belt (back swamp, levees, sand / gravel bars).
+    // Wide views keep minor tributaries hair-thin (wet-valley bands) and emphasise main stems and their mouths.
+    const pc = MW / rw, X = (x) => (x + 0.5 - rx0) * pc, Y = (y) => (y + 0.5 - ry0) * pc;
+    c.lineCap = c.lineJoin = 'round';
+    const Tm = mi() < 12 ? D.Ts[mi()] : null, cold = (x, y) => Tm && S.samp(Tm, GW, GH, x, y) < -2;
+    const mpx = pc / (D.km * 1000); // px per metre
+    const wide = pc < 2.6; // whole-map scale: generalise
+    const maxO = D.maxOrder || 4;
+    // drawn width = W_meter / (metres per px): no upper cap, so wide rivers grow into true-scale ribbons with bars
+    // and islands on zoom; only channels thinner than a pixel keep a hairline (thicker for main stems at wide scale)
+    const wpx = (wm, o) => {
+      const major = o >= maxO - 1;
+      const hair = wide ? (major ? 0.5 + 0.22 * Math.min(o, 6) : 0.22 + 0.08 * o) : 0.35 + 0.1 * Math.min(o, 6);
+      return Math.max(wm * mpx, hair);
     };
-    editEl.querySelector('[data-a=ok]').onclick = save;
-    editEl.querySelector('[data-a=x]').onclick = closeEditor;
-    editEl.querySelector('[data-a=del]').onclick = () => { if (edit && edit.p) { places = places.filter((q) => q !== edit.p); placesVer++; } closeEditor(); };
+    const WATER = [20, 36, 44], ICE = 'rgb(176,194,206)';
+    const rgb = (a, t) => `rgb(${(WATER[0] + (a[0] - WATER[0]) * t) | 0},${(WATER[1] + (a[1] - WATER[1]) * t) | 0},${(WATER[2] + (a[2] - WATER[2]) * t) | 0})`;
+    const zAt = riverZ(FS);
+    for (const o of D.oxbows) {
+      const w = Math.max(0.5, o.w * mpx);
+      if (o.pts.some((q, k) => k % 3 === 0 && zAt(q[0], q[1]) <= 0.0005)) continue; // never over water
+      c.beginPath();
+      o.pts.forEach(([x, y], i) => (i ? c.lineTo(X(x), Y(y)) : c.moveTo(X(x), Y(y))));
+      if (w > 2.5) { c.strokeStyle = 'rgba(70,86,52,0.55)'; c.lineWidth = w + 2.2; c.stroke(); }
+      c.strokeStyle = cold(o.pts[0][0], o.pts[0][1]) ? ICE : 'rgb(30,48,46)';
+      c.lineWidth = w;
+      c.stroke();
+    }
+    const runs = riverRuns(FS, zAt, rx0, ry0, rw, rh);
+    const slopeAt = (x, y) => S.samp(D.SL, GW, GH, x, y) * D.kz;
+    for (const pass of [0, 1, 2, 3, 4]) {
+      for (const run of runs) {
+        const p = run.pts, n = p.length;
+        const minor = p[n - 1][3] < maxO - 1;
+        if (pass === 0 && wide && minor) {
+          // wet-valley band instead of a full channel for small tributaries at wide scale
+          c.beginPath();
+          p.forEach((q, i) => (i ? c.lineTo(X(q[0]), Y(q[1])) : c.moveTo(X(q[0]), Y(q[1]))));
+          c.strokeStyle = 'rgba(26,40,26,0.22)'; c.lineWidth = 2.2; c.stroke();
+          continue;
+        }
+        for (let i = 1; i < n; i++) {
+          const ax = X(p[i - 1][0]), ay = Y(p[i - 1][1]), bx = X(p[i][0]), by = Y(p[i][1]);
+          if (Math.max(ax, bx) < -40 || Math.min(ax, bx) > MW + 40 || Math.max(ay, by) < -40 || Math.min(ay, by) > MH + 40) continue;
+          const fl = run.flare ? run.flare[i] : 1, w = wpx(p[i][2], p[i][3]) * fl;
+          if (pass >= 1 && pass <= 3 && p[i][4] >= 2 && p[i - 1][4] >= 2) {
+            // braided reach: the Murray–Paola threads replace the single channel once the plain is a few px wide
+            const B = D.braids[p[i][4] - 2];
+            if (B && B.Bw * pc >= 3 && B.c * pc >= 0.3) continue;
+          }
+          if (pass === 0) {
+            // floodplain belt: width grows with discharge and with flatness (≈ 2 W in gorges, ≈ 15 W on plains)
+            const sl = slopeAt(p[i][0], p[i][1]);
+            const fp = p[i][2] * mpx * (2 + 9 * smooth(0.02, 0.002, sl));
+            if (fp < 3 || minor && wide) continue;
+            c.strokeStyle = 'rgba(74,86,58,0.15)'; // back swamp / damp meadow
+            c.lineWidth = fp;
+          } else if (pass === 1) {
+            // natural levee / bank: sand on gentle reaches, grey gravel in steeper ones
+            if (wide && minor) continue;
+            const grav = smooth(0.004, 0.02, slopeAt(p[i][0], p[i][1]));
+            c.strokeStyle = w > 3 ? (grav > 0.5 ? 'rgba(140,138,128,0.7)' : 'rgba(156,144,112,0.72)') : 'rgba(24,30,18,0.45)';
+            c.lineWidth = w > 3 ? w + Math.min(10, 1.5 + w * 0.22) : w * 2.1;
+          } else if (pass === 2) {
+            // channel water, blending toward the colour of the coastal shallows over the last stretch
+            const t = run.mix ? run.mix[i] : 0;
+            c.strokeStyle = cold(p[i][0], p[i][1]) ? ICE : t > 0.02 ? rgb(SHAL, t) : `rgb(${WATER})`;
+            c.globalAlpha = wide && minor ? 0.6 : 1;
+            c.lineWidth = wide && minor ? Math.min(w, 0.6) : w;
+          } else if (pass === 3) {
+            // sand / gravel bars on alternating sides where wide (point-bar spacing ≈ 6 W)
+            if (w < 6 || winter && cold(p[i][0], p[i][1])) continue;
+            const L = Math.hypot(bx - ax, by - ay);
+            if (L < 1e-3) continue;
+            const hb = hash2(Math.round(p[i][0] * 7), Math.round(p[i][1] * 7));
+            if (w >= 14 && hb > 0.82) {
+              // mid-channel island (中州): sand rim around a vegetated core, elongated with the flow
+              c.save();
+              c.translate((ax + bx) / 2, (ay + by) / 2);
+              c.rotate(Math.atan2(by - ay, bx - ax));
+              const lx = Math.min(w * 2.2, L * 0.9 + w * 0.6), ly = w * (0.16 + 0.08 * hb);
+              c.fillStyle = 'rgba(176,164,130,0.92)';
+              c.beginPath(); c.ellipse(0, 0, lx, ly, 0, 0, Math.PI * 2); c.fill();
+              if (!winter) { c.fillStyle = 'rgba(70,92,52,0.85)'; c.beginPath(); c.ellipse(lx * 0.08, 0, lx * 0.62, ly * 0.55, 0, 0, Math.PI * 2); c.fill(); }
+              c.restore();
+              continue;
+            }
+            if (hb > 0.35) continue;
+            const nx = -(by - ay) / L, ny = (bx - ax) / L, sd = hash2(i, n) < 0.5 ? -1 : 1;
+            c.save();
+            c.translate((ax + bx) / 2 + nx * sd * w * 0.24, (ay + by) / 2 + ny * sd * w * 0.24);
+            c.rotate(Math.atan2(by - ay, bx - ax));
+            c.fillStyle = smooth(0.004, 0.02, slopeAt(p[i][0], p[i][1])) > 0.5 ? 'rgba(150,148,138,0.85)' : 'rgba(176,164,130,0.85)';
+            c.beginPath();
+            c.ellipse(0, 0, Math.min(w * 1.4, L * 0.8 + w * 0.5), w * 0.17, 0, 0, Math.PI * 2);
+            c.fill();
+            c.restore();
+            continue;
+          } else continue;
+          c.beginPath(); c.moveTo(ax, ay); c.lineTo(bx, by); c.stroke();
+          c.globalAlpha = 1;
+        }
+      }
+    }
+    // braided reaches (Murray–Paola cells) and delta distributary networks (DeltaRCM), drawn in their local frames
+    drawBraids(c, X, Y, mpx, pc, cold, winter);
+    drawDeltas(c, X, Y, mpx, pc, zAt, rgb, SHAL);
+    if (FS.streams) {
+      for (const r of FS.streams) {
+        // detail tributaries: clipped at the coast as well
+        c.beginPath();
+        let open = false;
+        for (let i = 0; i < r.length; i++) {
+          if (zAt(r[i][0], r[i][1]) <= 0) break;
+          open ? c.lineTo(X(r[i][0]), Y(r[i][1])) : c.moveTo(X(r[i][0]), Y(r[i][1]));
+          open = true;
+        }
+        const wm = r[r.length - 1][2];
+        c.strokeStyle = cold(r[0][0], r[0][1]) ? 'rgba(176,194,206,0.8)' : 'rgba(20,36,42,0.82)';
+        c.lineWidth = Math.max(wm * mpx, 0.5);
+        c.stroke();
+      }
+    }
+    c.strokeStyle = 'rgba(160,154,140,0.5)';
+    c.lineWidth = Math.max(0.7, Math.min(pc, 6) * 0.17);
+    for (const r of D.roads) {
+      c.beginPath();
+      r.forEach(([x, y], i) => (i ? c.lineTo(X(x), Y(y)) : c.moveTo(X(x), Y(y))));
+      c.stroke();
+    }
+    // advection fog over cold upwelling water (coarse field, smoothed when scaled up)
+    const fog = mi() < 12 ? D.fog[mi()] : D.fogAnn;
+    let fmax = 0;
+    for (let j = 0; j < fog.length; j++) fmax = Math.max(fmax, fog[j]);
+    if (fmax > 0.05) {
+      // fog banks: the coarse field modulated by billowy noise (4 px per climate cell, smoothed on upscaling)
+      const FW = S.CW * 4, FH = S.CH * 4, fc = Lab.canvas(FW, FH), fx = fc.getContext('2d'), fi = fx.createImageData(FW, FH);
+      const fn = Lab.Noise(D.seed + 61 + mi());
+      for (let y = 0; y < FH; y++)
+        for (let x = 0; x < FW; x++) {
+          const f = S.samp(fog, S.CW, S.CH, (x + 0.5) / 4 - 0.5, (y + 0.5) / 4 - 0.5);
+          if (f < 0.04) continue;
+          const nv = fn.n2(x / 11, y / 11) * 0.6 + fn.n2(x / 4.3, y / 4.3) * 0.3;
+          const o = (y * FW + x) * 4;
+          fi.data[o] = 230; fi.data[o + 1] = 234; fi.data[o + 2] = 238;
+          fi.data[o + 3] = 185 * smooth(0.08, 0.75, f) * clamp(0.5 + nv * 1.3, 0, 1);
+        }
+      fx.putImageData(fi, 0, 0);
+      c.save();
+      c.imageSmoothingEnabled = true;
+      c.imageSmoothingQuality = 'high';
+      c.drawImage(fc, (0 - rx0) * pc, (0 - ry0) * pc, GW * pc, GH * pc);
+      c.restore();
+    }
   }
-  function openEditor(p, sx, sy, gx, gy) {
-    edit = { p, x: gx, y: gy };
-    selPlace = p;
-    const inp = editEl.querySelector('input'), sel = editEl.querySelector('select');
-    const i = p ? cellIdx(p.x, p.y) : cellIdx(gx, gy);
-    editEl.querySelector('.et').textContent = p ? '地名を編集' : `新しい地名（${elevText({ wt: W.water_type[i], z: W.z_topo[i], zw: W.z_water[i] })}）`;
-    inp.value = p ? p.name : '';
-    const t = W.water_type[i];
-    sel.value = p ? p.kind : t === WT.SEA ? 'sea' : isLakeT(t) ? 'lake' : W.z_topo[i] > 800 ? 'peak' : 'place';
-    editEl.querySelector('[data-a=del]').style.display = p ? '' : 'none';
-    editEl.style.display = '';
-    editEl.style.left = clamp(sx + 12, 8, innerWidth - 260) + 'px';
-    editEl.style.top = clamp(sy + 12, 60, innerHeight - 170) + 'px';
-    wake();
-    setTimeout(() => { inp.focus(); inp.select(); }, 0);
-  }
-  function closeEditor() { if (!editEl) return; editEl.style.display = 'none'; edit = null; selPlace = null; needDraw = true; }
 
-  /* ======================= 古地図 (engraved chart; assets ported from the previous renderer) ======================= */
+  // tactical sensor HUD drawn in screen space (grid spacing follows the current scale)
+  function tacticalHud() {
+    const c = c2, X = rect.x * dpr, Y = rect.y * dpr, Wd = rect.w * dpr, Hd = rect.h * dpr, s = dpr;
+    const mono = 'ui-monospace,"SF Mono",Menlo,Consolas,monospace';
+    c.save();
+    c.beginPath(); c.rect(X, Y, Wd, Hd); c.clip();
+    const vg = c.createRadialGradient(X + Wd / 2, Y + Hd / 2, Math.min(Wd, Hd) * 0.35, X + Wd / 2, Y + Hd / 2, Math.hypot(Wd, Hd) * 0.55);
+    vg.addColorStop(0, 'rgba(0,0,0,0)');
+    vg.addColorStop(1, 'rgba(0,0,0,0.32)');
+    c.fillStyle = vg;
+    c.fillRect(X, Y, Wd, Hd);
+    const KMW = GW * D.km, KMH = GH * D.km, kmPx = (rect.w * view.z) / KMW; // CSS px per km
+    let step = 1;
+    for (const v of [0.5, 1, 2, 5, 10, 20, 50, 100, 200, 500]) { step = v; if (v * kmPx >= 70) break; }
+    const x0 = Math.ceil((view.x * KMW) / step) * step, y0 = Math.ceil((view.y * KMH) / step) * step;
+    const sx = (km) => (rect.x + (km / KMW - view.x) * view.z * rect.w) * dpr;
+    const sy = (km) => (rect.y + (km / KMH - view.y) * view.z * rect.h) * dpr;
+    c.lineWidth = Math.max(0.6, 0.6 * s);
+    c.strokeStyle = 'rgba(232,228,214,0.12)';
+    c.beginPath();
+    for (let km = x0; sx(km) < X + Wd; km += step) { c.moveTo(sx(km), Y); c.lineTo(sx(km), Y + Hd); }
+    for (let km = y0; sy(km) < Y + Hd; km += step) { c.moveTo(X, sy(km)); c.lineTo(X + Wd, sy(km)); }
+    c.stroke();
+    c.strokeStyle = 'rgba(240,236,224,0.4)';
+    c.beginPath();
+    const ch = 4 * s;
+    for (let a = x0; sx(a) < X + Wd; a += step)
+      for (let b = y0; sy(b) < Y + Hd; b += step) { c.moveTo(sx(a) - ch, sy(b)); c.lineTo(sx(a) + ch, sy(b)); c.moveTo(sx(a), sy(b) - ch); c.lineTo(sx(a), sy(b) + ch); }
+    c.stroke();
+    c.fillStyle = 'rgba(232,228,214,0.6)';
+    c.font = `${9 * s}px ${mono}`;
+    c.textBaseline = 'top';
+    for (let km = x0; sx(km) < X + Wd; km += step) c.fillText(`${+km.toFixed(1)}`, sx(km) + 3 * s, Y + 30 * s);
+    for (let km = y0; sy(km) < Y + Hd; km += step) c.fillText(`${+km.toFixed(1)}`, X + 4 * s, sy(km) + 3 * s);
+    c.textBaseline = 'alphabetic';
+    c.fillText(`SAT-TAC // ORTHO // MONTH ${mi() < 12 ? String(mi() + 1).padStart(2, '0') : 'ANNUAL MEAN'} // LAT ${D.phiC.toFixed(1)}N // GRID ${step} KM // ${D.seed.toString(16).toUpperCase().padStart(8, '0')}`, X + 12 * s, Y + Hd - 10 * s);
+    const bar = step * kmPx * dpr, bx = X + Wd - bar - 22 * s, by = Y + Hd - 14 * s;
+    c.fillRect(bx, by, bar, 1.4 * s);
+    c.fillRect(bx, by - 4 * s, 1.2 * s, 5 * s);
+    c.fillRect(bx + bar, by - 4 * s, 1.2 * s, 5 * s);
+    c.fillText(`${step} KM`, bx, by - 6 * s);
+    c.strokeStyle = 'rgba(240,236,224,0.5)';
+    c.lineWidth = 1.2 * s;
+    const bl = 14 * s, m = 6 * s;
+    c.beginPath();
+    for (const [x, y, dx, dy] of [[X + m, Y + m, 1, 1], [X + Wd - m, Y + m, -1, 1], [X + m, Y + Hd - m, 1, -1], [X + Wd - m, Y + Hd - m, -1, -1]]) {
+      c.moveTo(x, y + dy * bl); c.lineTo(x, y); c.lineTo(x + dx * bl, y);
+    }
+    c.stroke();
+    c.restore();
+  }
+  /* ======================= OLD WESTERN MAP ======================= */
+  let oldHi = null;
+  // Abstraction (st.abstr 0..1) generalises every line the way a period chart would: Douglas–Peucker with a tolerance
+  // growing as a^1.5, then Chaikin smoothing; small islands, minor rivers and fine contours drop out, the hand
+  // wobble grows. bakeOld(null) bakes the full sheet at k px/cell (zoom only scales this image); bakeOld(reg) redraws
+  // the vectors of one region at the current zoom (the "高精細再描画" button) with line weights re-chosen for it.
   function dpSimplify(pl, eps) {
     const n = pl.length >> 1;
     if (n < 3 || eps <= 0) return pl;
@@ -1990,8 +1770,7 @@
   // contour cache per field & level (seed-fixed geometry, reused by every abstraction and redraw)
   let contourCache = null;
   function contoursOf(name, field, lv) {
-    const OD = oldData();
-    if (!contourCache || contourCache.D !== OD) contourCache = { D: OD, m: new Map() };
+    if (!contourCache || contourCache.D !== D) contourCache = { D, m: new Map() };
     const key = name + lv.toFixed(4);
     let r = contourCache.m.get(key);
     if (!r) { r = Lab.contours(field, GW, GH, lv); contourCache.m.set(key, r); }
@@ -1999,8 +1778,6 @@
   }
 
   function bakeOld(reg) {
-    const OD = oldData();
-    const k = clamp((rect.w * dpr * 1.15) / GW, 2, 1900 / GW);
     const a = st.abstr;
     const kk = reg ? reg.kk : k;
     const ox = reg ? reg.rx0 : 0, oy = reg ? reg.ry0 : 0;
@@ -2008,10 +1785,10 @@
     const zf = kk / k; // magnification of this redraw relative to the base sheet
     const s = (k / 3) * Math.sqrt(zf); // line weight: grows only with √zoom → finer, crisper lines when redrawn zoomed
     const g = (k / 3) * zf; // glyph scale (icons keep their map size)
-    const pc = Lab.paper(MW, MH, W.seed + (reg ? 7 : 0), 'map', Math.max(1, s));
+    const pc = Lab.paper(MW, MH, D.seed + (reg ? 7 : 0), 'map', Math.max(1, s));
     const c = pc.getContext('2d');
-    const nz = Lab.Noise(W.seed + 5);
-    const rng = Lab.RNG(W.seed + 9);
+    const nz = Lab.Noise(D.seed + 5);
+    const rng = Lab.RNG(D.seed + 9);
     const P = (gx, gy) => [(gx + 0.5 - ox) * kk, (gy + 0.5 - oy) * kk];
     const inReg = (gx, gy, m) => !reg || (gx > ox - m && gy > oy - m && gx < ox + reg.rw + m && gy < oy + reg.rh + m);
     // hand wobble in map units (cells), so the redraw is the same drawing, only sharper
@@ -2050,8 +1827,8 @@
       c.drawImage(f, -ox * kk, -oy * kk, GW * kk, GH * kk);
       c.restore();
     };
-    wash((i) => (OD.land[i] ? null : [176, 196, 186, 255 * (0.25 + 0.5 * Math.exp(-OD.WD[i] / 5))]));
-    wash((i) => (OD.land[i] ? (OD.H[i] > 0.45 ? [196, 160, 110, 70] : [190, 196, 140, 255 * 0.35 * Math.exp(-OD.LD[i] / 3)]) : null));
+    wash((i) => (D.land[i] ? null : [176, 196, 186, 255 * (0.25 + 0.5 * Math.exp(-D.WD[i] / 5))]));
+    wash((i) => (D.land[i] ? (D.H[i] > 0.45 ? [196, 160, 110, 70] : [190, 196, 140, 255 * 0.35 * Math.exp(-D.LD[i] / 3)]) : null));
 
     // --- rhumb lines from compass rose (sea only, via mask)
     let best = -1, bv = 0;
@@ -2059,10 +1836,10 @@
       for (let x = 20; x < GW - 20; x++) {
         const i = y * GW + x;
         const corner = Math.min(Math.hypot(x - 60, y - 60), Math.hypot(x - GW + 60, y - 60), Math.hypot(x - 60, y - GH + 60), Math.hypot(x - GW + 60, y - GH + 60));
-        const v = Math.min(OD.WD[i], 30) - corner * 0.08;
+        const v = Math.min(D.WD[i], 30) - corner * 0.08;
         if (v > bv) { bv = v; best = i; }
       }
-    const rose = { x: best % GW, y: (best / GW) | 0, r: clamp(OD.WD[best] * 0.75, 14, 34) };
+    const rose = { x: best % GW, y: (best / GW) | 0, r: clamp(D.WD[best] * 0.75, 14, 34) };
     {
       const lc = Lab.canvas(MW, MH), l = lc.getContext('2d');
       const [rx, ry] = P(rose.x, rose.y);
@@ -2076,7 +1853,7 @@
         l.stroke();
       }
       const m = Lab.canvas(GW, GH), mc = m.getContext('2d'), md = mc.createImageData(GW, GH);
-      for (let i = 0; i < N; i++) md.data[i * 4 + 3] = OD.H[i] > -0.02 ? 255 : 0;
+      for (let i = 0; i < N; i++) md.data[i * 4 + 3] = D.H[i] > -0.02 ? 255 : 0;
       mc.putImageData(md, 0, 0);
       l.globalCompositeOperation = 'destination-out';
       l.imageSmoothingQuality = 'high';
@@ -2095,7 +1872,7 @@
     levels.forEach((lv, li) => {
       c.strokeStyle = css(INK, 0.55 - li * 0.09);
       c.lineWidth = (0.8 - li * 0.08) * s;
-      for (const pl0 of contoursOf('WD', OD.WD, lv)) {
+      for (const pl0 of contoursOf('WD', D.WD, lv)) {
         if (pl0.length < 8 || !plBox(pl0)) continue;
         const pl = gen(pl0);
         if (plLen(pl) < minLen) continue;
@@ -2109,7 +1886,7 @@
     c.lineWidth = 0.5 * s;
     if (a < 0.9)
       for (let lv = cstep; lv < 1; lv += cstep)
-        for (const pl0 of contoursOf('Hs', OD.Hs, Math.round(lv * 1000) / 1000)) { // (lakes at their water level)
+        for (const pl0 of contoursOf('Hs', D.Hs, Math.round(lv * 1000) / 1000)) { // (lakes at their water level)
           if (pl0.length < 6 || !plBox(pl0)) continue;
           const pl = gen(pl0);
           if (plLen(pl) < minLen * 0.6) continue;
@@ -2120,7 +1897,7 @@
     const hl = new Path2D(), hd = new Path2D();
     const hstep = 0.032 * (1 + a * 1.5), hsp = 0.85 * (1 + a);
     for (let lv = 0.04; lv < 0.95; lv += hstep) {
-      for (const pl of contoursOf('Hs', OD.Hs, Math.round(lv * 10000) / 10000)) {
+      for (const pl of contoursOf('Hs', D.Hs, Math.round(lv * 10000) / 10000)) {
         if (!plBox(pl)) continue;
         let acc = 0;
         for (let i = 2; i < pl.length; i += 2) {
@@ -2130,7 +1907,7 @@
           acc = 0;
           const x = pl[i], y = pl[i + 1];
           if (!inReg(x, y, 3)) continue;
-          const gx = bilerp(OD.GX, GW, GH, x, y), gy = bilerp(OD.GY, GW, GH, x, y), m = Math.hypot(gx, gy);
+          const gx = bilerp(D.GX, GW, GH, x, y), gy = bilerp(D.GY, GW, GH, x, y), m = Math.hypot(gx, gy);
           if (m < 0.006) continue;
           const len = Math.min(0.032 / m, 2.4) * 0.92;
           const ux = -gx / m, uy = -gy / m;
@@ -2158,7 +1935,7 @@
         const jx = x + rng.range(-1.2, 1.2), jy = y + rng.range(-1.2, 1.2);
         const i = (jy | 0) * GW + (jx | 0);
         const skip = rng() < 0.35;
-        if (!OD.land[i] || OD.tree[i] < 0.45 || OD.slope[i] > 0.14 || OD.H[i] > 0.75 || skip) continue;
+        if (!D.land[i] || D.H[i] < 0.03 || D.H[i] > 0.42 || !(D.bio[i] === B.TAIGA || D.bio[i] === B.TEMPERATE || D.bio[i] === B.RAINFOREST) || D.U[i] > 0.1 || D.SL[i] > 0.02 || skip) continue;
         if (inReg(jx, jy, 3)) trees.push([jx, jy]);
       }
     trees.sort((p, q) => p[1] - q[1]);
@@ -2185,11 +1962,11 @@
     for (let y = 4; y < GH - 4; y += 7)
       for (let x = 4; x < GW - 4; x += 7) {
         const jx = x + rng.range(-2.5, 2.5), jy = y + rng.range(-2.5, 2.5);
-        const h = bilerp(OD.H, GW, GH, jx, jy);
+        const h = bilerp(D.H, GW, GH, jx, jy);
         const ok = rng() < 0.85;
-        if (h > 0.5 && ok && W.volcanoes.every((v) => Math.hypot(v.x - jx, v.y - jy) > 6) && inReg(jx, jy, 10)) peaks.push([jx, jy, h, 0]);
+        if (h > 0.5 && ok && D.tect.volc.every((v) => Math.hypot(v.x - jx, v.y - jy) > 6) && inReg(jx, jy, 10)) peaks.push([jx, jy, h, 0]);
       }
-    for (const v of W.volcanoes) if (OD.H[Math.round(v.y) * GW + Math.round(v.x)] > 0 && inReg(v.x, v.y, 10)) peaks.push([v.x, v.y - 1, Math.max(0.5, bilerp(OD.H, GW, GH, v.x, v.y)), 1 + v.act]);
+    for (const v of D.tect.volc) if (D.H[Math.round(v.y) * GW + Math.round(v.x)] > 0 && inReg(v.x, v.y, 10)) peaks.push([v.x, v.y - 1, Math.max(0.5, bilerp(D.H, GW, GH, v.x, v.y)), 1 + v.act]);
     peaks.sort((p, q) => p[1] - q[1]);
     for (const [x, y, h, vk] of peaks) {
       const [px, py] = P(x, y + 2);
@@ -2244,7 +2021,7 @@
       for (let x = 1 + ((y * 1.7) % 2.2); x < GW - 1; x += 2.6) {
         const i = (y | 0) * GW + (x | 0);
         const rr = rng();
-        if (OD.WET[i] < 0.35 || OD.H[i] <= 0 || rr > OD.WET[i] || !inReg(x, y, 2)) continue;
+        if (D.WET[i] < 0.35 || D.H[i] <= 0 || rr > D.WET[i] || !inReg(x, y, 2)) continue;
         const [px, py] = P(x, y), w = 1.6 * g;
         c.moveTo(px - w, py); c.lineTo(px + w, py);
         for (const dx of [-0.6, 0, 0.6]) { c.moveTo(px + dx * w, py); c.lineTo(px + dx * w * 1.5, py - w * (dx ? 0.9 : 1.3)); }
@@ -2255,7 +2032,7 @@
     for (let y = 1; y < GH - 1; y += 1.6)
       for (let x = 1 + ((y * 1.3) % 1.6); x < GW - 1; x += 1.9) {
         const i = (y | 0) * GW + (x | 0);
-        if (!OD.desert[i]) continue;
+        if (D.bio[i] !== B.DESERT) continue;
         const r1 = rng(), jx = rng.range(-0.5, 0.5), jy = rng.range(-0.5, 0.5);
         if (r1 > 0.55 || !inReg(x, y, 1)) continue;
         const [px, py] = P(x + jx, y + jy);
@@ -2263,7 +2040,7 @@
       }
     // --- lakes: tinted & outlined
     c.globalCompositeOperation = 'source-over';
-    for (const pl0 of contoursOf('LK', OD.lakeF, 0.5)) {
+    for (const pl0 of contoursOf('LK', D.lakeF, 0.5)) {
       if (pl0.length < 6 || !plBox(pl0)) continue;
       const pl = gen(pl0);
       pathPoly(pl, wobA * 0.5);
@@ -2278,7 +2055,7 @@
     const minOrd = 1 + Math.round(a * 2.2);
     c.lineCap = 'round';
     // clipped at the coastline (z ≤ 0) like the aerial view → no river line runs out over the sea
-    for (const pts of OD.rivers) {
+    for (const pts of riverRuns(D, riverZ(D), 0, 0, GW, GH).map((r) => r.pts)) {
       let mo = 0;
       for (const p of pts) mo = Math.max(mo, p[3]);
       if (mo < minOrd && pts.length < 60) continue;
@@ -2286,6 +2063,7 @@
       for (const p of pts) flat.push(p[0], p[1]);
       if (!plBox(flat)) continue;
       const pl = chaikinFlat(dpSimplify(flat, eps * 0.6), 2);
+      // per-vertex order (nearest original vertex index by proportion)
       const n = pl.length >> 1;
       for (let i = 1; i < n; i++) {
         const o = pts[Math.min(pts.length - 1, Math.round((i / (n - 1)) * (pts.length - 1)))][3];
@@ -2302,19 +2080,26 @@
     // --- coastline (bold)
     c.strokeStyle = css([40, 26, 16], 0.95);
     c.lineWidth = 1.5 * s;
-    for (const pl0 of contoursOf('H', OD.H, 0)) {
+    for (const pl0 of contoursOf('H', D.H, 0)) {
       if (!plBox(pl0)) continue;
       const pl = gen(pl0);
       if (plLen(pl) < minLen * 0.5) continue;
       pathPoly(pl, wobA * 0.7);
       c.stroke();
     }
-    // --- a few ships in open water
-    for (let q = 0, tries = 0; q < 3 && tries < 400; tries++) {
-      const x = rng.range(20, GW - 20), y = rng.range(20, GH - 20), i = (y | 0) * GW + (x | 0);
-      if (OD.WD[i] < 10 || Math.hypot(x - rose.x, y - rose.y) < rose.r * 2.2 || !inReg(x, y, 6)) continue;
-      drawShip(c, ...P(x, y), rng() < 0.5 ? 1 : -1, 3.2 * kk * 0.6, INK, g);
-      q++;
+    // --- sea routes (dashed) with small ships
+    c.setLineDash([4 * s, 3.5 * s]);
+    c.strokeStyle = css([90, 50, 30], 0.75);
+    c.lineWidth = 0.9 * s;
+    for (const r of D.routes) {
+      c.beginPath();
+      r.forEach(([x, y], i) => (i ? c.lineTo(...P(x, y)) : c.moveTo(...P(x, y))));
+      c.stroke();
+    }
+    c.setLineDash([]);
+    for (const r of D.routes) {
+      const m = r[(r.length * 0.55) | 0], m2 = r[Math.min(r.length - 1, ((r.length * 0.55) | 0) + 2)];
+      drawShip(c, ...P(m[0], m[1] - 2.2), Math.sign(m2[0] - m[0]) || 1, 3.2 * kk * 0.6, INK, g);
     }
     c.globalCompositeOperation = 'source-over';
     // decorations are laid out on the full sheet; a region redraw shifts the sheet under its window
@@ -2322,47 +2107,30 @@
     c.translate(-ox * kk, -oy * kk);
     const FW = GW * kk, FH = GH * kk;
     drawRose(c, ...P(rose.x, rose.y).map((v, i) => v + (i ? oy : ox) * kk), rose.r * kk, INK, RED, g, serif);
-    void OD;
-    drawCartouche(c, FW, FH, g, INK, RED, serif, Lab.RNG(W.seed + 11), rose);
+    drawCartouche(c, FW, FH, g, INK, RED, serif, Lab.RNG(D.seed + 11), rose);
     drawFrame(c, FW, FH, g, INK);
     c.restore();
     return pc;
   }
-  // adapter: V2 fields → the engraving's inputs (normalised height H = m / 4000, distance fields in cells)
-  let odCache = null;
-  function oldData() {
-    if (odCache && odCache.W === W) return odCache;
-    const land = new Uint8Array(N), sea = new Uint8Array(N), H = new Float32Array(N), lakeF = new Float32Array(N), tree = new Float32Array(N), desert = new Uint8Array(N), WET = new Float32Array(N);
-    for (let i = 0; i < N; i++) {
-      const t = W.water_type[i];
-      const isSea = t === WT.SEA || t === WT.LAGOON;
-      sea[i] = isSea ? 1 : 0; land[i] = isSea ? 0 : 1;
-      H[i] = isSea ? Math.min(W.z_topo[i], -10) / 4000 : Math.max(isLakeT(t) ? W.z_water[i] : W.z_topo[i], 8) / 4000;
-      lakeF[i] = isLakeT(t) ? 1 : 0;
-      tree[i] = W.pft_cover[i] + W.pft_cover[N + i] + W.pft_cover[2 * N + i];
-      desert[i] = t === WT.LAND && W.aridity_AI[i] < 0.2 && tree[i] < 0.1 ? 1 : 0;
-      WET[i] = t === WT.LAND ? W.pft_cover[4 * N + i] : 0;
-    }
-    const GX = new Float32Array(N), GY = new Float32Array(N);
-    for (let y = 0; y < GH; y++) for (let x = 0; x < GW; x++) {
-      const i = y * GW + x;
-      GX[i] = (H[y * GW + Math.min(GW - 1, x + 1)] - H[y * GW + Math.max(0, x - 1)]) / 2;
-      GY[i] = (H[Math.min(GH - 1, y + 1) * GW + x] - H[Math.max(0, y - 1) * GW + x]) / 2;
-    }
-    const rivers = W.riverGraph.rivers.map((R) => { const p = []; for (let k = 0; k < R.n; k++) if (!isLakeT(W.water_type[cellIdx(R.x[k], R.y[k])])) p.push([R.x[k], R.y[k], 0, R.ord[k]]); return p; }).filter((p) => p.length > 2);
-    odCache = { W, land, H, Hs: H, lakeF, tree, desert, WET, slope: W.slope, GX, GY, WD: Lab.distField(land, GW, GH), LD: Lab.distField(sea, GW, GH), rivers };
-    return odCache;
-  }
-  // on-demand crisp redraw of the visible window at the current zoom
+  // on-demand crisp redraw of the visible window at the current zoom (sliced so the UI stays responsive)
   function oldHiRes() {
-    if (!W || !isOld()) return;
-    if (view.z < 1.2) { oldHi = null; wake(); return; }
-    const v = visRegion();
-    const rx0 = clamp(v.x - v.w * 0.06, 0, GW), ry0 = clamp(v.y - v.h * 0.06, 0, GH);
-    const rw = Math.min(GW - rx0, v.w * 1.12), rh = Math.min(GH - ry0, v.h * 1.12);
+    if (!D || !isOld()) return;
+    if (view.z < 1.2) { oldHi = null; needDraw = true; return; }
+    const vw = GW / view.z, vh = GH / view.z;
+    const rx0 = clamp(view.x * GW - vw * 0.06, 0, GW), ry0 = clamp(view.y * GH - vh * 0.06, 0, GH);
+    const rw = Math.min(GW - rx0, vw * 1.12), rh = Math.min(GH - ry0, vh * 1.12);
     const kk = Math.min((rect.w * dpr * view.z) / GW, 4200 / rw);
-    Lab.busy(() => { oldHi = { cv: bakeOld({ rx0, ry0, rw, rh, kk }), rx0, ry0, rw, rh, z: view.z }; wake(); });
+    const key = baseKey(), z = view.z;
+    detStatus = 'OLDHI';
+    job = (function* () {
+      yield;
+      const cv = bakeOld({ rx0, ry0, rw, rh, kk });
+      oldHi = { cv, rx0, ry0, rw, rh, z, key };
+      detStatus = '';
+    })();
+    wake();
   }
+
   function drawShip(c, x, y, dir, z, INK, s) {
     c.save();
     c.translate(x, y);
@@ -2450,7 +2218,7 @@
       for (let y = 0; y < 60; y += 3)
         for (let x = 0; x < 110; x += 3) {
           const gx = fx < 0.5 ? x + 6 : GW - 7 - x, gy = fy < 0.5 ? y + 6 : GH - 7 - y;
-          land += oldData().land[gy * GW + gx];
+          land += D.land[gy * GW + gx];
         }
       const rd = Math.hypot(rose.x - fx * GW, rose.y - fy * GH);
       const v = -land + Math.min(rd, 120) * 0.2;
@@ -2527,7 +2295,496 @@
     c.restore();
   }
 
+  /* ======================= AERIAL DATA OVERLAYS — climate / hydrology / tectonics ======================= */
+  const RAMP = {
+    temp: [[-30, [58, 20, 120]], [-15, [44, 84, 190]], [-5, [70, 150, 220]], [0, [150, 210, 236]], [6, [226, 240, 220]], [12, [250, 226, 140]], [18, [248, 170, 80]], [24, [228, 96, 52]], [32, [176, 30, 40]], [40, [110, 10, 40]]],
+    precip: [[0, [120, 70, 22]], [150, [168, 116, 54]], [400, [214, 186, 124]], [800, [214, 230, 196]], [1300, [132, 196, 222]], [2200, [56, 128, 204]], [3500, [28, 58, 150]], [5000, [30, 20, 96]]],
+    precipM: [[0, [120, 70, 22]], [10, [168, 116, 54]], [30, [214, 186, 124]], [60, [214, 230, 196]], [100, [132, 196, 222]], [170, [56, 128, 204]], [280, [28, 58, 150]], [450, [30, 20, 96]]],
+    ai: [[0, [128, 40, 24]], [0.05, [170, 72, 34]], [0.2, [220, 140, 64]], [0.5, [238, 206, 120]], [0.65, [196, 222, 140]], [1, [112, 190, 120]], [1.5, [50, 150, 120]], [3, [20, 96, 110]]],
+    wind: [[0, [30, 40, 150]], [2, [40, 120, 220]], [4, [60, 200, 226]], [6, [70, 196, 96]], [8, [236, 222, 64]], [11, [236, 130, 40]], [14, [214, 40, 40]], [18, [150, 30, 170]]],
+    sst: [[-5, [24, 60, 170]], [-3, [60, 130, 220]], [-1, [170, 210, 236]], [0, [236, 236, 230]], [1, [246, 206, 160]], [3, [234, 120, 60]], [5, [180, 30, 40]]],
+    // hypsometric tints on land (green lowland → yellow → brown → white summits) and bathymetric blues at sea
+    elev: [[-7000, [6, 10, 44]], [-5000, [10, 20, 72]], [-3000, [18, 44, 116]], [-1500, [30, 80, 158]], [-500, [56, 124, 194]], [-150, [104, 176, 220]], [-1, [170, 220, 236]], [0, [58, 132, 72]], [150, [96, 160, 80]], [400, [150, 186, 96]], [800, [210, 206, 116]], [1500, [204, 160, 88]], [2500, [160, 108, 64]], [3500, [128, 92, 70]], [4500, [168, 158, 150]], [5800, [214, 212, 212]], [7200, [252, 252, 254]]],
+    stress: [[-1.2, [40, 90, 200]], [-0.4, [140, 180, 230]], [0, [208, 204, 196]], [0.5, [236, 160, 110]], [1.4, [170, 30, 30]]],
+  };
+  function ramp(stops, v, out) {
+    if (v <= stops[0][0]) { const c = stops[0][1]; out[0] = c[0]; out[1] = c[1]; out[2] = c[2]; return out; }
+    for (let j = 1; j < stops.length; j++) {
+      if (v <= stops[j][0]) {
+        const [a, ca] = stops[j - 1], [b, cb] = stops[j], t = (v - a) / (b - a);
+        out[0] = ca[0] + (cb[0] - ca[0]) * t; out[1] = ca[1] + (cb[1] - ca[1]) * t; out[2] = ca[2] + (cb[2] - ca[2]) * t;
+        return out;
+      }
+    }
+    const c = stops[stops.length - 1][1]; out[0] = c[0]; out[1] = c[1]; out[2] = c[2];
+    return out;
+  }
+  // monthly aridity: AI_m = (P_m + S/12) / PET_m (Holdridge PET); annual = the simulated AI
+  const monthAI = (FS, m, i) => (m < 12 ? (FS.Ps[m][i] + FS.S[i] / 12) / Math.max(S.petM(FS.Ts[m][i]), 0.4) : FS.AI[i]);
+  // one pixel per field-set cell; hill-shaded so relief stays readable under the colour map
+  function dataImage(FS, layer, m) {
+    const w = FS.w, h = FS.h, cv = Lab.canvas(w, h), c = cv.getContext('2d'), img = c.createImageData(w, h), d = img.data;
+    const col = [0, 0, 0], cs = FS.cs || 1, x0 = FS.x0 || 0, y0 = FS.y0 || 0;
+    for (let y = 0; y < h; y++)
+      for (let x = 0; x < w; x++) {
+        const i = y * w + x, land = FS.H[i] > 0, lake = FS.lakeF[i] > 0.5;
+        const bx = x0 + (x + 0.5) * cs - 0.5, by = y0 + (y + 0.5) * cs - 0.5;
+        let a = 255;
+        if (layer === 'elev') {
+          if (lake && FS.zl && FS.zl[i] > 0) {
+            // lakes: their own water level z_lake (not the sea's 0 m); blue-green tint deepening with depth below it
+            const t = smooth(0, 120, -FS.H[i] * S.ZU);
+            col[0] = 120 - 84 * t; col[1] = 196 - 96 * t; col[2] = 206 - 56 * t;
+          } else ramp(RAMP.elev, FS.H[i] * S.ZU, col);
+        }
+        else if (layer === 'temp') ramp(RAMP.temp, m < 12 ? FS.Ts[m][i] : FS.Tann[i], col);
+        else if (layer === 'prec') { if (land || lake) ramp(m < 12 ? RAMP.precipM : RAMP.precip, m < 12 ? FS.Ps[m][i] : FS.Pann[i], col); else { ramp(m < 12 ? RAMP.precipM : RAMP.precip, m < 12 ? FS.Ps[m][i] : FS.Pann[i], col); a = 150; } }
+        else if (layer === 'ai') { if (land) ramp(RAMP.ai, monthAI(FS, m, i), col); else { col[0] = 14; col[1] = 28; col[2] = 48; a = 120; } }
+        else if (layer === 'biome') { const b = BIOMES[FS.bio[i]].col; col[0] = b[0]; col[1] = b[1]; col[2] = b[2]; if (!land && !lake) a = 90; }
+        else if (layer === 'soil') {
+          // four-component additive mix (fertile / gravel / bare rock / volcanic), brightness ∝ fertility
+          if (!land || lake) { col[0] = 14; col[1] = 22; col[2] = 34; a = land || lake ? 140 : 110; }
+          else {
+            const f = FS.soilF[i], g = FS.soilC[i], r = FS.soilR[i], v = FS.soilV[i], fe = 0.6 + 0.4 * clamp(FS.fert[i], 0, 1);
+            col[0] = (f * 60 + g * 236 + r * 160 + v * 210) * fe; col[1] = (f * 170 + g * 200 + r * 150 + v * 70) * fe; col[2] = (f * 70 + g * 120 + r * 160 + v * 190) * fe;
+          }
+        }
+        else if (layer === 'wind') { const [u, v] = S.windAt(D, m, bx, by); ramp(RAMP.wind, Math.hypot(u, v), col); }
+        else if (layer === 'sst') {
+          if (land || lake) { col[0] = col[1] = col[2] = 120; a = 0; }
+          else ramp(RAMP.sst, S.currentAt(D, bx, by, m)[2], col);
+        } else {
+          // tectonics: stress (compression + / extension −) with a faint per-plate tint
+          ramp(RAMP.stress, S.samp(D.stress, GW, GH, bx, by), col);
+          const pl = D.tect.plate[clamp(Math.round(by), 0, GH - 1) * GW + clamp(Math.round(bx), 0, GW - 1)];
+          const tint = [[0, 0, 0], [16, -6, -10], [-10, 8, 14], [6, 12, -12]][pl % 4];
+          col[0] += tint[0]; col[1] += tint[1]; col[2] += tint[2];
+        }
+        let sh = 1;
+        if ((land && !lake) || layer === 'elev') sh = clamp(1 - (FS.GX[i] + FS.GY[i]) * 9, 0.7, 1.25);
+        else if (layer !== 'biome' && layer !== 'ai' && layer !== 'sst' && layer !== 'soil' && layer !== 'elev') sh = 0.85;
+        const o = i * 4;
+        d[o] = col[0] * sh; d[o + 1] = col[1] * sh; d[o + 2] = col[2] * sh; d[o + 3] = a;
+      }
+    c.putImageData(img, 0, 0);
+    return cv;
+  }
+  // vector overlays in screen space
+  function fsLines(FS, key, fn) {
+    if (!FS._lines) FS._lines = {};
+    if (!FS._lines[key]) FS._lines[key] = fn();
+    return FS._lines[key];
+  }
+  function strokeFsLines(FS, lines) {
+    const cs = FS.cs || 1, x0 = FS.x0 || 0, y0 = FS.y0 || 0;
+    c2.beginPath();
+    for (const pl of lines) {
+      for (let i = 0; i < pl.length; i += 2) {
+        const [x, y] = toScr(x0 + (pl[i] + 0.5) * cs - 0.5, y0 + (pl[i + 1] + 0.5) * cs - 0.5);
+        i ? c2.lineTo(x * dpr, y * dpr) : c2.moveTo(x * dpr, y * dpr);
+      }
+    }
+    c2.stroke();
+  }
+  const strokePts = (pts) => {
+    c2.beginPath();
+    pts.forEach((p, i) => { const [sx, sy] = toScr(p[0], p[1]); i ? c2.lineTo(sx * dpr, sy * dpr) : c2.moveTo(sx * dpr, sy * dpr); });
+    c2.stroke();
+  };
+  const cs8 = () => clamp(1.6 * pxPerCell(), 2, 7);
+  function overlayVectors(FS, layer) {
+    const c = c2, m = mi(), s = dpr;
+    c.save();
+    c.beginPath(); c.rect(rect.x * dpr, rect.y * dpr, rect.w * dpr, rect.h * dpr); c.clip();
+    c.lineJoin = c.lineCap = 'round';
+    if (layer === 'contour' || (layer === 'elev' && !st.vec.contour)) {
+      // shoreline (0 m) and 1000 m contours on land / isobaths at sea
+      const Hs = FS.Hs || FS.H; // contours on the surface elevation: lakes are flat at z_lake, not holes to 0 m
+      const iso = fsLines(FS, 'elev', () => ({ zero: Lab.contours(FS.H, FS.w, FS.h, 0), k: [-6000, -5000, -4000, -3000, -2000, -1000, -200, 1000, 2000, 3000, 4000, 5000, 6000, 7000].map((v) => Lab.contours(Hs, FS.w, FS.h, v / S.ZU)) }));
+      c.strokeStyle = 'rgba(20,24,36,0.4)'; c.lineWidth = 0.8 * s;
+      for (const L of iso.k) strokeFsLines(FS, L);
+      c.strokeStyle = 'rgba(255,255,255,0.9)'; c.lineWidth = 1.2 * s;
+      strokeFsLines(FS, iso.zero);
+    }
+    if (layer === 'temp') {
+      // 0 °C isotherm (freezing / snow line of the month) and 5 °C steps
+      const T = m < 12 ? FS.Ts[m] : FS.Tann;
+      const iso = fsLines(FS, 'iso' + m, () => ({ zero: Lab.contours(T, FS.w, FS.h, 0), five: [-20, -15, -10, -5, 5, 10, 15, 20, 25, 30].map((v) => Lab.contours(T, FS.w, FS.h, v)) }));
+      c.strokeStyle = 'rgba(20,20,30,0.35)'; c.lineWidth = 0.8 * s;
+      for (const L of iso.five) strokeFsLines(FS, L);
+      c.strokeStyle = 'rgba(255,255,255,0.95)'; c.lineWidth = 1.8 * s; c.setLineDash([7 * s, 4 * s]);
+      strokeFsLines(FS, iso.zero);
+      c.setLineDash([]);
+    }
+    if (layer === 'prec') {
+      // rain shadow: land getting < 60 % of its regional (≈ 40 km) mean precipitation
+      const sh = fsLines(FS, 'shadow' + m, () => {
+        const P = m < 12 ? FS.Ps[m] : FS.Pann, r = clamp(Math.round(40 / ((FS.cs || 1) * D.km)), 3, 40);
+        const Pb = S.blur(P, FS.w, FS.h, r, 2), Ps = S.blur(P, FS.w, FS.h, Math.max(1, r >> 3), 1);
+        const ratio = Float32Array.from(Ps, (p, i) => (FS.H[i] > 0 ? p / Math.max(1e-3, Pb[i]) : 1));
+        return Lab.contours(ratio, FS.w, FS.h, 0.6).filter((pl) => pl.length > 40);
+      });
+      c.strokeStyle = 'rgba(110,50,10,0.9)'; c.lineWidth = 1.5 * s; c.setLineDash([3 * s, 3 * s]);
+      strokeFsLines(FS, sh);
+      c.setLineDash([]);
+    }
+    if (layer === 'biome') {
+      const lines = fsLines(FS, 'ai', () => {
+        const a = Float32Array.from(FS.AI, (v, i) => (FS.H[i] > 0 ? Math.min(v, 5) : 5));
+        return { arid: Lab.contours(a, FS.w, FS.h, 0.2), semi: Lab.contours(a, FS.w, FS.h, 0.5), humid: Lab.contours(a, FS.w, FS.h, 0.65) };
+      });
+      c.lineWidth = 1.2 * s;
+      c.setLineDash([5 * s, 4 * s]);
+      c.strokeStyle = 'rgba(80,30,10,0.7)'; strokeFsLines(FS, lines.arid);
+      c.strokeStyle = 'rgba(120,80,20,0.55)'; strokeFsLines(FS, lines.semi);
+      c.setLineDash([2 * s, 4 * s]);
+      c.strokeStyle = 'rgba(20,80,60,0.6)'; strokeFsLines(FS, lines.humid);
+      c.setLineDash([]);
+    }
+    if ((layer === 'prec' || layer === 'biome') && !st.vec.hydro) {
+      c.strokeStyle = layer === 'prec' ? 'rgba(10,30,90,0.75)' : 'rgba(30,90,170,0.85)';
+      for (const r of riverRuns(D, riverZ(D), 0, 0, GW, GH).map((q) => q.pts)) {
+        c.lineWidth = (0.4 + 0.25 * Math.min(r[r.length - 1][3], 6)) * s * Math.min(2, Math.sqrt(view.z));
+        strokePts(r);
+      }
+      if (FS.streams) { c.lineWidth = 0.8 * s; for (const r of FS.streams) strokePts(r); }
+    }
+    if (layer === 'sst') {
+      // coastal upwelling (selected month; annual mean on 年平均): cyan hatch on the climate grid
+      const U = m < 12 ? D.upwM[m] : D.upw, h = cs8();
+      c.strokeStyle = 'rgba(120,240,255,0.75)'; c.lineWidth = 1 * s;
+      c.beginPath();
+      for (let cy = 0; cy < Hc; cy++) for (let cx = 0; cx < Wc; cx++) {
+        if (U[cy * Wc + cx] < 0.35) continue;
+        const bx = (cx + 0.5) * CF - 0.5, by = (cy + 0.5) * CF - 0.5;
+        if (D.H[cellIdx(bx, by)] > 0) continue;
+        const [X, Y] = toScr(bx, by);
+        if (X < rect.x - 8 || Y < rect.y - 8 || X > rect.x + rect.w + 8 || Y > rect.y + rect.h + 8) continue;
+        c.moveTo((X - h) * s, (Y + h) * s); c.lineTo((X + h) * s, (Y - h) * s);
+      }
+      c.stroke();
+    }
+    if (layer === 'crust') {
+      const T = D.tect;
+      const COL = { 1: 'rgba(214,40,40,0.95)', 2: 'rgba(40,110,230,0.95)', 3: 'rgba(40,170,90,0.95)', 4: 'rgba(150,20,60,0.95)' };
+      for (const L of T.lines) {
+        if (L.kind === 'fault') { c.strokeStyle = 'rgba(20,20,20,0.85)'; c.lineWidth = 1.3 * s; c.setLineDash([6 * s, 3 * s]); strokePts(L.pts); c.setLineDash([]); continue; }
+        c.strokeStyle = COL[L.type] || 'rgba(240,240,240,0.9)';
+        c.lineWidth = 2.6 * s;
+        strokePts(L.pts);
+        // boundary symbols: teeth (convergent), ticks (divergent), half-arrows (transform)
+        let acc = 0;
+        const spacing = 28 / ((rect.w / GW) * view.z);
+        c.fillStyle = c.strokeStyle;
+        for (let i = 1; i < L.pts.length; i++) {
+          const [ax, ay] = L.pts[i - 1], [bx, by] = L.pts[i];
+          acc += Math.hypot(bx - ax, by - ay);
+          if (acc < spacing) continue;
+          acc = 0;
+          const [sx, sy] = toScr(bx, by), dx = bx - ax, dy = by - ay, dl = Math.hypot(dx, dy) || 1;
+          const tx = dx / dl, ty = dy / dl, nx = -ty, ny = tx, z = 6 * s, X = sx * s, Y = sy * s;
+          c.beginPath();
+          if (L.type === 1 || L.type === 4) { c.moveTo(X - tx * z * 0.6, Y - ty * z * 0.6); c.lineTo(X + nx * z, Y + ny * z); c.lineTo(X + tx * z * 0.6, Y + ty * z * 0.6); c.closePath(); c.fill(); }
+          else if (L.type === 2) { c.moveTo(X - nx * z, Y - ny * z); c.lineTo(X + nx * z, Y + ny * z); c.lineWidth = 1.6 * s; c.stroke(); }
+          else if (L.type === 3) { c.moveTo(X + nx * z * 0.5 - tx * z, Y + ny * z * 0.5 - ty * z); c.lineTo(X + nx * z * 0.5 + tx * z, Y + ny * z * 0.5 + ty * z); c.lineTo(X + nx * z * 0.5 + tx * z * 0.4 + nx * z * 0.5, Y + ny * z * 0.5 + ty * z * 0.4 + ny * z * 0.5); c.lineWidth = 1.4 * s; c.stroke(); }
+        }
+      }
+      // volcanoes: ▲ stratovolcano, ◆ shield, ◎ caldera; red = active
+      for (const v of T.volc) {
+        const [sx, sy] = toScr(v.x, v.y), X = sx * s, Y = sy * s, z = (5 + 4 * v.act) * s;
+        if (sx < rect.x - 20 || sy < rect.y - 20 || sx > rect.x + rect.w + 20 || sy > rect.y + rect.h + 20) continue;
+        c.fillStyle = v.act > 0.55 ? 'rgba(255,70,30,0.95)' : v.act > 0.2 ? 'rgba(255,170,60,0.95)' : 'rgba(150,150,150,0.95)';
+        c.strokeStyle = 'rgba(0,0,0,0.85)';
+        c.lineWidth = 1.2 * s;
+        c.beginPath();
+        if (v.kind === 'caldera') { c.arc(X, Y, z, 0, Math.PI * 2); c.fill(); c.stroke(); c.beginPath(); c.arc(X, Y, z * 0.5, 0, Math.PI * 2); c.stroke(); }
+        else if (v.kind === 'shield') { c.moveTo(X, Y - z); c.lineTo(X + z * 1.2, Y); c.lineTo(X, Y + z * 0.6); c.lineTo(X - z * 1.2, Y); c.closePath(); c.fill(); c.stroke(); }
+        else { c.moveTo(X, Y - z * 1.1); c.lineTo(X + z, Y + z * 0.7); c.lineTo(X - z, Y + z * 0.7); c.closePath(); c.fill(); c.stroke(); }
+      }
+    }
+    if (layer !== 'contour' && layer !== 'crust') {
+      c.strokeStyle = 'rgba(10,14,20,0.7)';
+      c.lineWidth = 1.1 * s;
+      strokeFsLines(FS, fsLines(FS, 'coast', () => Lab.contours(FS.H, FS.w, FS.h, 0)));
+    }
+    c.restore();
+  }
+  /* ---- DOM legend (one per base layer), built from the same RAMP stops as the rasters ---- */
+  const LEG = {
+    elev: { t: '標高・水深（白線＝海岸線 0 m、細線＝1000 m 毎の等高線・等深線、−200 m ≈ 大陸棚外縁）', u: 'm', stops: RAMP.elev, ticks: [-6000, -3000, 0, 2000, 4000, 7200], x: '<span class="sw" style="background:linear-gradient(90deg,#78c4ce,#246496)"></span>湖（湖面からの水深）' },
+    tect: { t: '地殻応力 σ（赤＝圧縮・青＝引張、プレートごとの淡い色味）', u: '', stops: RAMP.stress, ticks: [-1, -0.5, 0, 0.5, 1] },
+    temp: { t: '気温（白破線＝0 °C 線：凍結・雪線）', u: '°C', stops: RAMP.temp, ticks: [-20, -10, 0, 10, 20, 30] },
+    prec: { t: '降水量（茶破線＝雨陰：周辺平均の60 %未満）', u: 'mm / 年', stops: RAMP.precip, ticks: [0, 400, 800, 1300, 2200, 3500] },
+    precM: { t: '降水量（茶破線＝雨陰：周辺平均の60 %未満）', u: 'mm / 月', stops: RAMP.precipM, ticks: [0, 30, 60, 100, 170, 280, 450] },
+    sst: { t: '海面水温偏差 ΔT（暖流＝赤系・寒流＝青系）', u: '°C', stops: RAMP.sst, ticks: [-5, -3, -1, 0, 1, 3, 5], x: '<span class="sw" style="background:repeating-linear-gradient(135deg,#78f0ff 0 2px,transparent 2px 5px)"></span>沿岸湧昇域' },
+  };
+  const rgb = (c) => `rgb(${c.map(Math.round).join(',')})`;
+  function updateLegend() {
+    const L = ui.legend;
+    if (!L) return;
+    const id = st.base, on = isAer() && D && id !== 'none';
+    L.style.display = on ? '' : 'none';
+    if (!on) return;
+    const m = mi();
+    let h = '';
+    if (id === 'soil') {
+      h = '<div class="lt">土壌組成（明度＝肥沃度）</div><div class="ls">' + [['肥沃土', [60, 170, 70]], ['砂礫', [236, 200, 120]], ['裸岩', [160, 150, 160]], ['火山性', [210, 70, 190]]].map(([n, c]) => `<span><em style="background:${rgb(c)}"></em>${n}</span>`).join('') + '</div>';
+    } else if (id === 'biome') {
+      const cnt = new Map();
+      for (let i = 0; i < N; i += 2) if (D.H[i] > 0) cnt.set(D.bio[i], (cnt.get(D.bio[i]) || 0) + 1);
+      const top = [...cnt.entries()].sort((a, b) => b[1] - a[1]).slice(0, 10).map(([b]) => BIOMES[b]).filter(Boolean);
+      h = '<div class="lt">バイオーム（T・AI・ΔT・傾斜・火山から連続判定：この地図の主なもの）</div><div class="ls">' + top.map((b) => `<span><em style="background:${css(b.col)}"></em>${b.name}</span>`).join('') + '</div><div class="lx">破線：AI 0.2（乾燥）/ 0.5（半乾燥）/ 0.65（湿潤）の境界</div>';
+    } else {
+      const G = LEG[id === 'prec' && m < 12 ? 'precM' : id];
+      if (!G) { L.style.display = 'none'; return; }
+      const v0 = G.stops[0][0], v1 = G.stops[G.stops.length - 1][0], pos = (v) => clamp((v - v0) / (v1 - v0), 0, 1);
+      h = `<div class="lt">${G.t}　${id === 'elev' || id === 'tect' ? '' : monthLabel(m)}${G.u ? '　[' + G.u + ']' : ''}</div>`;
+      h += `<div class="lg" style="background:linear-gradient(90deg,${G.stops.map(([v, c]) => `${rgb(c)} ${(pos(v) * 100).toFixed(1)}%`).join(',')})"></div><div class="lk">`;
+      for (const t of G.ticks) h += `<span style="left:${(pos(t) * 100).toFixed(1)}%">${t > 0 && id !== 'prec' && id !== 'elev' ? '+' : ''}${t}</span>`;
+      h += '</div>';
+      if (G.x) h += `<div class="lx">${G.x}</div>`;
+    }
+    L.innerHTML = h;
+  }
 
+  /* ---- 水系・分水嶺: Strahler-coloured channels + divides of the largest basins (D∞ receivers D.rec) ---- */
+  let basinCache = null, contourSet = null;
+  function basins() {
+    if (basinCache && basinCache.D === D) return basinCache;
+    const rec = D.rec, lab = new Int32Array(N).fill(-1), stack = [];
+    const landC = (i) => D.H[i] > 0 && !(D.lake && D.lake[i]);
+    for (let i = 0; i < N; i++) {
+      if (lab[i] >= 0 || !landC(i)) continue;
+      let j = i, guard = 0; stack.length = 0;
+      while (j >= 0 && lab[j] < 0 && guard++ < 20000) { stack.push(j); lab[j] = -2; const r = rec[j]; if (r < 0 || D.H[r] <= 0) { j = -1; break; } j = r; }
+      const L = j >= 0 && lab[j] >= 0 ? lab[j] : stack[stack.length - 1];
+      for (const q of stack) lab[q] = L;
+    }
+    const area = new Map();
+    for (let i = 0; i < N; i++) if (lab[i] >= 0 && landC(i)) area.set(lab[i], (area.get(lab[i]) || 0) + 1);
+    const top = new Set([...area.entries()].sort((a, b) => b[1] - a[1]).slice(0, 12).map((e) => e[0]));
+    const segs = [];
+    for (let y = 0; y < GH - 1; y++) for (let x = 0; x < GW - 1; x++) {
+      const i = y * GW + x, a = lab[i];
+      if (a < 0 || !landC(i)) continue;
+      const r = lab[i + 1], d = lab[i + GW];
+      if (r >= 0 && landC(i + 1) && r !== a && (top.has(a) || top.has(r))) segs.push(x + 0.5, y - 0.5, x + 0.5, y + 0.5);
+      if (d >= 0 && landC(i + GW) && d !== a && (top.has(a) || top.has(d))) segs.push(x - 0.5, y + 0.5, x + 0.5, y + 0.5);
+    }
+    basinCache = { D, segs };
+    return basinCache;
+  }
+  const OC = ['#9be7ff', '#7dd3fc', '#38bdf8', '#22d3ee', '#0ea5e9', '#2563eb', '#1d4ed8', '#1e3a8a'];
+  function drawHydro(FS) {
+    const c = c2, s = dpr, Bn = basins();
+    c.save();
+    c.beginPath(); c.rect(rect.x * s, rect.y * s, rect.w * s, rect.h * s); c.clip();
+    c.lineJoin = c.lineCap = 'round';
+    c.strokeStyle = 'rgba(255,214,120,0.85)'; c.lineWidth = 1.2 * s; c.setLineDash([4 * s, 3 * s]);
+    c.beginPath();
+    const g = Bn.segs;
+    for (let q = 0; q < g.length; q += 4) { const [a, b] = toScr(g[q], g[q + 1]), [e, f] = toScr(g[q + 2], g[q + 3]); c.moveTo(a * s, b * s); c.lineTo(e * s, f * s); }
+    c.stroke(); c.setLineDash([]);
+    const zf = Math.min(2, Math.sqrt(view.z));
+    for (const r of riverRuns(D, riverZ(D), 0, 0, GW, GH)) {
+      const pts = r.pts, ord = pts[pts.length - 1][3] || 1;
+      if (ord < 2 && view.z < 2.5) continue;
+      c.strokeStyle = OC[clamp(ord - 1, 0, 7)];
+      c.lineWidth = (0.5 + 0.4 * Math.min(ord, 7)) * s * zf;
+      strokePts(pts);
+    }
+    if (FS.streams && FS.detail) { c.strokeStyle = OC[0]; c.lineWidth = 0.7 * s; for (const r of FS.streams) strokePts(r); }
+    c.restore();
+  }
+
+  /* ---- animated layers (気流 / 海流 together or alone): white wind streaks; warm / cold current streamlines ---- */
+  let particles = null, trail = null, trailCtx = null, scr = null, trailClear = true, curMax = 0, curMaxD = null;
+  function drawAnim(dt) {
+    if (!cache[baseKey()]) return;
+    if (!scr || scr.width !== cv2.width || scr.height !== cv2.height) {
+      scr = Lab.canvas(cv2.width, cv2.height);
+      trail = Lab.canvas(cv2.width, cv2.height);
+      trailCtx = trail.getContext('2d');
+      needDraw = true;
+      trailClear = true;
+    }
+    if (needDraw) draw2D(scr.getContext('2d'));
+    if (trailClear) { trailCtx.clearRect(0, 0, trail.width, trail.height); trailClear = false; }
+    dt = Math.min(dt, 0.05);
+    const m = mi(), kinds = [];
+    if (st.vec.wind) kinds.push('wind');
+    if (st.vec.curr) kinds.push('curr');
+    if (st.vec.curr && curMaxD !== D) {
+      const sp = [];
+      for (let j = 0; j < D.cur.u.length; j++) sp.push(Math.hypot(D.cur.u[j], D.cur.v[j]));
+      sp.sort((a, b) => a - b);
+      curMax = Math.max(1e-4, sp[Math.floor(sp.length * 0.97)]);
+      curMaxD = D;
+    }
+    const x0 = view.x * GW - 0.5, y0 = view.y * GH - 0.5, ww = GW / view.z, hh = GH / view.z;
+    const sea = (x, y) => S.samp(D.H, GW, GH, x, y) <= 0;
+    const spawn = (p) => {
+      for (let tries = 0; tries < 8; tries++) {
+        p.x = x0 + Math.random() * ww;
+        p.y = y0 + Math.random() * hh;
+        if (p.k !== 'curr' || sea(p.x, p.y)) break;
+      }
+      p.age = 0;
+      p.life = 1.2 + Math.random() * 2.6;
+    };
+    const area = rect.w * rect.h, share = kinds.length > 1 ? 0.6 : 1;
+    const nOf = (kd) => Math.round(share * clamp(area / (kd === 'curr' ? 150 : 210), 900, kd === 'curr' ? 4200 : 3600) * (mode === 'phone' ? 0.6 : 1));
+    const key = kinds.map((kd) => kd + nOf(kd)).join();
+    if (!particles || particles.key !== key) {
+      particles = [];
+      particles.key = key;
+      for (const kd of kinds) for (let i = 0, n = nOf(kd); i < n; i++) { const p = { k: kd }; spawn(p); p.age = Math.random() * p.life; particles.push(p); }
+    }
+    const t = trailCtx;
+    t.globalCompositeOperation = 'destination-in';
+    t.fillStyle = `rgba(0,0,0,${Math.pow(st.vec.curr && !st.vec.wind ? 0.93 : 0.9, dt * 60).toFixed(3)})`;
+    t.fillRect(0, 0, trail.width, trail.height);
+    t.globalCompositeOperation = 'source-over';
+    t.lineCap = 'round';
+    const paths = [new Path2D(), new Path2D(), new Path2D(), new Path2D()]; // wind, current neutral / warm / cold
+    const spW = 2.6 / Math.pow(view.z, 0.75), spC = 3.2 / curMax / Math.pow(view.z, 0.75);
+    for (const p of particles) {
+      let u, v, bucket = 0;
+      const cur = p.k === 'curr';
+      if (cur) {
+        const r = S.currentAt(D, p.x, p.y, m);
+        u = r[0] * spC; v = r[1] * spC;
+        bucket = r[2] > 0.6 ? 2 : r[2] < -0.6 ? 3 : 1;
+      } else { [u, v] = S.windAt(D, m, p.x, p.y); u *= spW; v *= spW; }
+      const nx = p.x + u * dt, ny = p.y + v * dt;
+      p.age += dt;
+      if (p.age > p.life || nx < x0 || ny < y0 || nx > x0 + ww || ny > y0 + hh || (cur && !sea(nx, ny))) { spawn(p); continue; }
+      const [ax, ay] = toScr(p.x, p.y), [bx, by] = toScr(nx, ny);
+      paths[bucket].moveTo(ax * dpr, ay * dpr);
+      paths[bucket].lineTo(bx * dpr, by * dpr);
+      p.x = nx; p.y = ny;
+    }
+    const CC = ['rgba(255,255,255,0.88)', 'rgba(236,240,244,0.85)', 'rgba(255,120,60,0.95)', 'rgba(90,200,255,0.95)'];
+    paths.forEach((pa, j) => { t.lineWidth = (j ? 1.5 : 1.15) * dpr; t.strokeStyle = CC[j]; t.stroke(pa); });
+    c2.setTransform(1, 0, 0, 1, 0, 0);
+    c2.drawImage(scr, 0, 0);
+    c2.save();
+    c2.beginPath(); c2.rect(rect.x * dpr, rect.y * dpr, rect.w * dpr, rect.h * dpr); c2.clip();
+    c2.drawImage(trail, 0, 0);
+    c2.restore();
+    if (st.vec.labels || editOn()) drawPlaces();
+  }
+
+  const elevOf = (p) => Math.round(Math.max(0, S.samp(D.H, GW, GH, p.x, p.y)) * S.ZU);
+  function drawPlaces() {
+    const c = c2, s = dpr, sty = st.style;
+    const LK = { lake: 1, river: 1 };
+    c.save();
+    c.beginPath(); c.rect(rect.x * s, rect.y * s, rect.w * s, rect.h * s); c.clip();
+    c.textBaseline = 'alphabetic';
+    for (const p of places) {
+      const [x, y] = toScr(p.x, p.y);
+      p._hb = null;
+      if (x < rect.x - 60 || y < rect.y - 30 || x > rect.x + rect.w + 60 || y > rect.y + rect.h + 30) continue;
+      const X = x * s, Y = y * s, big = p.kind === 'region' || p.kind === 'sea';
+      let fs = p.kind === 'region' ? 17 : p.kind === 'sea' ? 13 : p.kind === 'capital' ? 13 : 11;
+      let text = p.name;
+      const mtn = p.kind === 'peak' || p.kind === 'volcano';
+      if (sty === 'aerial' && mtn) text = `${p.name}  ${elevOf(p)}m`;
+      if (sty === 'aerial' && !big) text = text.toUpperCase();
+      const font = sty === 'old' ? `${big && p.kind === 'region' ? '' : 'italic '}${fs * s}px ${serif}` : sty === 'aerial' ? `${p.kind === 'capital' ? '600 ' : ''}${fs * s}px ${sans}` : `${fs * s}px ${sans}`;
+      c.font = font;
+      const sp = big ? fs * 0.32 * s : 0;
+      const tw = c.measureText(text).width + sp * Math.max(0, [...text].length - 1);
+      // marker
+      if (!big && !LK[p.kind]) {
+        if (sty === 'old') {
+          c.strokeStyle = 'rgba(58,38,24,0.95)'; c.lineWidth = 0.9 * s;
+          if (mtn) { c.beginPath(); c.moveTo(X, Y - 5 * s); c.lineTo(X + 4 * s, Y + 2 * s); c.lineTo(X - 4 * s, Y + 2 * s); c.closePath(); c.fillStyle = p.kind === 'volcano' ? 'rgba(190,80,50,0.95)' : 'rgba(226,206,164,0.95)'; c.fill(); c.stroke(); }
+          else {
+            c.beginPath(); c.arc(X, Y, (p.kind === 'capital' ? 3.4 : 2.2) * s, 0, 6.2832); c.fillStyle = p.kind === 'capital' ? 'rgba(150,52,32,0.95)' : 'rgba(236,222,186,0.9)'; c.fill(); c.stroke();
+            c.beginPath(); c.arc(X, Y, 0.8 * s, 0, 6.2832); c.fillStyle = 'rgba(58,38,24,1)'; c.fill();
+          }
+        } else if (sty === 'aerial') {
+          c.strokeStyle = 'rgba(244,238,222,0.9)'; c.lineWidth = 0.9 * s;
+          if (mtn) { c.beginPath(); c.moveTo(X, Y - 3.5 * s); c.lineTo(X + 3.2 * s, Y + 2 * s); c.lineTo(X - 3.2 * s, Y + 2 * s); c.closePath(); if (p.kind === 'volcano') { c.fillStyle = 'rgba(255,110,60,0.9)'; c.fill(); } c.stroke(); }
+          else {
+            const z = (p.kind === 'capital' ? 4.5 : 3.2) * s;
+            c.beginPath();
+            for (const [dx, dy] of [[-1, -1], [1, -1], [-1, 1], [1, 1]]) { c.moveTo(X + dx * z, Y + dy * z * 0.4); c.lineTo(X + dx * z, Y + dy * z); c.lineTo(X + dx * z * 0.4, Y + dy * z); }
+            c.stroke();
+            c.fillStyle = 'rgba(244,238,222,0.95)'; c.fillRect(X - 0.8 * s, Y - 0.8 * s, 1.6 * s, 1.6 * s);
+          }
+        }
+      }
+      const tx = big ? X - tw / 2 : X + 7 * s, ty = big ? Y + fs * 0.35 * s : Y + 4 * s;
+      if (editOn()) {
+        c.fillStyle = p === selPlace ? 'rgba(10,40,50,0.88)' : 'rgba(6,10,16,0.72)';
+        c.fillRect(tx - 4 * s, ty - fs * s, tw + 8 * s, fs * s * 1.35);
+        if (p === selPlace) { c.strokeStyle = '#5ff0ff'; c.lineWidth = 1 * s; c.strokeRect(tx - 4 * s, ty - fs * s, tw + 8 * s, fs * s * 1.35); }
+      }
+      const fill = editOn() ? '#f2f6fa' : LK[p.kind] ? (sty === 'old' ? 'rgba(34,62,104,0.92)' : 'rgba(176,222,255,0.95)') : sty === 'old' ? (big ? 'rgba(58,38,24,0.72)' : 'rgba(58,38,24,0.96)') : big ? 'rgba(222,214,190,0.62)' : 'rgba(240,234,218,0.94)';
+      const halo = sty === 'old' && !editOn() ? 'rgba(236,220,182,0.78)' : null;
+      if (sty === 'aerial') { c.shadowColor = 'rgba(0,0,0,0.8)'; c.shadowBlur = 3 * s; }
+      let cx = tx;
+      for (const ch of sp ? [...text] : [text]) {
+        if (halo) { c.strokeStyle = halo; c.lineWidth = 3 * s; c.lineJoin = 'round'; c.strokeText(ch, cx, ty); }
+        c.fillStyle = fill;
+        c.fillText(ch, cx, ty);
+        cx += c.measureText(ch).width + sp;
+      }
+      c.shadowBlur = 0;
+      p._hb = [Math.min(x - 6, tx / s - 4), (ty / s) - fs - 2, Math.max(x + 6, tx / s + tw / s + 4), ty / s + fs * 0.4 + 2];
+    }
+    c.restore();
+  }
+  function hitPlace(cx, cy) {
+    for (let i = places.length - 1; i >= 0; i--) {
+      const b = places[i]._hb;
+      if (b && cx >= b[0] && cx <= b[2] && cy >= b[1] && cy <= b[3]) return places[i];
+    }
+    return null;
+  }
+
+
+  /* ---- place-name editor (shared by every style; 3D tags read the same list) ---- */
+  let edit = null, editEl = null;
+  const KINDS = [['peak', '山・峰'], ['volcano', '火山'], ['lake', '湖'], ['river', '川'], ['region', '地方・島'], ['sea', '海・湾'], ['place', 'その他']];
+  function buildEditor() {
+    editEl = el('div', 'mp-editor', null, root);
+    editEl.style.display = 'none';
+    editEl.innerHTML = `<div class="et"></div><input type="text" maxlength="40" placeholder="地名を入力"><select>${KINDS.map(([v, t]) => `<option value="${v}">${t}</option>`).join('')}</select>
+      <div class="eb"><button type="button" data-a="ok" class="mp-btn mp-primary">保存</button><button type="button" data-a="del" class="mp-btn mp-danger">削除</button><button type="button" data-a="x" class="mp-btn">閉じる</button></div>`;
+    const inp = editEl.querySelector('input'), sel = editEl.querySelector('select');
+    editEl.addEventListener('keydown', (e) => { e.stopPropagation(); if (e.key === 'Enter') save(); if (e.key === 'Escape') closeEditor(); });
+    editEl.addEventListener('pointerdown', (e) => e.stopPropagation());
+    const save = () => {
+      const name = inp.value.trim();
+      if (!edit) return;
+      if (!name) { closeEditor(); return; }
+      if (edit.p) { edit.p.name = name; edit.p.kind = sel.value; } else places.push({ id: Date.now(), x: edit.x, y: edit.y, name, kind: sel.value });
+      placesVer++; closeEditor();
+    };
+    editEl.querySelector('[data-a=ok]').onclick = save;
+    editEl.querySelector('[data-a=x]').onclick = closeEditor;
+    editEl.querySelector('[data-a=del]').onclick = () => { if (edit && edit.p) { places = places.filter((q) => q !== edit.p); placesVer++; } closeEditor(); };
+  }
+  function openEditor(p, sx, sy, gx, gy) {
+    edit = { p, x: gx, y: gy };
+    selPlace = p;
+    const inp = editEl.querySelector('input'), sel = editEl.querySelector('select');
+    const P = probe(p ? p.x : gx, p ? p.y : gy);
+    editEl.querySelector('.et').textContent = p ? '地名を編集' : `新しい地名（${elevText(P)}）`;
+    inp.value = p ? p.name : '';
+    sel.value = p ? (KINDS.some((q) => q[0] === p.kind) ? p.kind : 'place') : P.wt === WT.SEA || P.wt === WT.LAGOON ? 'sea' : isLakeT(P.wt) ? 'lake' : P.wt === WT.RIVER ? 'river' : P.z > 800 ? 'peak' : 'place';
+    editEl.querySelector('[data-a=del]').style.display = p ? '' : 'none';
+    editEl.style.display = '';
+    editEl.style.left = clamp(sx + 12, 8, innerWidth - 260) + 'px';
+    editEl.style.top = clamp(sy + 12, 60, innerHeight - 170) + 'px';
+    wake();
+    setTimeout(() => { inp.focus(); inp.select(); }, 0);
+  }
+  function closeEditor() { if (!editEl) return; editEl.style.display = 'none'; edit = null; selPlace = null; needDraw = true; }
   /* ======================= HEX TERRAIN — instanced WebGL ======================= */
   let inst = null, PG = {}, prismBuf, prismCount = 0, instBuf, instCount = 0, triBuf, hexR = 1, hud = null, sysEl = null, tags = [], fb = null;
   const cam = { yaw: 0.6, pitch: 0.82, dist: 170, tYaw: 0.6, tPitch: 0.82, tDist: 170, idle: 0, fx: 0, fz: 0, tfx: 0, tfz: 0 };
@@ -2549,17 +2806,16 @@
     const HV = `attribute vec3 p;attribute vec3 n;attribute vec2 aux;attribute vec4 iA;attribute vec2 iB;
       uniform mat4 mvp;uniform float uR;uniform float uHS;
       varying vec3 vW;varying vec3 vN;varying vec2 vAux;varying float vY;varying vec4 vI;varying vec2 vB;
-      void main(){float hz=(iB.x>0.5)?max(0.1,1.0+(iA.z-1.0)*uHS):iA.z;vec3 w=vec3(iA.x+p.x*uR,p.y*hz,iA.y+p.z*uR);vW=w;vN=n;vAux=aux;vY=p.y;vI=iA;vB=iB;gl_Position=mvp*vec4(w,1.0);}`;
+      void main(){float hz=(iB.x>1.5&&iB.x<2.5)?1.0+(iA.z-1.0)*uHS:iA.z;vec3 w=vec3(iA.x+p.x*uR,p.y*hz,iA.y+p.z*uR);vW=w;vN=n;vAux=aux;vY=p.y;vI=iA;vB=iB;gl_Position=mvp*vec4(w,1.0);}`;
     const HF = `precision highp float;
       varying vec3 vW;varying vec3 vN;varying vec2 vAux;varying float vY;varying vec4 vI;varying vec2 vB;
       uniform vec3 uCam;uniform float uEmis;uniform vec3 uBg;uniform float uT;
       void main(){
         float type=vB.x,occ=vB.y,lum=vI.w;bool top=vAux.y>0.5;
-        bool lnd=type>0.5&&type<2.5,riv=type>2.5&&type<3.5,lak=type>3.5; // coastal rings share the land palette
+        bool lnd=type>0.5&&type<2.5,riv=type>2.5; // coastal rings share the land palette
         vec3 base;
         if(type<0.5)base=mix(vec3(0.17,0.22,0.27),vec3(0.05,0.07,0.11),lum);
-        else if(riv)base=vec3(0.16,0.32,0.42);
-        else if(lak)base=mix(vec3(0.36,0.72,0.8),vec3(0.1,0.34,0.48),lum);
+        else if(riv)base=vec3(0.1,0.17,0.24);
         else base=mix(vec3(0.56,0.64,0.74),vec3(0.97,0.99,1.0),lum);
         vec3 L=normalize(vec3(-0.45,0.85,0.35));
         float dif=0.62+0.38*max(dot(vN,L),0.0);
@@ -2567,13 +2823,13 @@
         float e;
         if(top)e=1.0-smoothstep(0.0,0.14,vAux.x);
         else{float vx=min(vAux.x,1.0-vAux.x);e=max((1.0-smoothstep(0.0,0.045,vx))*0.55,smoothstep(0.94,1.0,vY));}
-        float ga=lnd?0.2+0.8*lum:(riv||lak?0.45:(type>0.5?0.1:0.035));
+        float ga=lnd?0.2+0.8*lum:(riv?0.45:(type>0.5?0.1:0.035));
         vec3 glow=vec3(0.78,0.9,1.0);
-        vec3 emis=(riv||lak?vec3(0.45,0.75,1.0):glow)*e*ga;
+        vec3 emis=(riv?vec3(0.45,0.75,1.0):glow)*e*ga;
         if(lnd&&top)emis+=base*smoothstep(0.45,1.0,lum)*0.35;
         float sweep=exp(-pow(fract(vW.x*0.006-uT*0.05)-0.5,2.0)*900.0)*0.12;
         emis+=glow*sweep*(type>0.5?1.0:0.3);
-        if(uEmis>0.5){gl_FragColor=vec4(emis*(lnd?1.3:(riv||lak?0.9:0.5)),1.0);return;}
+        if(uEmis>0.5){gl_FragColor=vec4(emis*(lnd?1.3:(riv?0.9:0.5)),1.0);return;}
         vec3 col=base*dif*ao*(top?1.0:0.7)+emis*0.85;
         float d=length(uCam-vW);
         col=mix(col,uBg,smoothstep(140.0,460.0,d)*0.85);
@@ -2635,10 +2891,6 @@
       } else if (ptrs.size === 2) {
         const [a, b] = [...ptrs.values()];
         cam.tDist = clamp((dist0 * pinch0) / Math.max(Math.hypot(a[0] - b[0], a[1] - b[1]), 1), 40, 420);
-        const k2 = (cam.dist * 0.0019) / Math.max(0.35, Math.sin(cam.pitch) * 0.6 + 0.4) * 0.5;
-        const rx = Math.cos(cam.yaw), rz = -Math.sin(cam.yaw), fx = -Math.sin(cam.yaw), fz = -Math.cos(cam.yaw);
-        cam.tfx = clamp(cam.tfx - (rx * dx - fx * dy) * k2, -hexInfo.totW / 2, hexInfo.totW / 2);
-        cam.tfz = clamp(cam.tfz - (rz * dx - fz * dy) * k2, -hexInfo.totH / 2, hexInfo.totH / 2);
       }
     });
     const up = (e) => { ptrs.delete(e.pointerId); if (!ptrs.size) glcv.style.cursor = 'grab'; };
@@ -2667,53 +2919,61 @@
   }
   function buildHex() {
     voxDirty = false;
-    if (!gl || !inst || !W) return;
+    if (!gl || !inst) return;
     const cols = { lo: 64, mid: 96, hi: 136 }[st.vres];
     const S3 = Math.sqrt(3), worldW = 160;
     hexR = worldW / (cols * 1.5 + 0.5);
     const rows = Math.round((cols * 1.5 * GH) / GW / S3);
     const totW = cols * 1.5 * hexR, totH = rows * S3 * hexR;
-    const NN = cols * rows, TYb = new Uint8Array(NN), surf = new Float32Array(NN), px = new Float32Array(NN), pz = new Float32Array(NN), bix = new Int32Array(NN);
-    // column height = max(z_topo, z_water): lakes stand at z_lake, rivers at their water surface, the sea at 0 m
-    const surfAt = (i) => { const t = W.water_type[i]; return t === WT.SEA ? W.z_topo[i] : Math.max(W.z_topo[i], Number.isFinite(W.z_water[i]) ? W.z_water[i] : -1e9); };
-    const SF = new Float32Array(N); for (let i = 0; i < N; i++) SF[i] = surfAt(i);
+    const NN = cols * rows, lk = new Uint8Array(NN), hv = new Float32Array(NN), px = new Float32Array(NN), pz = new Float32Array(NN);
     for (let c = 0; c < cols; c++)
       for (let r = 0; r < rows; r++) {
         const i = r * cols + c;
         px[i] = c * 1.5 * hexR;
         pz[i] = r * S3 * hexR + (c & 1 ? (S3 / 2) * hexR : 0);
-        const gx = (px[i] / totW) * GW - 0.5, gy = (pz[i] / totH) * GH - 0.5, bi = cellIdx(gx, gy);
-        bix[i] = bi;
-        const t = W.water_type[bi];
-        TYb[i] = t === WT.SEA || t === WT.LAGOON ? 0 : isLakeT(t) ? 4 : 2;
-        surf[i] = TYb[i] === 4 ? W.z_water[bi] : TYb[i] === 0 ? S.samp(W.z_topo, GW, GH, gx, gy) : Math.max(0, S.samp(SF, GW, GH, gx, gy));
+        hv[i] = bilerp(D.Hs, GW, GH, (px[i] / totW) * GW - 0.5, (pz[i] / totH) * GH - 0.5); // lakes at z_lake
+        lk[i] = bilerp(D.lakeF, GW, GH, (px[i] / totW) * GW - 0.5, (pz[i] / totH) * GH - 0.5) > 0.5 && D.lagF[clamp(Math.round((pz[i] / totH) * GH - 0.5), 0, GH - 1) * GW + clamp(Math.round((px[i] / totW) * GW - 0.5), 0, GW - 1)] < 0.4 ? 1 : 0;
       }
     const nb = (c, r) => {
       const o = c & 1 ? [[1, 0], [1, 1], [0, 1], [-1, 1], [-1, 0], [0, -1]] : [[1, -1], [1, 0], [0, 1], [-1, 0], [-1, -1], [0, -1]];
       const out = [];
-      for (const [dc, dr] of o) { const cc = c + dc, rr = r + dr; if (cc >= 0 && rr >= 0 && cc < cols && rr < rows) out.push(rr * cols + cc); }
+      for (const [dc, dr] of o) {
+        const cc = c + dc, rr = r + dr;
+        if (cc >= 0 && rr >= 0 && cc < cols && rr < rows) out.push(rr * cols + cc);
+      }
       return out;
     };
+    // hex distance from the sea (BFS) → coastal rings
     const dist = new Int16Array(NN).fill(-1), q = [];
-    for (let i = 0; i < NN; i++) if (TYb[i] === 0) { dist[i] = 0; q.push(i); }
-    for (let h = 0; h < q.length; h++) { const i = q[h]; for (const j of nb(i % cols, (i / cols) | 0)) if (dist[j] < 0) { dist[j] = dist[i] + 1; q.push(j); } }
-    const ZU = 4000, HT = new Float32Array(NN), TY = new Uint8Array(NN);
-    const landH = (z) => 1.0 + Math.pow(Math.max(0, z) / ZU, 1.05) * 17;
-    for (let i = 0; i < NN; i++) {
-      const z = surf[i];
-      if (TYb[i] === 4) { TY[i] = 4; HT[i] = landH(z) - 0.12; }                      // lake: water-coloured prism at z_lake
-      else if (TYb[i] === 0) { TY[i] = 0; HT[i] = st.seaDepth ? Math.max(0.03, 0.36 + (z / ZU) * 0.95) : 0.16; }
-      else if (dist[i] >= 0 && dist[i] <= 2) { TY[i] = 1; HT[i] = Math.max(0.68 + (dist[i] - 1) * 0.14, landH(z) * 0.55 + 0.3); } // coast ring (same land palette)
-      else { TY[i] = 2; HT[i] = landH(z); }
+    for (let i = 0; i < NN; i++) if (hv[i] <= 0 && !lk[i]) { dist[i] = 0; q.push(i); }
+    for (let h = 0; h < q.length; h++) {
+      const i = q[h];
+      for (const j of nb(i % cols, (i / cols) | 0)) if (dist[j] < 0) { dist[j] = dist[i] + 1; q.push(j); }
     }
-    // major rivers: water-surface prisms along channels wide enough for the hex size
-    const hexM = (W.gridMeta.L_map_km * 1000) / cols;
+    const HT = new Float32Array(NN), TY = new Uint8Array(NN);
     for (let i = 0; i < NN; i++) {
-      if (TY[i] !== 2 && TY[i] !== 1) continue;
-      const bi = bix[i];
-      if (W.riverDist[bi] < Math.max(W.riverW[bi] * 0.5, hexM * 0.35) && W.riverW[bi] > hexM * 0.08) { TY[i] = 3; HT[i] = landH(Math.max(0, W.z_water[bi] || surf[i])) - 0.25; }
+      const h = hv[i];
+      // sea: flat surface, or (海の深さを反映) the sea floor relief — shelf high, basins & trenches low.
+      // The coastal ring starts from a clear step above the sea so the land / sea boundary reads at a glance.
+      if (lk[i]) { TY[i] = 3; HT[i] = h > 0 ? 0.9 + Math.pow(h, 1.05) * 17 : 0.5; } // lake: water prisms at z_lake
+      else if (h <= 0) { TY[i] = 0; HT[i] = st.seaDepth ? Math.max(0.03, 0.36 + h * 0.95) : 0.16; }
+      else if (dist[i] <= 2) { TY[i] = 1; HT[i] = 0.68 + Math.min(h, 0.2) * 2.5 + (dist[i] - 1) * 0.14; }
+      else { TY[i] = 2; HT[i] = 1.0 + Math.pow(h, 1.05) * 17; } // (H up to ZTOP/ZU = 1.8)
     }
-    const m = mi(), data = new Float32Array(NN * 6);
+    // major rivers become sunken channels of dark water cells
+    const step = GW / cols / 1.5;
+    for (let i = 0; i < NN; i++) {
+      if (TY[i] !== 2) continue;
+      const gx = (px[i] / totW) * GW, gy = (pz[i] / totH) * GH;
+      let rv = 0;
+      for (let r = -1; r <= 1; r++)
+        for (let q = -1; q <= 1; q++) {
+          const xx = clamp(Math.round(gx + q * step * 0.5), 0, GW - 1), yy = clamp(Math.round(gy + r * step * 0.5), 0, GH - 1);
+          rv = Math.max(rv, D.RV[yy * GW + xx]);
+        }
+      if (rv >= 3) { TY[i] = 3; HT[i] = 0.55 + Math.min(hv[i], 0.3) * 1.5; }
+    }
+    const data = new Float32Array(NN * 6);
     for (let i = 0; i < NN; i++) {
       let occ = 0;
       for (const j of nb(i % cols, (i / cols) | 0)) occ += Math.max(0, HT[j] - HT[i]);
@@ -2721,10 +2981,13 @@
       data[o] = px[i] - totW / 2;
       data[o + 1] = pz[i] - totH / 2;
       data[o + 2] = HT[i];
-      let lum = TY[i] === 2 || TY[i] === 1 ? Math.pow(clamp(surf[i] / 5200, 0, 1), 0.8) : TY[i] === 0 && st.seaDepth ? clamp(-surf[i] / 1800, 0, 1) : TY[i] === 4 ? clamp((W.z_water[bix[i]] - W.z_topo[bix[i]]) / 150, 0, 1) : 0;
-      if (TY[i] === 2 || TY[i] === 1) {
-        const bi = bix[i], swe = m < 12 ? W.snow_swe_m[m * N + bi] : W.perm[bi] ? 999 : 0;
-        if (swe > 40) lum = Math.max(lum, 0.98);
+      let lum = TY[i] === 2 || TY[i] === 1 ? Math.pow(clamp(hv[i] / 1.3, 0, 1), 0.8) : TY[i] === 0 && st.seaDepth ? clamp(-hv[i] / 0.45, 0, 1) : 0;
+      if (TY[i] === 2) {
+        // seasonal snow cover lights the prism tops up
+        const gx = (px[i] / totW) * GW - 0.5, gy = (pz[i] / totH) * GH - 0.5;
+        const bi = clamp(Math.round(gy), 0, GH - 1) * GW + clamp(Math.round(gx), 0, GW - 1);
+        const snow = mi() < 12 ? D.snow[mi()][bi] : D.perm[bi];
+        if (snow > 110) lum = Math.max(lum, 0.98);
       }
       data[o + 3] = lum;
       data[o + 4] = TY[i];
@@ -2735,13 +2998,14 @@
     gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW);
     hexInfo = { cols, rows, totW, totH, HT, TY, S3 };
     tagVer = -1;
-    sysEl.innerHTML = `<b>TERRAIN ANALYSIS OS</b> &nbsp;v2.2<br>SECTOR ${seedHex().toUpperCase()} · HEX ${cols}×${rows} · ${Math.round(W.gridMeta.L_map_km)} KM<br>COLUMN = MAX(Z_TOPO, Z_WATER) · LAT ${fmtLat(W.lat)}<br>MONTH ${m < 12 ? String(m + 1).padStart(2, '0') : 'ANNUAL'} · SNOW MARKED · SEA ${st.seaDepth ? 'BATHYMETRY' : 'FLAT'}`;
+    sysEl.innerHTML = `<b>TERRAIN ANALYSIS OS</b> &nbsp;v3.0<br>SECTOR ${D.seed.toString(16).toUpperCase().padStart(8, '0')} · HEX ${cols}×${rows} · ${D.Lx} KM<br>ELEV MODEL PLATES+ISOSTASY+DINF+DELTARCM · LAT ${D.phiC.toFixed(1)}N<br>MONTH ${mi() < 12 ? String(mi() + 1).padStart(2, '0') : 'ANNUAL'} · SNOW CELLS MARKED · SEA ${st.seaDepth ? 'BATHYMETRY' : 'FLAT'}<br>MMB / SHIFT+DRAG: PAN FOCUS`;
   }
   // floating labels follow the shared place list (rebuilt whenever a name is added / edited / moved)
   function hexTags() {
     for (const t of tags) t.el.remove();
     tags = [];
-    if (!hexInfo.HT || !st.tags) { tagVer = placesVer; return; }
+    tagVer = placesVer;
+    if (!hexInfo.HT || !st.tags) return;
     const { cols, rows, totW, totH, HT, TY, S3 } = hexInfo;
     for (const p of places) {
       const c = clamp(Math.round((((p.x + 0.5) / GW) * totW) / (1.5 * hexR)), 0, cols - 1);
@@ -2749,13 +3013,12 @@
       const i = r * cols + c;
       const el = document.createElement('div');
       el.className = 'hextag';
-      const pre = { peak: 'RIDGE // ', volcano: 'VOLCANO // ', lake: 'LAKE // ', river: 'RIVER // ', region: 'REGION // ', sea: 'SEA // ' }[p.kind] || 'SITE // ';
+      const pre = { peak: 'RIDGE // ', volcano: 'VOLCANO // ', lake: 'LAKE // ', river: 'RIVER // ', region: 'REGION // ', sea: 'SEA // ' }[p.kind] || '';
       const span = document.createElement('span');
-      const li = cellIdx(p.x, p.y);
-      span.textContent = pre + p.name.toUpperCase() + (p.kind === 'peak' || p.kind === 'volcano' ? `  ALT ${elevOfPlace(p)}M` : p.kind === 'lake' && isLakeT(W.water_type[li]) ? `  SURF ${W.z_water[li].toFixed(0)}M` : '');
+      span.textContent = pre + p.name.toUpperCase() + (p.kind === 'peak' || p.kind === 'volcano' ? `  ALT ${elevOf(p)}M` : '');
       el.appendChild(span);
       hud.appendChild(el);
-      tags.push({ el, p: [c * 1.5 * hexR - totW / 2, HT[i], r * S3 * hexR + (c & 1 ? (S3 / 2) * hexR : 0) - totH / 2], land: TY[i] > 0 });
+      tags.push({ el, p: [c * 1.5 * hexR - totW / 2, HT[i], r * S3 * hexR + (c & 1 ? (S3 / 2) * hexR : 0) - totH / 2], land: TY[i] === 2 });
     }
     tagVer = placesVer;
   }
@@ -2844,7 +3107,6 @@
     cam.fx += (cam.tfx - cam.fx) * f;
     cam.fz += (cam.tfz - cam.fz) * f;
     if (tagVer !== placesVer) hexTags();
-    if (voxDirty) buildHex();
     const tg = [cam.fx, 3, cam.fz];
     const eye = [tg[0] + cam.dist * Math.cos(cam.pitch) * Math.sin(cam.yaw), tg[1] + cam.dist * Math.sin(cam.pitch), tg[2] + cam.dist * Math.cos(cam.pitch) * Math.cos(cam.yaw)];
     const w = glcv.width, h = glcv.height;
@@ -2882,7 +3144,7 @@
     // 5) labels follow the 3D anchors
     const cw = vw, ch = vh;
     for (const tg2 of tags) {
-      const [x, h0, z] = tg2.p, y = (tg2.land ? Math.max(0.1, 1 + (h0 - 1) * st.relief) : h0) + 0.15;
+      const [x, h0, z] = tg2.p, y = (tg2.land ? 1 + (h0 - 1) * st.relief : h0) + 0.15;
       const X = mvp[0] * x + mvp[4] * y + mvp[8] * z + mvp[12];
       const Y = mvp[1] * x + mvp[5] * y + mvp[9] * z + mvp[13];
       const Wc = mvp[3] * x + mvp[7] * y + mvp[11] * z + mvp[15];

@@ -1,4 +1,4 @@
-/* 01 架空地図 ver 2.0 — map UI (spec SIMULATION_SPEC_V2.md §2-2). One DOM; layout switches by data-mode:
+/* 01 架空地図 ver 3.0 — map UI (spec SIMULATION_SPEC_V3.md §10). One DOM; layout switches by data-mode:
    pc (>= 1024) right inspector 312 px · tab (768–1023) right drawer 300 px · land (< 768 & height <= 500) drawer 280 px ·
    phone (< 768) slim HUD + 3-stage bottom sheet. Scoped to .mp-* so 02 and the shared nav are untouched. */
 .mp-root {

@@ -22,3 +22,7 @@
 4. **報告**：プッシュ後、公開 URL（https://iswyuki5279-sys.github.io/MY-APP/ ）と該当ゲームの URL を添えて、遊べるようになったことをユーザーに報告する。
    - 反映には通常数十秒〜数分かかる。可能なら公開 URL にアクセスして反映を確認してから報告する。
    - 環境のネットワーク制限などで確認できない場合は、「プッシュ済み。反映まで数分かかることがある」と伝える。
+
+## 01 架空地図（games/graphics_lab）の仕様書
+- 正本仕様書は `games/graphics_lab/SIMULATION_SPEC_V3.md`。`map_sim.js`・`scene_map.js` の改修は必ずこれに従い、変更した式・定数・UI は同じコミットで仕様書へ反映する。
+- `SIMULATION_RULES_v1.md`（第10版）と `SIMULATION_SPEC_V2_archive.md`（V2 系）、および Git 履歴上の旧版コードはアーカイブ。参照・引用しない。

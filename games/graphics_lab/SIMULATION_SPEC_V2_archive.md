@@ -1,6 +1,11 @@
+> **[ARCHIVED / DO NOT REFERENCE]**
+> 本ファイルは旧バージョン（V2.0〜V2.2）の歴史的アーカイブです。V3.0 で第10版の計算・描画へ戻したため、
+> 本書の式・定数・描画ロジックは現行コードと一致しません。V3.0 以降の改修・機能追加・バグ修正において参照・引用してはなりません。
+> 現行の正本仕様書は `games/graphics_lab/SIMULATION_SPEC_V3.md` です。
+
 # 架空地図シミュレーター 正本仕様書（ver 2.2）
 
-> **[SINGLE SOURCE OF TRUTH]**
+> **[旧・正本（V2 当時の記述）— 現在は無効。正本は SIMULATION_SPEC_V3.md]**
 > 本ファイルが「01 架空地図」（`games/graphics_lab/map_sim.js`・`scene_map.js`・`map.css`）の唯一の正本仕様書です。
 > 旧仕様書 `games/graphics_lab/SIMULATION_RULES_v1.md`（v1 / 第10版）は歴史的アーカイブであり、
 > 今回および今後のあらゆる更新・機能拡張（Layer 5 実装・大陸スケール拡張等を含む）において**一切参照・引用してはなりません**。
