@@ -41,7 +41,7 @@
     { id: 'habit', label: '居住適性', enabled: false }, // Layer 5 (reserved)
   ];
   const VECTOR_OVERLAY_REGISTRY = [
-    { id: 'wind', label: '気流', enabled: true, def: false, anim: true, styles: ['aerial'], tip: '選択月の局所気流。明るさ＝空気の流れる高度（低い＝暗いスレート色、高い＝白）、太さ＝風速。' },
+    { id: 'wind', label: '気流', enabled: true, def: false, anim: true, styles: ['aerial'], tip: '選択月の気流。地表付近の風（貿易風・偏西風・季節風）と、粒子の約3割は上空の風（反対貿易風・ジェット気流）。明るさ＝空気の流れる高度（低い＝暗いスレート色、高い＝白。上空の風は白をやや淡く）、太さ＝風速。' },
     { id: 'curr', label: '海流', enabled: true, def: false, anim: true, styles: ['aerial'], tip: '選択月の海流（西岸強化の暖流・寒流＋前月の風によるエクマン流）。暖流＝赤／寒流＝青の流線。' },
     { id: 'crust', label: '地殻・火山', enabled: true, def: false, styles: ['aerial'], tip: '境界記号（赤▲収束・青｜発散・緑⇀横ずれ）、黒破線＝断層、火山（▲成層・◆楯状・◎カルデラ、赤＝活動的）。' },
     { id: 'contour', label: '等高線', enabled: true, def: false, styles: ['aerial'], tip: '海岸線 0 m（白）、±1000 m 毎の等高線・等深線と −200 m（大陸棚外縁）。湖は湖面で平ら。' },
@@ -831,7 +831,15 @@
   function windText(x, y, m) {
     const [u, v] = S.windAt(D, m, x, y), wsp = Math.hypot(u, v);
     const from = (Math.atan2(-u, v) * 180) / Math.PI; // direction the wind blows FROM (north = up)
-    return `風 ${DIRS[Math.round((((from % 360) + 360) % 360) / 22.5) % 16]}の風 ${wsp.toFixed(1)} m/s`;
+    let t = `風 ${DIRS[Math.round((((from % 360) + 360) % 360) / 22.5) % 16]}の風 ${wsp.toFixed(1)} m/s`;
+    // V3.3.4 (SPEC 8.6): upper-level wind and the three-cell band at this place (relative to the thermal equator)
+    if (S.windHiAt && D.windHi) {
+      const [hu, hv] = S.windHiAt(D, m, x, y), hs = Math.hypot(hu, hv), hf = (Math.atan2(-hu, hv) * 180) / Math.PI;
+      const [w, dp] = S.circAt(D, m, x, y), a = Math.abs(dp);
+      const band = a < 10 ? '熱帯収束帯' : a < 22 ? '貿易風帯' : a < 34 ? '亜熱帯高圧帯' : a < 55 ? '偏西風帯' : a < 68 ? '亜寒帯低圧帯' : '極高圧帯';
+      t += `<br>上空風 ${DIRS[Math.round((((hf % 360) + 360) % 360) / 22.5) % 16]}の風 ${hs.toFixed(0)} m/s・${band}（${w >= 0.15 ? '上昇流' : w <= -0.15 ? '下降流' : '弱い鉛直流'} ${w >= 0 ? '+' : ''}${w.toFixed(2)}）`;
+    }
+    return t;
   }
   function seaText(x, y, m) {
     const [cu, cv, dts] = S.currentAt(D, x, y, m);
@@ -992,6 +1000,11 @@
     if (land && fv(D.featOutwash, 0.35)) out.push('アウトウォッシュ平原');
     if (land && fv(D.featInDelta, 0.35)) out.push('内陸デルタ');
     if ((land || lake) && cv(D.featRift)) out.push('構造地溝湖列');
+    // V3.3.4 (SPEC 3.10): volcanic & dam landforms
+    if ((land || lake) && cv(D.featCollapse)) out.push(cv(D.featCollapse) === 2 ? (lake ? '堰き止め湖' : '堰き止め湖の湖盆') : '山体崩壊（流れ山）');
+    if (land && cv(D.featMonoVolc)) out.push('単成火山群（スコリア丘）');
+    if ((land || lake) && cv(D.featMaar)) out.push('マール（火口湖）');
+    if (land && fv(D.featIgnimbrite, 0.3)) out.push('火砕流台地（イグニンブライト）');
     // rivers: from the source to the sea
     if (land && nd.head[bi] * km < 1.5 + km) out.push('源流');
     if (land && D.RV[bi] && D.strahler[bi] >= Math.max(4, (D.maxOrder || 4) - 1)) out.push('大河（本流）');
@@ -3414,7 +3427,8 @@
     if (!particles || particles.key !== key) {
       particles = [];
       particles.key = key;
-      for (const kd of kinds) for (let i = 0, n = nOf(kd); i < n; i++) { const p = { k: kd }; spawn(p); p.age = Math.random() * p.life; particles.push(p); }
+      // V3.3.4 (SPEC 8.5): 30 % of the wind particles ride the upper-level wind W_high (anti-trades / jet)
+      for (const kd of kinds) for (let i = 0, n = nOf(kd); i < n; i++) { const p = { k: kd, hi: kd === 'wind' && i % 10 < 3 }; spawn(p); p.age = Math.random() * p.life; particles.push(p); }
     }
     const t = trailCtx;
     t.globalCompositeOperation = 'destination-in';
@@ -3423,7 +3437,7 @@
     t.globalCompositeOperation = 'source-over';
     t.lineCap = 'round';
     // paths: current 4 strength classes × 5 thermal classes (0–19); wind 5 vertical classes × 3 speed classes (20–34)
-    const paths = Array.from({ length: 40 }, () => new Path2D());
+    const paths = Array.from({ length: 44 }, () => new Path2D()); // + 40–43: upper-level wind (V3.3.4)
     // DISPLAY coefficients only (the simulated fields are never changed): screen speed in CSS px/s, × z^0.25 when zoomed.
     //   wind     v_px = VIS_W·|W|^0.75, at least VIS_WMIN for any |W| ≥ 0.05 m/s  (1 m/s → 16, 2 → 27, 8 → 90, 15 → 152)
     //   current  v_px = VIS_C·(|C|/curMax)^0.6, at least VIS_CMIN for any |C| > 1 % of curMax  (curMax = p97 of the annual mean)
@@ -3454,13 +3468,14 @@
         const th = r[2] > 2 ? 2 : r[2] > 0.5 ? 1 : r[2] < -2 ? 4 : r[2] < -0.5 ? 3 : 0; // ΔT_sea of the month
         bucket = 5 * (q >= 0.8 ? (q >= 1.15 ? 3 : 2) : q >= 0.3 ? 1 : 0) + th;
       } else {
-        const w = S.windAt(D, m, p.x, p.y), s = Math.hypot(w[0], w[1]), wz = w[2];
+        const hi = p.hi && D.windHi, w = hi ? S.windHiAt(D, m, p.x, p.y) : S.windAt(D, m, p.x, p.y), s = Math.hypot(w[0], w[1]), wz = hi ? 0 : w[2];
         [u, v] = dirSp(w[0], w[1], s, s >= 0.05 ? Math.max(VIS_WMIN, VIS_W * Math.pow(s, 0.75)) : 0);
         // V3.3.2 (SPEC 8.5): brightness = altitude of the moving air, z_air = smoothed relief + 700 m·windW
         // (classes < 300 / 300–800 / 800–1500 / 1500–2500 / ≥ 2500 m); width = wind speed (< 2 / 2–5 / 5–9 / ≥ 9 m/s)
-        const za = airZ(p.x, p.y) + 700 * clamp(wz, -1, 1.5);
+        // V3.3.4: upper-level particles fly at z_air ≈ 9–12 km → always the highest (white) class
+        const za = hi ? 10000 : airZ(p.x, p.y) + 700 * clamp(wz, -1, 1.5);
         const zc = za < 300 ? 0 : za < 800 ? 1 : za < 1500 ? 2 : za < 2500 ? 3 : 4;
-        bucket = 20 + 4 * zc + (s < 2 ? 0 : s < 5 ? 1 : s < 9 ? 2 : 3);
+        bucket = (hi ? 40 : 20 + 4 * zc) + (s < 2 ? 0 : s < 5 ? 1 : s < 9 ? 2 : 3);
       }
       const nx = p.x + u * dt, ny = p.y + v * dt;
       p.age += dt;
@@ -3486,6 +3501,13 @@
         t.lineWidth = (w + 1.2) * dpr; t.strokeStyle = zc < 2 ? `rgba(226,232,240,${(0.22 * a).toFixed(2)})` : `rgba(8,12,18,${(0.42 * a).toFixed(2)})`; t.stroke(P);
         t.lineWidth = w * dpr; t.strokeStyle = `rgba(${WZ[zc]},${a.toFixed(2)})`; t.stroke(P);
       }
+    }
+    // V3.3.4 (SPEC 8.5): upper-level particles — the highest brightness class (white, z_air ≥ 2500 m) like any high air,
+    //   the same speed widths, but α × 0.7 and a lighter under-stroke so the surface flow beneath stays readable
+    for (let sc = 0; sc < 4; sc++) {
+      const P = paths[40 + sc], w = WSW[sc], a = 0.7 * Math.min(0.96, WA[4] + 0.03 * sc);
+      t.lineWidth = (w + 1) * dpr; t.strokeStyle = `rgba(8,12,18,${(0.3 * a).toFixed(2)})`; t.stroke(P);
+      t.lineWidth = w * dpr; t.strokeStyle = `rgba(${WZ[4]},${a.toFixed(2)})`; t.stroke(P);
     }
     // currents (V3.3.1, SPEC 8.5): width / alpha by s_norm class — 0.06–0.3: 0.9 px α 0.42 | 0.3–0.8: 1.9 px α 0.72 |
     //   0.8–1.15: 2.6 px α 0.92 | ≥ 1.15: 3.4 px α 0.92; colour warm #ff9f43 → #ff5e3a, cold #00d2ff → #2e86de, neutral pale
@@ -3881,7 +3903,7 @@
     hexInfo = { cols, rows, totW, totH, HT, TY, S3, clear: st.seaClear };
     tagVer = -1;
     if (st.seaClear) buildClearSea(cols, rows, hv, HT, TY, data, nb);
-    sysEl.innerHTML = `<b>TERRAIN ANALYSIS OS</b> &nbsp;v3.3.3<br>SECTOR ${D.seed.toString(16).toUpperCase().padStart(8, '0')} · HEX ${cols}×${rows} · ${D.Lx} KM<br>ELEV MODEL PLATES+ISOSTASY+DINF+DELTARCM · LAT ${Math.abs(D.phiC).toFixed(1)}${D.phiC >= 0 ? 'N' : 'S'}<br>MONTH ${mi() < 12 ? String(mi() + 1).padStart(2, '0') : 'ANNUAL'} · SNOW CELLS MARKED · SEA ${st.seaClear ? 'CLEAR DIORAMA' : 'BATHYMETRY'}<br>MMB / SHIFT+DRAG: PAN FOCUS`;
+    sysEl.innerHTML = `<b>TERRAIN ANALYSIS OS</b> &nbsp;v3.3.4<br>SECTOR ${D.seed.toString(16).toUpperCase().padStart(8, '0')} · HEX ${cols}×${rows} · ${D.Lx} KM<br>ELEV MODEL PLATES+ISOSTASY+DINF+DELTARCM · LAT ${Math.abs(D.phiC).toFixed(1)}${D.phiC >= 0 ? 'N' : 'S'}<br>MONTH ${mi() < 12 ? String(mi() + 1).padStart(2, '0') : 'ANNUAL'} · SNOW CELLS MARKED · SEA ${st.seaClear ? 'CLEAR DIORAMA' : 'BATHYMETRY'}<br>MMB / SHIFT+DRAG: PAN FOCUS`;
   }
   // V3.1 clear sea: opaque columns (land / lakes / rivers / sea floor) from the common base, + transparent water columns
   function buildClearSea(cols, rows, hv, HT, TY, data, nb) {
