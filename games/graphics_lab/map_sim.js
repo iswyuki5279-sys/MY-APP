@@ -373,31 +373,12 @@
     const Rk = new Float32Array(N), tmp = [0];
     for (let y = 0; y < GH; y++) for (let x = 0; x < GW; x++) { Hm[y * GW + x] = raw(x, y, tmp); Rk[y * GW + x] = tmp[0]; }
 
-    const indep = type === 'continent' && !sub;
-    const fade = type === 'island' || type === 'archi' || indep; // ringed by open ocean
-    // islands / archipelagos: the V3.1 14-cell taper. Independent continent (V3.2.1): a NON-rectangular drowning
-    // boundary — distance to the map edge d_edge (0 at the edge, 0.5 at the centre) plus large low- and mid-frequency
-    // noise, d_w = d_edge + 0.085·fbm_low + 0.035·fbm_mid, edgeMask = smoothstep(0.03, 0.19, d_w) → the drowned rim
-    // meanders, so no coast runs parallel to a map edge and no rounded-rectangle frame appears
-    let emask = null;
-    if (indep) {
-      emask = new Float32Array(N);
-      // fbm_low / fbm_mid are normalised to unit standard deviation (Lab.Noise fbm, 3 octaves: σ ≈ 0.19 → ÷ 0.19)
-      const ne = Lab.Noise(seed + 2027);
-      for (let y = 0; y < GH; y++)
-        for (let x = 0; x < GW; x++) {
-          const u = x / GH, v = y / GH, de = Math.min((x + 0.5) / GW, 1 - (x + 0.5) / GW, (y + 0.5) / GH, 1 - (y + 0.5) / GH);
-          // the warp tapers off toward the frame (× smoothstep(0, 0.12, d_edge)) so the outer ≈ 3 % is always open ocean:
-          // land can never reach the map edge and be cut straight by it
-          const dw = de + ((0.085 * ne.fbm(u * 2.2 + 3.7, v * 2.2 + 1.9, 3) + 0.035 * ne.fbm(u * 7 + 11.3, v * 7 + 5.1, 3)) / 0.19) * smooth(0, 0.12, de);
-          emask[y * GW + x] = smooth(0.03, 0.19, dw);
-        }
-      // the land quantile is taken on a field that already falls toward the warped rim, so the coast forms inside it
-      // (peninsulas and bays of the lobes) instead of being cut off by it
-      let a0 = Infinity, a1 = -Infinity;
-      for (let i = 0; i < N; i++) { a0 = Math.min(a0, Hm[i]); a1 = Math.max(a1, Hm[i]); }
-      for (let i = 0; i < N; i++) Hm[i] -= 0.55 * (a1 - a0) * (1 - emask[i]);
-    }
+    // V3.3.1: islands / archipelagos keep the V3.1 14-cell taper (they lie in open ocean). The independent continent no
+    // longer has a drowned rim (the V3.2.1 edgeMask is abolished, D.emask = null): its lobes sit near the centre, and
+    // land that reaches the frame simply continues beyond it — the padding evaluates the same field `raw` (2.1),
+    // so peninsulas run on past the edge instead of being cut along a frame-parallel line
+    const fade = type === 'island' || type === 'archi';
+    const emask = null;
     const LANDF = type === 'continent' ? (sub ? rng.range(0.48, 0.65) : rng.range(0.32, 0.48)) : { island: 0.42, coast: 0.5, bay: 0.5, archi: 0.27, strait: 0.6 }[type];
     const sorted = Float32Array.from(Hm).sort();
     const thr = sorted[Math.floor(N * (1 - LANDF))], mx = sorted[N - 1], mn = sorted[0];
@@ -412,8 +393,7 @@
       return o;
     };
     for (let y = 0; y < GH; y++) for (let x = 0; x < GW; x++) { const i = y * GW + x; Hm[i] = coastRough(x, y, tf(Hm[i])); }
-    if (indep) for (let i = 0; i < N; i++) Hm[i] = -0.35 + (Hm[i] + 0.35) * emask[i];
-    else if (fade)
+    if (fade)
       for (let y = 0; y < GH; y++)
         for (let x = 0; x < GW; x++) {
           const b = Math.min(x, y, GW - 1 - x, GH - 1 - y);
@@ -567,11 +547,27 @@
     // Boundary wobble (V3.2): ONE low-frequency octave, amplitude 4 % of the map width, wavelength 0.45·L_map — the
     // boundaries keep large-scale arcs (no marbled swirls); the multi-stage domain warp stays in relief / R / land shape
     const Ww = 0.45 * Lx, Wa = 0.04 * Lx;
+    // V3.3.1 (SPEC 3.1): + one mid-wavelength undulation (λ_m = 0.14–0.24·L_map, amplitude 0.012·L_map, displacing
+    // across the strike only, so it bends the trace without swirling it) and transform steps: along the strike, every
+    // 0.18–0.35·L_map the boundary axis is offset sideways by ±(0.025–0.06)·L_map, the offset switching over a short
+    // ramp 0.02·L_map wide (the ramp becomes a transform segment). Own RNG: the plate seeds and velocities are unchanged.
+    const rgB = Lab.RNG((D.seed ^ 0x51ed270b) >>> 0), nzM = Lab.Noise(D.seed + 4127);
+    const Wm = rgB.range(0.14, 0.24) * Lx, Am = 0.012 * Lx, ramp = 0.02 * Lx;
+    const mkSteps = () => {
+      const K = [], O = [];
+      for (let a = -0.9 * Lx - rgB.range(0, 0.3) * Lx; a < 0.9 * Lx; a += rgB.range(0.18, 0.35) * Lx) { K.push(a); O.push((rgB() < 0.5 ? -1 : 1) * rgB.range(0.025, 0.06) * Lx); }
+      return (a) => { let o = 0; for (let k = 0; k < K.length; k++) o += O[k] * smooth(K[k] - ramp, K[k] + ramp, a); return o; };
+    };
+    // two step / undulation sets: along t (offsets ⟂ the primary boundary) and along n (offsets ⟂ boundaries that run
+    // across the primary one, e.g. those of the extra plates), so every boundary gets bends and transform steps
+    const stepT = mkSteps(), stepN = mkSteps();
     const WXc = new Float32Array(N), WYc = new Float32Array(N);
     for (let y = 0; y < GH; y++)
       for (let x = 0; x < GW; x++) {
         const i = y * GW + x, X = (x + 0.5) * km, Y = (y + 0.5) * km;
-        WXc[i] = X + Wa * nzW.n2(X / Ww, Y / Ww); WYc[i] = Y + Wa * nzW.n2(X / Ww + 7.7, Y / Ww + 3.1);
+        const al0 = (X - cx) * tx + (Y - cy) * ty, an0 = (X - cx) * nx + (Y - cy) * ny;
+        const dn = Am * nzM.n2(al0 / Wm, 4.3) + stepT(al0), dt = Am * nzM.n2(an0 / Wm, 8.9) + stepN(an0);
+        WXc[i] = X + Wa * nzW.n2(X / Ww, Y / Ww) + nx * dn + tx * dt; WYc[i] = Y + Wa * nzW.n2(X / Ww + 7.7, Y / Ww + 3.1) + ny * dn + ty * dt;
       }
     const p1 = new Uint8Array(N), p2 = new Uint8Array(N), sraw = new Float32Array(N), alongA = new Float32Array(N);
     const dist = new Float32Array(NP);
@@ -652,6 +648,23 @@
     const d1 = Math.max(220, 0.14 * Lx), d2 = Math.max(650, 0.36 * Lx); // craton transition from active margins
     const Ap = clamp(3300 * hT * (0.65 + 0.55 * dyn), 2000, 4500); // plateau surface (m)
     const plate = p1;
+    // V3.3.1 (SPEC 3.5): along-strike segmentation of the orogens, from the along-strike coordinate a (km):
+    // massifs A(a) = clamp(0.75 + 0.8·n(a/λ_A), 0.3, 1.3), λ_A = clamp(0.22·L_map, 180, 1400) km (summit groups and
+    // lower stretches); saddles 1 − 0.6·smooth(0.3, 0.6, n(a/λ_P)), λ_P = clamp(0.09·L_map, 70, 500) km (deep passes);
+    // crest shift δ(a) = 0.35·w·n(1.7a/λ_A) (the main divide wanders inside the belt); en-echelon rows: where
+    // e(a) = smooth(0.1, 0.4, n(a/λ_A + 21)) the strike-parallel ridges are mixed with oblique ridges (s + 0.45a);
+    // spurs: where b(a) = smooth(0.2, 0.5, n(a/(0.6λ_A) + 31)) a branch range of 0.55 relative height splits off
+    // 1.6·w behind the crest. n = one octave of gradient noise (≈ [−1, 1]).
+    const nzG = Lab.Noise(D.seed + 4231), lamA = clamp(0.22 * Lx, 180, 1400), lamP = clamp(0.09 * Lx, 70, 500);
+    const segm = (al, s, sC, wF, wB) => {
+      const A = clamp(0.75 + 0.8 * nzG.n2(al / lamA, 3.1), 0.3, 1.3);
+      const sad = 1 - 0.6 * smooth(0.3, 0.6, nzG.n2(al / lamP + 0.3 * nzG.n2(al / lamA, 9.4), 7.7));
+      const dC = 0.35 * wB * nzG.n2((1.7 * al) / lamA, 11.3);
+      const sp = smooth(0.2, 0.5, nzG.n2(al / (0.6 * lamA) + 31, 2.2));
+      const ds = s - sC - dC;
+      const g = Math.exp(-((ds / (ds < 0 ? wF : wB)) ** 2)), gs = sp * 0.55 * Math.exp(-(((ds - 1.6 * wB) / (0.7 * wB)) ** 2));
+      return { g: Math.max(g, gs) * A * sad, e: smooth(0.1, 0.4, nzG.n2(al / lamA + 21, 5.5)) };
+    };
     for (let i = 0; i < N; i++) {
       const P = pairOf(p1[i], p2[i]);
       const s = P.type === BT.CONV || P.type === BT.COLL ? (p1[i] === P.over ? sraw[i] : -sraw[i]) : sraw[i] * (p1[i] < p2[i] ? 1 : -1);
@@ -661,7 +674,7 @@
       const x = i % GW, y = (i / GW) | 0, X = (x + 0.5) * km, Y = (y + 0.5) * km;
       // ridges elongated parallel to the boundary (fold-and-thrust belts)
       const al = alongA[i];
-      const rid = nzT.ridged(s / (38 * kS), al / (95 * kS), 4);
+      let rid = nzT.ridged(s / (38 * kS), al / (95 * kS), 4);
       let u = 0, pl = 0, fb = 0;
       if (P.type === BT.CONV) {
         const cv = clamp(P.conv / 6, 0.35, 1.4), sP = ARC_D * 0.8; // s_P = max(120, 10·km)
@@ -669,7 +682,8 @@
         else {
           // asymmetric cordillera: steep trench-facing front (w 45 km), long gentle back slope (w 140 km);
           // weakly modulated by the ridges so the belt stays continuous along strike
-          const g = Math.exp(-(((s - sP) / (s < sP ? cvF : cvB)) ** 2));
+          const sg = segm(al, s, sP, cvF, cvB), g = sg.g;
+          if (sg.e > 0) rid = (1 - 0.45 * sg.e) * rid + 0.45 * sg.e * nzT.ridged((s + 0.45 * al) / (26 * kS), (al - 0.45 * s) / (70 * kS), 3);
           u = (big ? 4300 : 1500) * hT * (0.6 + 0.6 * dyn) * Math.sqrt(cv) * g * (0.72 + 0.56 * rid) - 500 * cv * Math.exp(-(((s - 45 * kS) / (25 * kS)) ** 2)) * (H[i] < 0.02 ? 1 : 0.3);
           if (bigArc) {
             // back-arc plateau (Altiplano): crust thickened by shortening floats high (Airy isostasy)
@@ -683,7 +697,8 @@
       } else if (P.type === BT.COLL) {
         const cv = clamp(P.conv / 6, 0.35, 1.4);
         // suture range: abrupt wall toward the down-going plate (w 40 km), broad on the over-riding side
-        const g = Math.exp(-((s / (s < 0 ? clF : clB)) ** 2));
+        const sg = segm(al, s, 0, clF, clB), g = sg.g;
+        if (sg.e > 0) rid = (1 - 0.45 * sg.e) * rid + 0.45 * sg.e * nzT.ridged((s + 0.45 * al) / (26 * kS), (al - 0.45 * s) / (70 * kS), 3);
         u = 5600 * hT * (0.6 + 0.6 * dyn) * Math.sqrt(cv) * g * (0.78 + 0.44 * rid);
         // Tibet-type plateau behind the range: doubled crust, an elevated surface 2000–4500 m
         const pw = smooth(10 * kC, 70 * kC, s) * smooth(Wp + 90 * kC, Wp - 10 * kC, s);
@@ -1177,6 +1192,8 @@
       const j = q[qh++], x = j % W;
       for (const k of [x > 0 ? j - 1 : -1, x < W - 1 ? j + 1 : -1, j - W, j + W]) if (k >= 0 && k < n && nearSea[k] < 0) { nearSea[k] = nearSea[j]; q[qt++] = k; }
     }
+    const gam = openness(landM, dC, W, H, ck);
+    D.gamOpen = P.crop(gam);
     const dphi = H > 1 ? phiR[1] - phiR[0] : 0;
     const rx = clamp(Math.round(110 / ck), 1, 30);
     const den = blur(Float32Array.from(open), W, H, rx, 2);
@@ -1208,6 +1225,7 @@
           }
         }
       }
+      for (let j = 0; j < n; j++) if (gam[j] < 1) { u[j] *= gam[j]; v[j] *= gam[j]; upw[j] *= gam[j]; } // V3.3.1 inland / marginal seas
       project(u, v, open, 55, W, H);
       for (let j = 0; j < n; j++) if (!open[j]) u[j] = v[j] = 0;
       // ③ SST anomaly: semi-Lagrangian advection + relaxation (70 steps)
@@ -1256,6 +1274,68 @@
     D.cur = { u: mean(D.curM.map((c) => c.u)), v: mean(D.curM.map((c) => c.v)) };
     D.dTsea = mean(D.dTseaM); D.dTx = mean(D.dTxM); D.upw = mean(D.upwM);
     D.curBg = 'stommel'; D.lcC = P.crop(lc); D.psi = P.crop(psi);
+  }
+  // V3.3.1 (SPEC 4.2 ④): open-ocean coupling γ_open ∈ [0, 1] of every sea cell of the padded grid.
+  // Sea components (4-neighbour) that never touch the padded frame are closed inland seas: representative diameter
+  // D_basin = 2·√(area/π); γ = 0.03 if D_basin < 250 km (no steady circulation, a faint wind drift only), else 0.2
+  // (a weak local wind-driven gyre, 15–25 % of the open ocean; Ψ_bg never enters a closed basin: its coast is Ψ = 0).
+  // Seas joined to the frame: the bottleneck width W_open = 2·b·Δx of the widest route to the frame (b = the largest
+  // distance-to-land threshold at which the cell is still connected to the frame: union–find over sea cells added in
+  // descending distance-to-land order). Cells reached only through W_open < 80 km (a strait) get
+  // γ = 0.15 + 0.3·W_open / 80 km (0.15–0.45); the open sea keeps 1. γ is smoothed over 1 cell (2 passes).
+  function openness(landM, dC, W, H, ck) {
+    const n = W * H, g = new Float32Array(n).fill(1), comp = new Int32Array(n).fill(-1), q = new Int32Array(n);
+    const sizes = [], touch = [];
+    for (let s0 = 0; s0 < n; s0++) {
+      if (landM[s0] || comp[s0] >= 0) continue;
+      const id = sizes.length;
+      let qh = 0, qt = 0, edge = 0;
+      comp[s0] = id; q[qt++] = s0;
+      while (qh < qt) {
+        const j = q[qh++], x = j % W, y = (j / W) | 0;
+        if (x === 0 || y === 0 || x === W - 1 || y === H - 1) edge = 1;
+        for (const k of [x > 0 ? j - 1 : -1, x < W - 1 ? j + 1 : -1, y > 0 ? j - W : -1, y < H - 1 ? j + W : -1]) if (k >= 0 && !landM[k] && comp[k] < 0) { comp[k] = id; q[qt++] = k; }
+      }
+      sizes.push(qt); touch.push(edge);
+    }
+    for (let j = 0; j < n; j++) {
+      const c = comp[j];
+      if (c < 0 || touch[c]) continue;
+      const Db = 2 * Math.sqrt(sizes[c] / Math.PI) * ck;
+      g[j] = Db < 250 ? 0.03 : 0.2;
+    }
+    // widest route to the frame (bottleneck b per cell)
+    const idx = [];
+    for (let j = 0; j < n; j++) if (!landM[j] && touch[comp[j]]) idx.push(j);
+    idx.sort((a, b) => dC[b] - dC[a]);
+    const par = new Int32Array(n).fill(-1), oc = new Uint8Array(n), bn = new Float32Array(n).fill(-1), nxt = new Int32Array(n).fill(-1), tail = new Int32Array(n), sz = new Int32Array(n);
+    const find = (a) => { while (par[a] !== a) { par[a] = par[par[a]]; a = par[a]; } return a; };
+    const mark = (r, t) => { for (let k = r; k >= 0; k = nxt[k]) if (bn[k] < 0) bn[k] = t; };
+    for (const j of idx) {
+      const x = j % W, y = (j / W) | 0, t = dC[j];
+      par[j] = j; nxt[j] = -1; tail[j] = j; sz[j] = 1;
+      oc[j] = x === 0 || y === 0 || x === W - 1 || y === H - 1 ? 1 : 0;
+      if (oc[j]) bn[j] = 1e9; // the frame itself is open ocean
+      for (const k of [x > 0 ? j - 1 : -1, x < W - 1 ? j + 1 : -1, y > 0 ? j - W : -1, y < H - 1 ? j + W : -1]) {
+        if (k < 0 || par[k] < 0) continue;
+        let a = find(j), b = find(k);
+        if (a === b) continue;
+        if (oc[a] !== oc[b]) {
+          const cl = oc[a] ? b : a;
+          if (cl === j && sz[cl] === 1) bn[j] = 1e9; // a cell joining the ocean directly (not behind a strait)
+          else mark(cl, t); // the closed side joins the ocean through a passage of half-width t
+        }
+        if (sz[a] < sz[b]) { const tt = a; a = b; b = tt; }
+        par[b] = a; nxt[tail[a]] = b; tail[a] = tail[b]; sz[a] += sz[b]; oc[a] = oc[a] | oc[b];
+      }
+    }
+    for (const j of idx) {
+      const Wo = 2 * Math.max(0, bn[j]) * ck;
+      if (bn[j] >= 0 && Wo < 80) g[j] = 0.15 + (0.3 * Wo) / 80;
+    }
+    const gb = blur(g, W, H, 1, 2);
+    for (let j = 0; j < n; j++) g[j] = landM[j] ? 1 : Math.min(1, gb[j]);
+    return g;
   }
   // L3 → L2 exception: after L3 has fixed the final coastline (drowned valleys, deltas, spits), re-project the
   // monthly and annual currents onto the final sea mask of the window (coarse sea fraction ≥ 0.5; Jacobi 15)
@@ -1341,7 +1421,7 @@
     { const sm = Uint8Array.from(landM, (l) => 1 - l), d = Lab.distField(sm, W, H); for (let j = 0; j < n; j++) coastKm[j] = d[j] * ck; }
     D.wind = []; D.Ps = []; D.lowF = []; D.fog = [];
     const all = new Uint8Array(n).fill(1);
-    const STEPS = 150, AVG = 20;
+    const STEPS = 150, AVG = 20, CAPR = 0.1, LK = 0.14, TB = 0.6;
     const cw4 = (t) => [((-t + 2) * t - 1) * t * 0.5, ((3 * t - 5) * t * t + 2) * 0.5, ((-3 * t + 4) * t + 1) * t * 0.5, (t - 1) * t * t * 0.5];
     const UXI = new Int32Array(GW * 4), UXW = new Float32Array(GW * 4), UYI = new Int32Array(GH * 4), UYW = new Float32Array(GH * 4);
     for (let x = 0; x < GW; x++) { const f = clamp((x + 0.5) / CF - 0.5, 0, CW - 1), xi = Math.floor(f), w4 = cw4(f - xi); for (let k = 0; k < 4; k++) { UXI[x * 4 + k] = clamp(xi - 1 + k, 0, CW - 1); UXW[x * 4 + k] = w4[k]; } }
@@ -1352,6 +1432,20 @@
       return s;
     };
     const dzxC = P.crop(dzx), dzyC = P.crop(dzy);
+    // V3.3.1: gradient of the smoothed massif H_s (≈ 80 km box blur, 2 passes): the forcing of the condensation and of
+    // the vertical-flow field windW_m. On this scale a one-cell coastal ramp (sea 0 m → coastal land) is diluted,
+    // while real mountain fronts keep their slope — the 1-cell lift (dzx) made every shore a "windward slope" (SPEC 4.4)
+    const hL = blur(hc, W, H, clamp(Math.round(80 / ck), 2, 6), 2);
+    const hsx = new Float32Array(n), hsy = new Float32Array(n);
+    for (let y = 0; y < H; y++)
+      for (let x = 0; x < W; x++) {
+        const j = y * W + x, xl = j - (x > 0 ? 1 : 0), xr = j + (x < W - 1 ? 1 : 0), yu = j - (y > 0 ? W : 0), yd = j + (y < H - 1 ? W : 0);
+        hsx[j] = ((hL[xr] - hL[xl]) / Math.max(1, xr - xl)) * sc;
+        hsy[j] = ((hL[yd] - hL[yu]) / Math.max(1, (yd - yu) / W)) * sc;
+      }
+    const cnv = new Float32Array(n), ww = new Float32Array(n), absS = new Float32Array(n), ut = new Float32Array(n), vt = new Float32Array(n), smp = new Float32Array((n >> 2) + 1);
+    const bW = blur(Float32Array.from(landM), W, H, 1, 2), bWS = blur(Float32Array.from(landM, (l) => 1 - l), W, H, 1, 2);
+    D.windW = [];
     // per-month scratch buffers, allocated once and reused for all 12 months (no GC churn)
     const u = new Float32Array(n), v = new Float32Array(n), msat = new Float32Array(n), fog = new Float32Array(n);
     const bi0 = new Int32Array(n), bfx = new Float32Array(n), bfy = new Float32Array(n), bin = new Float32Array(n);
@@ -1370,18 +1464,37 @@
         u[j] *= f; v[j] *= f;
       }
       D.wind.push({ u: P.crop(u), v: P.crop(v) });
+      // V3.3.1 (SPEC 4.3.2): relative vertical flow windW_m = clamp((W·∇H_s + k_c·(−∇·W)) / p95, −1, 1)
+      // (+ = ascent: windward slopes, convergence; − = descent: lee slopes, divergence / high pressure).
+      // k_c = 0.3·p95(W·∇H_s) / p95(−∇·W) balances the two terms; p95 over the padded domain of this month.
+      for (let y = 0; y < H; y++)
+        for (let x = 0; x < W; x++) {
+          const j = y * W + x, xl = j - (x > 0 ? 1 : 0), xr = j + (x < W - 1 ? 1 : 0), yu = j - (y > 0 ? W : 0), yd = j + (y < H - 1 ? W : 0);
+          cnv[j] = -((u[xr] - u[xl]) / Math.max(1, xr - xl) + (v[yd] - v[yu]) / Math.max(1, (yd - yu) / W));
+        }
+      const p95 = (f, g) => { let k = 0; for (let j = 0; j < n; j += 4) smp[k++] = Math.abs(g ? g(j) : f[j]); const t = smp.subarray(0, k).sort(); return t[Math.floor(0.95 * (k - 1))] || 1e-6; };
+      const pL = p95(null, (j) => u[j] * hsx[j] + v[j] * hsy[j]), pC = p95(cnv);
+      const kcv = (0.3 * pL) / pC;
+      for (let j = 0; j < n; j++) ww[j] = u[j] * hsx[j] + v[j] * hsy[j] + kcv * cnv[j];
+      const pW = p95(ww);
+      for (let j = 0; j < n; j++) ww[j] = clamp(ww[j] / pW, -1, 1);
+      D.windW.push(P.crop(blur(ww, W, H, 1, 1)));
       D.lowF.push(P.crop(low));
       // ---- STEP 5 moisture transport (semi-Lagrangian on the padded domain)
       const tc = padTemp(D, P, m), dTx = P.dTxM[m], dTsea = P.dTseaM[m], upw = P.upwM[m];
       for (let j = 0; j < n; j++) msat[j] = esat(tc[j]) * 0.1;
       let maxSp = 0.5;
-      for (let j = 0; j < n; j++) maxSp = Math.max(maxSp, Math.hypot(u[j], v[j]));
+      // V3.3.1 (SPEC 4.4): moisture rides the lower-tropospheric (≈ 850 hPa) flow, which surface friction and massif
+      // blocking slow far less than the surface wind: transport wind W_t = W_m + 0.6·(W_G + W_mon − W_m) (W_G: the
+      // unblocked regional wind). The displayed / surface wind D.wind stays W_m.
+      for (let j = 0; j < n; j++) { ut[j] = u[j] + TB * (G.u[j] + G.mu[j] - u[j]); vt[j] = v[j] + TB * (G.v[j] + G.mv[j] - v[j]); }
+      for (let j = 0; j < n; j++) maxSp = Math.max(maxSp, Math.hypot(ut[j], vt[j]));
       const dt = 0.9 / maxSp;
       for (let y = 0; y < H; y++) {
         const pe = Math.abs(P.latP(y) - sh), bh = bm * sHemi(P.latP(y));
         const belt = 1 - 0.78 * smooth(17, 25, pe) * smooth(38, 31, pe) + 0.55 * smooth(38, 46, pe) * smooth(66, 56, pe) * (1 - 0.4 * bh) + 1.3 * smooth(15, 6, pe);
         for (let x = 0; x < W; x++) {
-          const j = y * W + x, uu = u[j], vv = v[j];
+          const j = y * W + x, uu = ut[j], vv = vt[j];
           const bx = x - uu * dt, by = y - vv * dt;
           if (bx < 0 || by < 0 || bx > W - 1.001 || by > H - 1.001) {
             bi0[j] = -1;
@@ -1392,12 +1505,16 @@
             bi0[j] = y0 * W + x0; bfx[j] = bx - x0; bfy[j] = by - y0;
           }
           const kmS = Math.hypot(uu, vv) * dt * ck;
-          const lift = uu * dzx[j] + vv * dzy[j];
+          const lift = uu * hsx[j] + vv * hsy[j]; // V3.3.1: W·∇H_s (was the 1-cell slope dzx)
           const stab = clamp(1 + 0.09 * dTx[j], 0.45, 1.3); // air over cold water is stable
           let kb = 0.0042 * belt * (1 + 0.6 * clamp(low[j], -1, 1)) * stab;
           if (lift < 0) kb *= Math.max(0.22, 1 + lift * 4); // descending air → rain shadow
+          // V3.3.1 (SPEC 4.4): the unconditional background / land-friction condensation over land is cut to 45 %;
+          // forced ascent (windward slopes, ×1.4) and convergence ascent (k_c·(−∇·W) / p95(W·∇H_s)) carry the rain
+          if (landM[j]) kb *= 0.45;
           cKb[j] = kb * kmS;
-          cKo[j] = (0.07 * Math.max(0, lift) + (0.006 * smooth(20, 28, tc[j]) * stab + 0.004 * geoC[j]) * (lift < 0 ? 0.3 : 1)) * kmS;
+          const asc = LK * Math.max(0, lift) + 0.03 * clamp((kcv * cnv[j]) / pL, 0, 2);
+          cKo[j] = (asc + (0.006 * smooth(20, 28, tc[j]) * stab + 0.004 * geoC[j]) * (lift < 0 ? 0.3 : 1)) * kmS;
           cEv[j] = !landM[j] ? (kmS / (kmS + 25)) * clamp(1 + 0.07 * dTsea[j], 0.55, 1.45) : -(kmS / (kmS + 90));
           cEt[j] = (!landM[j] ? 0.85 : 0.7) * msat[j];
         }
@@ -1423,12 +1540,23 @@
           const x2 = cKb[j] * sr + cKo[j] * (0.35 + 0.65 * sr);
           let rem = mm * (x2 / (1 + x2));
           if (mm - rem > ms) rem += (mm - rem - ms) * 0.6;
+          if (rem > CAPR * mm) rem = CAPR * mm; // V3.3.1: ≤ 10 % of the column's vapour per advection step
           M2[j] = mm - rem;
           if (rec) { Pacc[j] += rem * rate; RH[j] += rh / AVG; }
         }
         const t = M; M = M2; M2 = t;
       }
-      const Pd = P.crop(blur(Pacc, W, H, 1, 2));
+      // V3.3.1: the smoothing is a normalised convolution within land and within sea separately, so the heavy rain over
+      // warm sea is no longer smeared 2 coarse cells (≈ 6 base cells) inland as a coastal band
+      for (let j = 0; j < n; j++) absS[j] = landM[j] ? Pacc[j] : 0;
+      const bL = blur(absS, W, H, 1, 2);
+      for (let j = 0; j < n; j++) absS[j] = landM[j] ? 0 : Pacc[j];
+      const bS = blur(absS, W, H, 1, 2);
+      // land-only extension (sea cells take the normalised land value): base land cells interpolate this one, so the
+      // bicubic upsampling does not pull the sea rain onto the shore either
+      for (let j = 0; j < n; j++) absS[j] = landM[j] ? (bW[j] > 1e-4 ? bL[j] / bW[j] : Pacc[j]) : bW[j] > 0.02 ? bL[j] / bW[j] : Pacc[j]; // (no land nearby: tiny islets keep the local value)
+      for (let j = 0; j < n; j++) Pacc[j] = landM[j] ? absS[j] : bWS[j] > 1e-4 ? bS[j] / bWS[j] : Pacc[j];
+      const Pd = P.crop(Pacc), PdL = P.crop(absS);
       // advection fog: warm moist air over cold (upwelled) water in the warm season, and the coast just inland
       for (let j = 0; j < n; j++) fog[j] = smooth(-2.2, -4.6, dTx[j]) * (0.45 + 0.55 * smooth(0.05, 0.4, upw[j])) * smooth(0.6, 0.9, RH[j]) * (landM[j] ? Math.exp(-coastKm[j] / 25) : 1) * smooth(6, 16, tc[j]);
       D.fog.push(P.crop(blur(fog, W, H, 1, 1)));
@@ -1437,7 +1565,7 @@
       for (let y = 0; y < GH; y++)
         for (let x = 0; x < GW; x++) {
           const fx = (x + 0.5) / CF - 0.5, fy = (y + 0.5) / CF - 0.5, i = y * GW + x;
-          const p = up(Pd, x, y) * CAL;
+          const p = up(D.H[i] > 0 ? PdL : Pd, x, y) * CAL;
           const wu = samp(uC, CW, CH, fx, fy), wv = samp(vC, CW, CH, fx, fy);
           const dl = (wu * D.GX[i] + wv * D.GY[i]) * kz - (wu * samp(dzxC, CW, CH, fx, fy) + wv * samp(dzyC, CW, CH, fx, fy));
           Pb[i] = Math.max(0, p) * clamp(1 + dl * 1.6, 0.45, 2.2);
@@ -1447,7 +1575,8 @@
     D.Pann = new Float32Array(N);
     for (let m = 0; m < MONTHS; m++) { const Pm = D.Ps[m]; for (let i = 0; i < N; i++) D.Pann[i] += Pm[i]; }
     D.windAnn = { u: new Float32Array(CN), v: new Float32Array(CN) };
-    for (let m = 0; m < MONTHS; m++) for (let j = 0; j < CN; j++) { D.windAnn.u[j] += D.wind[m].u[j] / MONTHS; D.windAnn.v[j] += D.wind[m].v[j] / MONTHS; }
+    D.windWAnn = new Float32Array(CN);
+    for (let m = 0; m < MONTHS; m++) for (let j = 0; j < CN; j++) { D.windAnn.u[j] += D.wind[m].u[j] / MONTHS; D.windAnn.v[j] += D.wind[m].v[j] / MONTHS; D.windWAnn[j] += D.windW[m][j] / MONTHS; }
     D.fogAnn = new Float32Array(CN);
     for (let m = 0; m < MONTHS; m++) for (let j = 0; j < CN; j++) D.fogAnn[j] += D.fog[m][j] / MONTHS;
     D.dzx = dzxC; D.dzy = dzyC;
@@ -1455,6 +1584,12 @@
 
   // Holdridge: PET (mm/yr) = 58.93 × biotemperature; per month a twelfth of it
   const petM = (T) => (58.93 * clamp(T, 0, 30)) / 12;
+
+  // V3.3.1 (SPEC 5.3): one channel-width law for the base rivers and the detail-grid tributaries, with a stronger
+  // response to discharge and slope: W = 1.83·Q^0.55·S^−0.3 m (Q ≥ 0.05, S ∈ [1e-4, 0.5], W ≤ 3000 m). It equals the
+  // V3.3 law 4.6·Q^0.5·S^−0.2 at Q = 100, S = 1e-3; a steep headwater is now ≈ 13× narrower than the same discharge
+  // on a plain (was ≈ 5.5×) and the trunk widens faster downstream.
+  const chanW = (Q, S) => Math.min(3000, 1.83 * Math.pow(Math.max(0.05, Q), 0.55) * Math.pow(clamp(S, 1e-4, 0.5), -0.3));
 
   /* ======================= L3 水文・地形形成: hydrology, fluvial & coastal landforms ======================= */
   const NB8 = [1, -1, GW, -GW, GW + 1, GW - 1, -GW + 1, -GW - 1];
@@ -2453,13 +2588,13 @@
     const heads = [];
     for (let i = 0; i < N; i++) if (RV[i] && !up[i]) heads.push(i);
     heads.sort((a, b) => F[b] - F[a]);
-    // channel width, Finnegan et al. (2005): W = k Q^(3/8) S^(-3/16) — at equal discharge a channel is narrow
-    // where steep (bedrock gorge) and wide where gentle (alluvial plain); k ≈ 6 calibrates W(1000 m³/s, S=1e-4)
-    // ≈ 450 m. S is the reach-averaged channel slope (blurred so single cells do not make it jump)
+    // channel width (Finnegan-type, V3.3.1 shared chanW): at equal discharge a channel is narrow where steep (bedrock
+    // gorge) and wide where gentle (alluvial plain). S is the reach-averaged channel slope (blurred so single cells
+    // do not make it jump)
     const Sr = blur(Float32Array.from(D.SL, (v) => v * D.kz), GW, GH, 1, 2);
-    // channel width: hydraulic geometry W = a·Q^b·S^c with the downstream exponent b = 0.5 (Leopold & Maddock 1953)
-    // instead of Finnegan's 3/8 and c = −0.2 → a wider spread between trunk streams and small tributaries
-    const Wof = (i) => Math.min(2500, 4.6 * Math.pow(Math.max(0.05, acc[i]), 0.5) * Math.pow(clamp(Sr[i], 1e-4, 0.5), -0.2));
+    // W = chanW(Q, S) = 1.83·Q^0.55·S^(−0.3) m (V3.3.1: stronger Q / S sensitivity than Finnegan's 3/8, −3/16 — narrow
+    // steep headwaters, wide lower reaches), the same function as the detail streams below
+    const Wof = (i) => chanW(acc[i], Sr[i]);
     // vector rivers = streamlines of the D∞ flow field from every channel head (highest first). A line ends at the
     // sea (one point past the shore, clipped exactly at render time), passes through lakes along the dominant
     // receivers, or joins the first river that already occupies the cell it enters (confluence vertex shared).
@@ -3357,27 +3492,34 @@
     if (L >= 250 && rg() < 0.65) {
       const nb = rg() < 0.5 ? 1 : 2, lam = Math.max(28, 5.5 * km);
       for (let n = 0; n < nb; n++) {
-        const Rk = rg.range(0.15, 0.26) * L, Rc = Rk / km;
+        const Rk = rg.range(0.08, 0.15) * L, Rc = Rk / km; // V3.3.1: 0.08–0.15·L_map (was 0.15–0.26)
         const c = pick(Rc, 0.15 * Rc, (i) => (T.btype[i] === 2 ? 1 : 0) + (CONVL(i) && T.sdist[i] > 1.3 * Math.max(150, 12.5 * km) ? 0.8 : 0) + (D.craton && D.craton[i] > 0.15 && D.craton[i] < 0.85 ? 0.6 : 0));
         if (!c) continue;
         doms.push({ x: c.x, y: c.y, R: Rc });
-        const th = rg() * 3.1416, ct = Math.cos(th), st = Math.sin(th), top = zU(Math.min(1650, 450 + 1200 * (0.25 + 0.75 * dyn) * rg.range(0.75, 1)));
+        const th = rg() * 3.1416, top = zU(Math.min(1650, 450 + 1200 * (0.25 + 0.75 * dyn) * rg.range(0.75, 1)));
+        // V3.3.1: sub-blocks = cells of a warped grid of size 3.2·λ_b; each has its own strike θ + (±18°) and
+        // wavelength (0.65–1.45)·λ_b from a hash of the cell index; a dropout mask lets blocks die out into flats
+        const sbs = 3.2 * lam, hsh = (a, b, k) => { const v = Math.sin(a * 127.1 + b * 311.7 + k * 74.7 + n * 19.3 + (D.seed % 9973)) * 43758.5453; return v - Math.floor(v); };
         box(c.x, c.y, Rc, (x, y, i) => {
           const h = H[i];
           if (h <= 0) return;
           const r = Math.hypot(x - c.x, y - c.y) / Rc + 0.15 * nz.fbm(x / Rc * 2 + 1.3, y / Rc * 2 + 4.4, 2);
           if (r >= 1) return;
-          const X = x * km, Y = y * km, al = (-X * st + Y * ct) / lam;
+          const X = x * km, Y = y * km;
+          const ci = Math.floor((X + 0.35 * sbs * nz.n2(X / sbs + 0.5, Y / sbs)) / sbs), cj = Math.floor((Y + 0.35 * sbs * nz.n2(X / sbs, Y / sbs + 7.5)) / sbs);
+          const th2 = th + (hsh(ci, cj, 1) * 2 - 1) * 0.314, lm = lam * (0.65 + 0.8 * hsh(ci, cj, 2)), ct = Math.cos(th2), st = Math.sin(th2);
+          const al = (-X * st + Y * ct) / lm;
           const seg = Math.floor(al / 2.6 + 0.6 * nz.n2(al * 0.2, 3.3)); // along-strike segments, en-echelon offsets
-          const u = (X * ct + Y * st) / lam + 0.37 * seg;
+          const u = (X * ct + Y * st) / lm + 0.37 * seg + hsh(ci, cj, 3);
           let f = u + 0.18 * nz.fbm(u * 0.35, al * 0.35, 2);
           f -= Math.floor(f);
           const S = f < 0.22 ? f / 0.22 : (1 - f) / 0.78; // steep scarp, gentle back-tilted slope
-          const env = smooth(1, 0.6, r), amp = 0.6 + 0.4 * (0.5 + 0.5 * nz.n2(al * 0.4, seg * 1.7));
+          const drop = smooth(-0.12, 0.18, nz.fbm(X / (2.2 * lam) + 9.1, Y / (2.2 * lam) + 2.7, 2)); // intermittent blocks
+          const env = smooth(1, 0.6, r) * drop, amp = 0.6 + 0.4 * (0.5 + 0.5 * nz.n2(al * 0.4, seg * 1.7));
           const hb = Math.max(zU(15), 0.55 * h); // flat graben / bolson floor
           H[i] = h + up(i, env * (hb + top * amp * smooth(0.28, 1, S) - h));
           featBlock[i] = env;
-          if (S < 0.28) featGraben[i] = 1;
+          if (S < 0.28 && env > 0.35) featGraben[i] = 1;
         });
       }
     }
@@ -4341,11 +4483,11 @@
     const owner = new Int32Array(n).fill(-1), streams = [];
     const ssrc = new Float32Array(n);
     // sub-cell streamlines of the D∞ field (half-cell steps) → tributaries bend continuously and meet at natural
-    // angles; real channel width (m): Finnegan W = 6 Q^(3/8) S^(-3/16), Q ≈ runoff-weighted area × 600 mm/yr
+    // angles; real channel width (m): the shared chanW(Q, S) of the wide view, Q ≈ runoff-weighted area × 600 mm/yr
     const Pt = (x, y, a) => {
       const bx = rx0 + (x + 0.5) * cs - 0.5, by = ry0 + (y + 0.5) * cs - 0.5;
       const Qs = Math.max(0.005, a * 0.019), Sl = clamp(samp(D.SL, GW, GH, bx, by) * D.kz, 1e-4, 0.5);
-      return [bx, by, 4.6 * Math.pow(Qs, 0.5) * Math.pow(Sl, -0.2), 1];
+      return [bx, by, chanW(Qs, Sl), 1];
     };
     for (const k of ord) {
       if (!isS[k] || upc[k] || owner[k] >= 0) continue;
@@ -4388,7 +4530,8 @@
   function windAt(D, mi, x, y) {
     const W = mi < 12 ? D.wind[mi] : D.windAnn;
     const cx = (x + 0.5) / CF - 0.5, cy = (y + 0.5) / CF - 0.5;
-    return [samp(W.u, CW, CH, cx, cy), samp(W.v, CW, CH, cx, cy)];
+    // [u, v, windW] (windW: relative vertical flow, + ascent / − descent; SPEC 4.3.2)
+    return [samp(W.u, CW, CH, cx, cy), samp(W.v, CW, CH, cx, cy), samp(mi < 12 ? D.windW[mi] : D.windWAnn, CW, CH, cx, cy)];
   }
   function currentAt(D, x, y, m) {
     const cx = (x + 0.5) / CF - 0.5, cy = (y + 0.5) / CF - 0.5;

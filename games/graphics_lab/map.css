@@ -112,6 +112,15 @@ body:has(.mp-root:not([style*='none'])) { background: #0b1117; }
 .mp-group + .mp-group { border-top: 1px solid var(--bd); margin-top: 12px; }
 .mp-g-danger h4 { color: var(--danger); }
 .mp-lbl.has-tip { border-bottom: 1px dotted rgba(148, 163, 184, 0.45); cursor: help; }
+/* V3.3.1: "?" tooltip badge in a button corner — touch only (PC keeps the hover tooltip on the label) */
+.mp-cell, .mp-chipb, .mp-tog { position: relative; -webkit-touch-callout: none; user-select: none; -webkit-user-select: none; }
+.mp-q { display: none; }
+@media (hover: none), (pointer: coarse) {
+  button .mp-lbl.has-tip { border-bottom: 0; cursor: inherit; }
+  .mp-q { display: flex; align-items: center; justify-content: center; position: absolute; top: -5px; right: -5px; width: 16px; height: 16px; border-radius: 50%; background: rgba(15, 23, 42, 0.92); border: 1px solid rgba(148, 163, 184, 0.55); color: #cbd5e1; font: 600 10px/1 ui-sans-serif, system-ui, sans-serif; z-index: 2; }
+  .mp-q::before { content: ''; position: absolute; inset: -6px; }
+  .mp-tog .mp-q { position: static; margin: 0 auto 0 6px; flex: 0 0 auto; }
+}
 .mp-row { margin: 8px 0 10px; }
 .mp-row.dis { opacity: 0.35; }
 .mp-rhead { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; margin-bottom: 4px; font-size: 12.5px; }
