@@ -1474,7 +1474,7 @@
   // plain polygon, whose ends taper to the channel width. Cached per braid, scale bucket and ice state.
   function braidImage(B, U, ice, winter) {
     const key = U + (ice ? 'i' : '') + (winter ? 'w' : '');
-    if (B._img && B._img.key === key) return B._img.cv;
+    if (B._img && B._img.key === key) return B._img;
     const { NX, NY, wet } = B, kmU = D.km * 1000;
     const f = new Float32Array(NX * NY), t = new Float32Array(NX * NY);
     for (let i = 0; i < NX * NY; i++) f[i] = wet[i] === 2 ? 1.8 : wet[i] === 1 ? 0.9 : 0;
@@ -1483,7 +1483,16 @@
     const sy = ky.reduce((a, b) => a + b, 0);
     for (let y = 0; y < NY; y++) for (let x = 0; x < NX; x++) { let a = 0; for (let d = -2; d <= 2; d++) a += f[y * NX + clamp(x + d, 0, NX - 1)] * kx[d + 2]; t[y * NX + x] = a; }
     for (let y = 0; y < NY; y++) for (let x = 0; x < NX; x++) { let a = 0; for (let d = -4; d <= 4; d++) a += t[clamp(y + d, 0, NY - 1) * NX + x] * ky[d + 4]; f[y * NX + x] = a / sy; }
-    const xc = NX / 2 - 0.5, wc = Math.max(0.7, (0.5 * B.W) / (B.c * kmU)), kE = Math.min(4, NY / 4);
+    const xc = NX / 2 - 0.5, wc = Math.max(0.7, (0.5 * B.W) / (B.c * kmU)), kE = Math.min(NY / 3, Math.max(4, 3 * NX));
+    // V3.3.3: the active braid belt wanders and breathes along the reach (half-width 45–100 % of the plain, centre
+    // offset ≤ ±30 % of the half-width, wavelengths ≈ 4 and 9 plain widths) — outside it the field fades out
+    const seed0 = Math.round(B.ax[0] * 31 + B.ay[0] * 17);
+    const vn1 = (t, s0) => { const t0 = Math.floor(t), ft = t - t0, st = ft * ft * (3 - 2 * ft); return hash2(t0 * 7 + s0 + seed0, s0) * (1 - st) + hash2((t0 + 1) * 7 + s0 + seed0, s0) * st; };
+    for (let y = 0; y < NY; y++) {
+      const hw = (0.45 + 0.55 * (0.6 * vn1(y / (4 * NX), 3) + 0.4 * vn1(y / (1.7 * NX), 5))) * (NX / 2);
+      const oc = xc + 0.6 * (vn1(y / (9 * NX), 7) - 0.5) * (NX / 2 - hw);
+      for (let x = 0; x < NX; x++) f[y * NX + x] *= smooth(hw + 1.5, hw - 1, Math.abs(x - oc));
+    }
     for (let y = 0; y < NY; y++) {
       const e = smooth(0, kE, y) * smooth(0, kE, NY - 1 - y);
       if (e >= 1) continue;
@@ -1500,28 +1509,34 @@
       const h = (a, b) => hash2(a * 7 + s0 + seed, b * 13 - s0);
       return (h(x0, y0) * (1 - sx) + h(x0 + 1, y0) * sx) * (1 - sy2) + (h(x0, y0 + 1) * (1 - sx) + h(x0 + 1, y0 + 1) * sx) * sy2;
     };
+    // two opaque images: colour, and opacity coded as grey (composited per pixel after the strips, see drawBraids)
     const IW = NX * U, IH = NY * U, cv = Lab.canvas(IW, IH), g = cv.getContext('2d'), img = g.createImageData(IW, IH), d = img.data;
-    const DRY = [172, 164, 140], MARG = [118, 116, 98], SHW = [78, 96, 90], DEEP = ice ? [176, 194, 206] : [36, 54, 58], VEG = [90, 104, 66];
+    const av = Lab.canvas(IW, IH), ga = av.getContext('2d'), imgA = ga.createImageData(IW, IH), da = imgA.data;
+    const DRY = [152, 148, 128], MARG = [112, 112, 94], SHW = [70, 88, 82], DEEP = ice ? [176, 194, 206] : [38, 56, 58], VEG = [86, 100, 62];
     const SH = ice ? [186, 200, 210] : SHW;
     for (let v = 0; v < IH; v++) {
       const y = v / U;
       for (let u = 0; u < IW; u++) {
         const x = u / U - 0.5;
         const n1 = vn(x * 1.1, y * 0.45, 1) * 0.65 + vn(x * 2.6, y * 1.1, 2) * 0.35;
-        const ff = fAt(x, y) + 0.7 * (n1 - 0.5);
+        const fb = fAt(x, y), ff = fb + 0.7 * (n1 - 0.5);
         const gr = (hash2(u + seed, v * 3 + 1) - 0.5) * 14;
         let r = DRY[0] + gr, gg = DRY[1] + gr, b = DRY[2] + gr * 0.8;
-        if (!winter && ff < 0.2) { const k = smooth(0.6, 0.75, vn(x * 0.7, y * 0.3, 5)) * smooth(0.2, 0.0, ff) * 0.85; r += (VEG[0] - r) * k; gg += (VEG[1] - gg) * k; b += (VEG[2] - b) * k; }
+        if (!winter && ff < 0.35) { const k = smooth(0.5, 0.68, vn(x * 0.7, y * 0.3, 5)) * smooth(0.35, 0.05, ff) * 0.9; r += (VEG[0] - r) * k; gg += (VEG[1] - gg) * k; b += (VEG[2] - b) * k; }
         let k = smooth(0.42, 0.6, ff); r += (MARG[0] - r) * k; gg += (MARG[1] - gg) * k; b += (MARG[2] - b) * k;
         k = smooth(0.62, 0.82, ff); r += (SH[0] - r) * k; gg += (SH[1] - gg) * k; b += (SH[2] - b) * k;
         k = smooth(1.05, 1.5, ff); r += (DEEP[0] - r) * k; gg += (DEEP[1] - gg) * k; b += (DEEP[2] - b) * k;
+        // V3.3.3 (SPEC 5.8 (8)): opacity — water opaque; dry gravel fades out with distance from the threads
+        // (smoothed f → 0 at the plain margin), so the bars merge into the vegetation instead of ending at a hard edge
+        const al = Math.max(smooth(0.5, 0.8, ff), 0.72 * smooth(0.02, 0.45, fb + 0.25 * (n1 - 0.5)));
         const o = (v * IW + u) * 4;
         d[o] = r; d[o + 1] = gg; d[o + 2] = b; d[o + 3] = 255;
+        da[o] = da[o + 1] = da[o + 2] = 255 * al; da[o + 3] = 255;
       }
     }
-    g.putImageData(img, 0, 0);
-    B._img = { key, cv };
-    return cv;
+    g.putImageData(img, 0, 0); ga.putImageData(imgA, 0, 0);
+    B._img = { key, cv, av };
+    return B._img;
   }
   function drawBraids(c, X, Y, mpx, pc, cold, winter) {
     const kmU = D.km * 1000;
@@ -1537,11 +1552,11 @@
         let a = NX, b = -1;
         for (let x = 0; x < NX; x++) if (wet[y * NX + x] >= 1) { if (x < a) a = x; b = x; }
         if (b < 0) { a = NX * 0.35; b = NX * 0.65; }
-        lo[y] = a - 1; hi[y] = b + 1;
+        lo[y] = a - 2.5; hi[y] = b + 2.5; // (V3.3.3: a wider clip; the image itself fades to 0 before it)
       }
       const sm = (A) => Float32Array.from(A, (v, y) => { let s0 = 0, c0 = 0; for (let k = -2; k <= 2; k++) { const t = y + k; if (t >= 0 && t < NY) { s0 += A[t]; c0++; } } return clamp(s0 / c0, -0.5, NX - 0.5); });
       const L0 = sm(lo), H0 = sm(hi), edge = [];
-      const xc = NX / 2 - 0.5, wc = Math.max(0.7, (0.5 * B.W) / (B.c * kmU)), kE = Math.min(4, NY / 4);
+      const xc = NX / 2 - 0.5, wc = Math.max(0.7, (0.5 * B.W) / (B.c * kmU)), kE = Math.min(NY / 3, Math.max(4, 3 * NX));
       for (let y = 0; y < NY; y++) {
         const e = smooth(0, kE, y) * smooth(0, kE, NY - 1 - y);
         L0[y] = L0[y] * e + (xc - wc * 1.2) * (1 - e); H0[y] = H0[y] * e + (xc + wc * 1.2) * (1 - e);
@@ -1551,28 +1566,40 @@
       const pts = edge.length > 3 ? crPath(edge, 2) : edge, plain = new Path2D();
       pts.forEach((q, k) => (k ? plain.lineTo(q[0], q[1]) : plain.moveTo(q[0], q[1])));
       plain.closePath();
-      c.lineJoin = 'round';
-      // soft vegetated margin: a wide, faint stroke half outside the plain
-      c.strokeStyle = winter ? 'rgba(120,112,92,0.25)' : 'rgba(96,104,72,0.3)'; c.lineWidth = Math.max(1.5, B.Bw * pc * 0.12); c.stroke(plain);
-      c.fillStyle = 'rgb(172,164,140)'; c.fill(plain);
+      // (V3.3.3: no flat plain fill and no margin stroke — the per-pixel opacity of the image blends it in)
       if (cpx < 0.3) continue;
       const ice = winter && cold(ax[0], ay[0]);
       const U = clamp(Math.round(cpx), 3, Math.max(3, Math.min(10, Math.floor(Math.sqrt(1.6e6 / (NX * NY))))));
       const im = braidImage(B, U, ice, winter);
-      c.save();
-      c.clip(plain);
-      c.imageSmoothingEnabled = true;
-      for (let y = 0; y < NY - 1; y++) {
-        const o = P(-0.5, y), r1 = P(NX - 0.5, y), dn = P(-0.5, y + 1), dr = P(NX - 0.5, y + 1);
-        const exx = (r1[0] - o[0]) / (NX * U), exy = (r1[1] - o[1]) / (NX * U);
-        const eyx = ((dn[0] - o[0]) + (dr[0] - r1[0])) / (2 * U), eyy = ((dn[1] - o[1]) + (dr[1] - r1[1])) / (2 * U);
-        c.save();
-        c.transform(exx, exy, eyx, eyy, o[0], o[1]);
-        const hh = Math.min(U * 1.35, NY * U - y * U);
-        c.drawImage(im, 0, y * U, NX * U, hh, 0, 0, NX * U, hh);
-        c.restore();
+      // V3.3.3: the strips are drawn OPAQUE into a colour and an opacity canvas (bounding box of the plain), so the
+      // 35 % strip overlap never accumulates; the opacity is then applied per pixel and the result drawn once
+      let bx0 = 1e9, by0 = 1e9, bx1 = -1e9, by1 = -1e9;
+      for (const q of pts) { bx0 = Math.min(bx0, q[0]); by0 = Math.min(by0, q[1]); bx1 = Math.max(bx1, q[0]); by1 = Math.max(by1, q[1]); }
+      bx0 = Math.max(0, Math.floor(bx0) - 2); by0 = Math.max(0, Math.floor(by0) - 2); bx1 = Math.min(c.canvas.width, Math.ceil(bx1) + 2); by1 = Math.min(c.canvas.height, Math.ceil(by1) + 2);
+      const bw = bx1 - bx0, bh = by1 - by0;
+      if (bw < 1 || bh < 1) continue;
+      const CC = Lab.canvas(bw, bh), MC = Lab.canvas(bw, bh);
+      for (const [cv2, src] of [[CC, im.cv], [MC, im.av]]) {
+        const q = cv2.getContext('2d');
+        if (cv2 === MC) { q.fillStyle = '#000'; q.fillRect(0, 0, bw, bh); }
+        q.translate(-bx0, -by0);
+        q.clip(plain);
+        q.imageSmoothingEnabled = true;
+        for (let y = 0; y < NY - 1; y++) {
+          const o = P(-0.5, y), r1 = P(NX - 0.5, y), dn = P(-0.5, y + 1), dr = P(NX - 0.5, y + 1);
+          const exx = (r1[0] - o[0]) / (NX * U), exy = (r1[1] - o[1]) / (NX * U);
+          const eyx = ((dn[0] - o[0]) + (dr[0] - r1[0])) / (2 * U), eyy = ((dn[1] - o[1]) + (dr[1] - r1[1])) / (2 * U);
+          q.save();
+          q.transform(exx, exy, eyx, eyy, o[0], o[1]);
+          const hh = Math.min(U * 1.35, NY * U - y * U);
+          q.drawImage(src, 0, y * U, NX * U, hh, 0, 0, NX * U, hh);
+          q.restore();
+        }
       }
-      c.restore();
+      const cg = CC.getContext('2d'), ci = cg.getImageData(0, 0, bw, bh), mi2 = MC.getContext('2d').getImageData(0, 0, bw, bh).data, cd = ci.data;
+      for (let k = 3; k < cd.length; k += 4) cd[k] = Math.min(cd[k], mi2[k - 3]);
+      cg.putImageData(ci, 0, 0);
+      c.drawImage(CC, bx0, by0);
     }
   }
   // closed Catmull–Rom through screen points (sub points per span)
@@ -1588,41 +1615,90 @@
     }
     return out;
   }
-  function drawDeltas(c, X, Y, mpx, pc, zAt, rgb, SHAL) {
+  // V3.3.3 (SPEC 5.8 (8)): DeltaRCM delta drawn as one continuous surface instead of overlapping discs (new land)
+  // and straight segments (distributary links), which at ×16–32 became giant olive circles and zig-zag triangles.
+  // In the delta's local grid (NG × NG cells of cu base cells; a rigid frame, so one affine transform):
+  //   land field  L = 1 new lobe land (not already land on the drawn relief), 0.45 submerged mouth bar, else 0;
+  //   channel field C = max √(share f) of the links through the cell (sampled along each link);
+  // both Gaussian-blurred (σ ≈ 0.9 / 0.6 cells) plus value noise. Per pixel: L > 0.62 vegetated marsh, 0.5–0.62 wet
+  // sand fringe, 0.3–0.5 shoal (α 0.45), else clear; channels (C > 0.3) cut through as water, the cut fading out over
+  // the open sea. Cached per delta, pixels per cell U = clamp(round(cell px), 2, 10) and season.
+  function deltaImage(Dl, U, zAt, winter) {
+    const key = U + (winter ? 'w' : '');
+    if (Dl._img && Dl._img.key === key && Dl._img.z === zAt) return Dl._img.cv;
+    const { mx, my, dx, dy, cu, NG, IV0, land, links } = Dl, px = -dy, py = dx;
+    const BX = (u, v) => mx + dx * (v - IV0) * cu + px * (u - NG / 2) * cu, BY = (u, v) => my + dy * (v - IV0) * cu + py * (u - NG / 2) * cu;
+    const n = NG * NG, Lf = new Float32Array(n), Cf = new Float32Array(n), old = new Uint8Array(n);
+    for (let v = 0; v < NG; v++) for (let u = 0; u < NG; u++) {
+      const i = v * NG + u;
+      old[i] = zAt(BX(u, v), BY(u, v)) > 0.0005 ? 1 : 0;
+      if (v < IV0) continue;
+      Lf[i] = land[i] === 2 ? (old[i] ? 0 : 1) : land[i] === 1 ? 0.45 : 0;
+    }
+    for (let k = 0; k < links.length; k += 5) {
+      const f = Math.sqrt(links[k + 4]), u0 = links[k], v0 = links[k + 1], u1 = links[k + 2], v1 = links[k + 3];
+      for (let q = 0; q <= 6; q++) {
+        const u = Math.round(u0 + ((u1 - u0) * q) / 6), v = Math.round(v0 + ((v1 - v0) * q) / 6);
+        if (u >= 0 && v >= 0 && u < NG && v < NG) Cf[v * NG + u] = Math.max(Cf[v * NG + u], f);
+      }
+    }
+    const blur = (A, sg) => {
+      const r = Math.ceil(2.5 * sg), ker = [];
+      for (let d = -r; d <= r; d++) ker.push(Math.exp(-(d * d) / (2 * sg * sg)));
+      const ks = ker.reduce((x, y) => x + y, 0), T = new Float32Array(n), O = new Float32Array(n);
+      for (let v = 0; v < NG; v++) for (let u = 0; u < NG; u++) { let x = 0; for (let d = -r; d <= r; d++) x += A[v * NG + clamp(u + d, 0, NG - 1)] * ker[d + r]; T[v * NG + u] = x / ks; }
+      for (let v = 0; v < NG; v++) for (let u = 0; u < NG; u++) { let x = 0; for (let d = -r; d <= r; d++) x += T[clamp(v + d, 0, NG - 1) * NG + u] * ker[d + r]; O[v * NG + u] = x / ks; }
+      return O;
+    };
+    const LB = blur(Lf, 0.9), CB = blur(Cf, 0.6), OB = blur(Float32Array.from(old), 0.7);
+    const at = (A, x, y) => {
+      x = clamp(x, 0, NG - 1.001); y = clamp(y, 0, NG - 1.001);
+      const x0 = x | 0, y0 = y | 0, fx = x - x0, fy = y - y0, i = y0 * NG + x0;
+      return (A[i] * (1 - fx) + A[i + 1] * fx) * (1 - fy) + (A[i + NG] * (1 - fx) + A[i + NG + 1] * fx) * fy;
+    };
+    const seed = Math.round(mx * 29 + my * 13);
+    const vn = (x, y, s0) => {
+      const x0 = Math.floor(x), y0 = Math.floor(y), fx = x - x0, fy = y - y0, sx = fx * fx * (3 - 2 * fx), sy = fy * fy * (3 - 2 * fy);
+      const h = (a, b) => hash2(a * 7 + s0 + seed, b * 13 - s0);
+      return (h(x0, y0) * (1 - sx) + h(x0 + 1, y0) * sx) * (1 - sy) + (h(x0, y0 + 1) * (1 - sx) + h(x0 + 1, y0 + 1) * sx) * sy;
+    };
+    const IW = NG * U, cv = Lab.canvas(IW, IW), g = cv.getContext('2d'), img = g.createImageData(IW, IW), d = img.data;
+    const MARSH = winter ? [118, 110, 86] : [88, 102, 62], WETS = [134, 130, 100], SHOAL = [150, 148, 120], WAT = [44, 62, 64];
+    for (let iv = 0; iv < IW; iv++) {
+      const y = iv / U - 0.5;
+      for (let iu = 0; iu < IW; iu++) {
+        const x = iu / U - 0.5, nz = vn(x * 0.9, y * 0.9, 1) * 0.6 + vn(x * 2.3, y * 2.3, 2) * 0.4;
+        const l = at(LB, x, y) + 0.45 * (nz - 0.5), ch = at(CB, x, y) + 0.2 * (nz - 0.5), ol = at(OB, x, y);
+        let r = SHOAL[0], gg = SHOAL[1], b = SHOAL[2], al = 0.45 * smooth(0.22, 0.4, l);
+        let k = smooth(0.48, 0.58, l); r += (WETS[0] - r) * k; gg += (WETS[1] - gg) * k; b += (WETS[2] - b) * k; al += (0.95 - al) * k;
+        k = smooth(0.58, 0.7, l); r += (MARSH[0] - r) * k; gg += (MARSH[1] - gg) * k; b += (MARSH[2] - b) * k;
+        const gr = (hash2(iu + seed, iv * 3) - 0.5) * 10; r += gr; gg += gr; b += gr * 0.7;
+        // channel water: through new land opaque, over the old land not at all, over open sea fading out
+        const cw = smooth(0.26, 0.36, ch) * (1 - smooth(0.3, 0.7, ol));
+        if (cw > 0) { const wa = Math.max(al, 0.55 * cw); r += (WAT[0] - r) * cw; gg += (WAT[1] - gg) * cw; b += (WAT[2] - b) * cw; al = al > 0.5 ? al : wa; }
+        al *= 1 - smooth(0.35, 0.75, ol); // never paint over the existing coast / land
+        const o = (iv * IW + iu) * 4;
+        d[o] = r; d[o + 1] = gg; d[o + 2] = b; d[o + 3] = 255 * clamp(al, 0, 1);
+      }
+    }
+    g.putImageData(img, 0, 0);
+    Dl._img = { key, cv, z: zAt };
+    return cv;
+  }
+  function drawDeltas(c, X, Y, mpx, pc, zAt, rgb, SHAL, winter) {
     for (const Dl of D.deltas || []) {
-      const { mx, my, dx, dy, cu, NG, IV0, land, links, W } = Dl;
+      const { mx, my, dx, dy, cu, NG, IV0 } = Dl;
       const px = -dy, py = dx;
       const cpx = cu * pc;
       if (cpx < 0.35) continue;
-      // fixed sub-cell offset per local cell (≤ 0.3 cell) so neither lobes nor channels look grid-aligned
-      const jx = (u, v) => (hash2(u * 7 + 3, v * 13 + 1) - 0.5) * 0.6, jy = (u, v) => (hash2(u * 11 + 5, v * 3 + 9) - 0.5) * 0.6;
       const BX = (u, v) => mx + dx * (v - IV0) * cu + px * (u - NG / 2) * cu, BY = (u, v) => my + dy * (v - IV0) * cu + py * (u - NG / 2) * cu;
-      const PJ = (u, v) => { const uu = u + jx(u, v), vv = v + jy(u, v); return [X(BX(uu, vv)), Y(BY(uu, vv))]; };
-      // new land of the lobes (beyond the base shoreline) and submerged mouth bars, as overlapping discs
-      for (const [lv, col, rr] of [[1, 'rgba(150,146,112,0.35)', 0.8], [2, 'rgba(86,98,62,0.95)', 0.78]]) {
-        c.fillStyle = col;
-        c.beginPath();
-        for (let v = IV0; v < NG; v++)
-          for (let u = 0; u < NG; u++) {
-            if (land[v * NG + u] !== lv) continue;
-            if (lv === 2 && zAt(BX(u, v), BY(u, v)) > 0.0005) continue; // already land on the drawn relief
-            const [qx, qy] = PJ(u, v), r = Math.max(0.6, cpx * rr);
-            c.moveTo(qx + r, qy); c.arc(qx, qy, r, 0, Math.PI * 2);
-          }
-        c.fill();
-      }
-      // distributary links (share f of the parcels → width W·√f), sandy levees under the water
-      c.lineCap = c.lineJoin = 'round';
-      for (const pass of [0, 1]) {
-        for (let k = 0; k < links.length; k += 5) {
-          const f = links[k + 4], w = Math.max(0.5, W * Math.sqrt(f) * mpx);
-          const a = PJ(links[k], links[k + 1]), b = PJ(links[k + 2], links[k + 3]);
-          c.beginPath(); c.moveTo(a[0], a[1]); c.lineTo(b[0], b[1]);
-          if (pass === 0) { c.strokeStyle = 'rgba(160,150,112,0.5)'; c.lineWidth = w + Math.min(6, 1 + w * 0.6); }
-          else { c.strokeStyle = rgb(SHAL, 0.25 + 0.4 * (1 - f)); c.lineWidth = w; }
-          c.stroke();
-        }
-      }
+      const U = clamp(Math.round(cpx), 2, 10), im = deltaImage(Dl, U, zAt, winter);
+      const o = [X(BX(-0.5, -0.5)), Y(BY(-0.5, -0.5))], eu = [X(BX(0.5, -0.5)) - o[0], Y(BY(0.5, -0.5)) - o[1]], ev = [X(BX(-0.5, 0.5)) - o[0], Y(BY(-0.5, 0.5)) - o[1]];
+      c.save();
+      c.transform(eu[0] / U, eu[1] / U, ev[0] / U, ev[1] / U, o[0], o[1]);
+      c.imageSmoothingEnabled = true;
+      c.drawImage(im, 0, 0);
+      c.restore();
     }
   }
   function* renderAerialGen(FS, app, cv, rx0, ry0, rw, rh, isDetail, sliced) {
@@ -1784,8 +1860,10 @@
             // river corridor & coast landforms: natural levees (light, drier, often settled), back swamps (dark,
             // ponded), terrace benches (cleared flats), coastal dunes (bare sand ridges with wind ripples, marram)
             const lvv = bl(LV), bsv = bl(BS), tev = bl(TE), duv = bl(DU);
-            if (lvv > 0.05) mc(LEVEE[0] * (0.95 + gr * 0.08), LEVEE[1] * (0.95 + gr * 0.08), LEVEE[2], smooth(0.05, 0.6, lvv) * 0.35 * (1 - wS));
-            if (bsv > 0.05 && !winter) mc(BSW[0], BSW[1] + m1 * 10, BSW[2], smooth(0.05, 0.6, bsv) * (0.35 + 0.3 * smooth(0.3, 0.6, m1 + gr * 0.2)));
+            // V3.3.3 (SPEC 5.8 (8)): levees and back swamps TINT the ground colour (relative change) instead of mixing in a
+            // fixed colour, so the vegetation / soil texture underneath stays and the belts have no visible edge
+            if (lvv > 0.05) { const k = smooth(0.05, 0.6, lvv) * (1 - wS) * (0.8 + 0.4 * gr); col[0] *= 1 + 0.13 * k; col[1] *= 1 + 0.1 * k; col[2] *= 1 + 0.03 * k; }
+            if (bsv > 0.05 && !winter) { const k = smooth(0.05, 0.6, bsv) * (0.6 + 0.4 * smooth(0.3, 0.6, m1 + gr * 0.2)); col[0] *= 1 - 0.22 * k; col[1] *= 1 - 0.14 * k; col[2] *= 1 - 0.2 * k; }
             if (tev > 0.05) { const f = 1.06 + 0.04 * Math.sin(px * 0.9 + py * 0.3); col[0] *= 1 + (f - 1) * tev; col[1] *= 1 + (f - 1) * tev; col[2] *= 1 + (f - 1) * tev * 0.6; }
             if (duv > 0.04) {
               const rip = Math.sin(px * 0.8 - py * 0.35 + m1 * 9) * 0.5 + 0.5, veg = smooth(0.45, 0.75, m1 + gr * 0.3) * 0.35;
@@ -1908,8 +1986,12 @@
     // px = √((W·mpx)² + h(W)²), hairline h(W) = 0.25 + 1.35·smoothstep(1, 3.2, log10 W) px (10 m → 0.25 px,
     // ≥ 1.6 km → 1.6 px). The floor depends on the channel width only (not on the zoom or the Strahler order), so thin
     // tributaries are never lifted to one common minimum on zoom and the ranking of widths is the same at every scale.
-    const wpx = (wm) => {
-      const h = 0.25 + 1.35 * smooth(1, 3.2, Math.log10(Math.max(1, wm))), a = wm * mpx;
+    // V3.3.3 (SPEC 5.1): drawn width emphasises the differences in discharge — W_v = W·clamp((W/30 m)^0.6, 0.3, 3)
+    // (a 2× discharge step ≈ 1.46× W becomes ≈ 1.84× drawn), and the hairline floor spans 0.3–2.2 px over W 1 m–1.6 km,
+    // so thin rivers too differ in width and a channel visibly widens below every confluence. Display only.
+    const wpx = (wm0) => {
+      const wm = wm0 * clamp(Math.pow(Math.max(wm0, 0.1) / 30, 0.6), 0.3, 3);
+      const h = 0.3 + 1.9 * smooth(0.3, 3.2, Math.log10(Math.max(1, wm0))), a = wm * mpx;
       return Math.sqrt(a * a + h * h);
     };
     const WATER = [40, 54, 50], ICE = 'rgb(176,194,206)';
@@ -1986,15 +2068,44 @@
         c.strokeStyle = `rgb(${WATER})`; c.lineWidth = Math.max(0.5, dl.W * 0.3 * mpx); c.stroke();
       }
     }
+    // V3.3.3 (SPEC 5.8 (8)): ox-bow lakes as horseshoe crescents, not near-complete rings of constant width painted
+    // over the ground. Of the simulated 300° arc only the middle ≈ 200° is used, the radius wobbles ±12 %, the width
+    // swells from 0.3 W at the cut-off ends to 1 W at the apex, and each lake is partly silted up: stretches where a
+    // hashed noise > 0.66–0.79 (older lakes more) become marsh. A wide 'multiply' rim tints the ground around it
+    // (wet meadow), and the water itself is drawn at α 0.82 so the texture shows through faintly.
     for (const o of D.oxbows) {
-      const w = Math.max(0.5, o.w * mpx);
       if (o.pts.some((q) => zAt(q[0], q[1]) <= 0.0005)) continue; // never over water (sea, lake or lagoon)
-      c.beginPath();
-      o.pts.forEach(([x, y], i) => (i ? c.lineTo(X(x), Y(y)) : c.moveTo(X(x), Y(y))));
-      if (w > 2.5) { c.strokeStyle = 'rgba(70,86,52,0.55)'; c.lineWidth = w + 2.2; c.stroke(); }
-      c.strokeStyle = cold(o.pts[0][0], o.pts[0][1]) ? ICE : 'rgb(30,48,46)';
-      c.lineWidth = w;
-      c.stroke();
+      const P0 = o.pts, nq = P0.length, cx0 = P0.reduce((a, q) => a + q[0], 0) / nq, cy0 = P0.reduce((a, q) => a + q[1], 0) / nq;
+      const hs = hash2(Math.round(cx0 * 17), Math.round(cy0 * 17)), age = 0.25 + 0.5 * hs;
+      const q0 = Math.round(nq * 0.17), q1 = nq - 1 - Math.round(nq * 0.17), M = 40, L = [], Rr = [], wl = [];
+      const w0 = Math.max(0.6, wpx(o.w));
+      for (let k = 0; k <= M; k++) {
+        const t = k / M, fq = q0 + (q1 - q0) * t, i0 = Math.floor(fq), i1 = Math.min(nq - 1, i0 + 1), fr = fq - i0;
+        let x = P0[i0][0] + (P0[i1][0] - P0[i0][0]) * fr, y = P0[i0][1] + (P0[i1][1] - P0[i0][1]) * fr;
+        const wob = 1 + 0.12 * Math.sin(t * 7.1 + hs * 9) * Math.sin(t * 3.3 + hs * 5);
+        x = cx0 + (x - cx0) * wob; y = cy0 + (y - cy0) * wob;
+        L.push([X(x), Y(y)]);
+        wl.push(w0 * (0.3 + 0.7 * Math.sin(Math.PI * t)));
+      }
+      for (let k = 0; k <= M; k++) {
+        const a = L[Math.max(0, k - 1)], b = L[Math.min(M, k + 1)], tx = b[0] - a[0], ty = b[1] - a[1], tl = Math.hypot(tx, ty) || 1;
+        Rr.push([-ty / tl * wl[k] / 2, tx / tl * wl[k] / 2]);
+      }
+      c.save();
+      c.globalCompositeOperation = 'multiply';
+      c.beginPath(); L.forEach((q, k) => (k ? c.lineTo(q[0], q[1]) : c.moveTo(q[0], q[1])));
+      c.strokeStyle = 'rgba(168,186,142,0.55)'; c.lineWidth = w0 * 2.6 + 1.5; c.lineCap = 'round'; c.stroke();
+      c.restore();
+      const ice = cold(cx0, cy0), wcol = ice ? [176, 194, 206] : [34, 50, 48], mcol = winter ? [112, 104, 80] : [56, 72, 44];
+      for (let k = 0; k < M; k++) {
+        const t = (k + 0.5) / M, n = hash2(Math.round(t * 6 + hs * 40), Math.round(hs * 97)) * 0.6 + hash2(Math.round(t * 15 + hs * 13), 3) * 0.4;
+        const silt = smooth(0.66 - 0.18 * age, 0.82 - 0.18 * age, n) * (ice ? 0 : 1);
+        const col = wcol.map((v, j) => v + (mcol[j] - v) * silt);
+        const a = L[k], b = L[k + 1], ra = Rr[k], rb = Rr[k + 1];
+        c.beginPath(); c.moveTo(a[0] + ra[0], a[1] + ra[1]); c.lineTo(b[0] + rb[0], b[1] + rb[1]); c.lineTo(b[0] - rb[0], b[1] - rb[1]); c.lineTo(a[0] - ra[0], a[1] - ra[1]); c.closePath();
+        c.fillStyle = `rgba(${col[0] | 0},${col[1] | 0},${col[2] | 0},${(0.82 - 0.25 * silt).toFixed(2)})`;
+        c.fill();
+      }
     }
     const runs = denseRuns(riverRuns(FS, zAt, rx0, ry0, rw, rh), clamp(3 / pc, 0.04, 0.5));
     const slopeAt = (x, y) => S.samp(D.SL, GW, GH, x, y) * D.kz;
@@ -2115,9 +2226,15 @@
     const sandL = Lab.canvas(MW, MH), sg = sandL.getContext('2d');
     sg.lineCap = sg.lineJoin = 'round';
     const blurR = clamp(0.035 * pc, 0.8, 3), hasF = typeof sg.filter === 'string';
-    const softSand = () => {
+    // V3.3.3 (SPEC 5.8 (8)): the soft layers are blended INTO the ground instead of painted over it —
+    //   pass 0 (floodplain / wet valley) and pass 1 (riparian fringe): blur ×3 / ×1.5, 'multiply' at 0.85 (they tint and
+    //   darken the vegetation texture underneath, which stays visible);
+    //   pass 3 (sand / gravel bars, gravel margins): 'overlay' at 0.9 (lightens the ground keeping its texture) plus
+    //   a 0.35 normal-blend wash of the sand colour.
+    const softSand = (pass) => {
       const tmp = Lab.canvas(MW, MH), tg = tmp.getContext('2d');
-      if (hasF) { tg.filter = `blur(${blurR.toFixed(2)}px)`; tg.drawImage(sandL, 0, 0); tg.filter = 'none'; }
+      const bR = blurR * (pass === 0 ? 3 : pass === 1 ? 1.5 : 1);
+      if (hasF) { tg.filter = `blur(${bR.toFixed(2)}px)`; tg.drawImage(sandL, 0, 0); tg.filter = 'none'; }
       else {
         const sm = Lab.canvas(Math.max(2, MW >> 1), Math.max(2, MH >> 1)), smg = sm.getContext('2d');
         smg.imageSmoothingEnabled = true; smg.drawImage(sandL, 0, 0, sm.width, sm.height);
@@ -2126,10 +2243,15 @@
       tg.globalCompositeOperation = 'destination-in';
       tg.fillStyle = tg.createPattern(grainTile(), 'repeat');
       tg.fillRect(0, 0, MW, MH);
-      c.save(); c.globalAlpha = 0.85; c.drawImage(tmp, 0, 0); c.restore();
+      c.save();
+      if (pass === 3) {
+        c.globalCompositeOperation = 'overlay'; c.globalAlpha = 0.9; c.drawImage(tmp, 0, 0);
+        c.globalCompositeOperation = 'source-over'; c.globalAlpha = 0.35; c.drawImage(tmp, 0, 0);
+      } else { c.globalCompositeOperation = 'multiply'; c.globalAlpha = 0.85; c.drawImage(tmp, 0, 0); }
+      c.restore();
     };
     for (const pass of [0, 1, 2, 3, 4]) {
-      const soft = pass === 1 || pass === 3, g = soft ? sg : c;
+      const soft = pass === 0 || pass === 1 || pass === 3, g = soft ? sg : c;
       if (soft) sg.clearRect(0, 0, MW, MH);
       for (const run of runs) {
         const p = run.pts, n = p.length;
@@ -2147,7 +2269,7 @@
           // wet-valley band instead of a full channel for small tributaries at wide scale
           g.beginPath();
           p.forEach((q, i) => (i ? g.lineTo(X(q[0]), Y(q[1])) : g.moveTo(X(q[0]), Y(q[1]))));
-          g.strokeStyle = 'rgba(26,40,26,0.22)'; g.lineWidth = 2.2; g.stroke();
+          g.strokeStyle = 'rgba(150,170,130,0.5)'; g.lineWidth = 2.2; g.stroke();
           continue;
         }
         for (let i = 1; i < n; i++) {
@@ -2164,7 +2286,7 @@
             const sl = slopeAt(p[i][0], p[i][1]);
             const fp = p[i][2] * mpx * (2 + 9 * smooth(0.02, 0.002, sl));
             if (fp < 3 || minor && wide) continue;
-            g.strokeStyle = 'rgba(74,86,58,0.15)'; // back swamp / damp meadow
+            g.strokeStyle = 'rgba(176,192,150,0.35)'; // back swamp / damp meadow (multiplied: a damp, darker green tint)
             g.lineWidth = fp;
           } else if (pass === 1) {
             // V3.3.2 (SPEC 5.1 (6)): riparian fringe instead of a continuous sand band / dark halo. Seen from above a
@@ -2176,11 +2298,10 @@
             if (winter && cold(q[0], q[1])) continue;
             const arid = smooth(0.6, 0.15, S.samp(D.AI, GW, GH, q[0], q[1]));
             const rip = Math.max(0.9, 30 * mpx);
-            if (grav > 0.5 && w > 3) { g.strokeStyle = 'rgba(132,130,120,0.55)'; g.lineWidth = w + Math.min(4, 0.8 + w * 0.08); }
-            else {
-              g.strokeStyle = winter ? `rgba(74,66,50,${(0.3 + 0.2 * arid).toFixed(2)})` : `rgba(${(34 + 10 * arid) | 0},${(54 + 8 * arid) | 0},28,${(0.32 + 0.38 * arid).toFixed(2)})`;
-              g.lineWidth = w + 2 * rip;
-            }
+            if (grav > 0.5 && w > 3) continue; // (steep reaches: a gravel margin, drawn with the bars in pass 3)
+            // multiplied: a darker, greener tint of whatever grows there (gallery forest), stronger in dry land
+            g.strokeStyle = winter ? `rgba(206,198,182,${(0.35 + 0.25 * arid).toFixed(2)})` : `rgba(${(196 - 40 * arid) | 0},${(210 - 30 * arid) | 0},${(178 - 50 * arid) | 0},${(0.4 + 0.4 * arid).toFixed(2)})`;
+            g.lineWidth = w + 2 * rip;
           } else if (pass === 2) {
             // channel water, blending toward the colour of the coastal shallows over the last stretch
             const t = run.mix ? run.mix[i] : 0;
@@ -2188,6 +2309,11 @@
             g.globalAlpha = wide && minor ? 0.6 : 1;
             g.lineWidth = w; // V3.3.1: the same width rule at every scale (alpha 0.6 generalises small tributaries)
           } else if (pass === 3) {
+            // V3.3.3: gravel margin of steep reaches (moved here from pass 1, blended like the bars)
+            if (w > 3 && smooth(0.006, 0.03, slopeAt(p[i][0], p[i][1])) > 0.5 && !(winter && cold(p[i][0], p[i][1]))) {
+              g.strokeStyle = 'rgba(150,146,132,0.7)'; g.lineWidth = w + Math.min(4, 0.8 + w * 0.08);
+              g.beginPath(); g.moveTo(ax, ay); g.lineTo(bx, by); g.stroke();
+            }
             // sand / gravel bars on alternating sides where wide (point-bar spacing ≈ 6 W)
             if (w < 6 || winter && cold(p[i][0], p[i][1])) continue;
             const L = Math.hypot(bx - ax, by - ay);
@@ -2252,11 +2378,11 @@
           g.globalAlpha = 1;
         }
       }
-      if (soft) softSand();
+      if (soft) softSand(pass);
     }
     // braided reaches (Murray–Paola cells) and delta distributary networks (DeltaRCM), drawn in their local frames
     drawBraids(c, X, Y, mpx, pc, cold, winter);
-    drawDeltas(c, X, Y, mpx, pc, zAt, rgb, SHAL);
+    drawDeltas(c, X, Y, mpx, pc, zAt, rgb, SHAL, winter);
     if (FS.streams) {
       for (const r of FS.streams) {
         // detail tributaries: clipped at the coast as well
@@ -2264,12 +2390,15 @@
         // so a tributary widens downstream instead of carrying its junction width up to the source
         let end = r.length;
         for (let i = 0; i < r.length; i++) if (zAt(r[i][0], r[i][1]) <= 0) { end = i; break; }
-        c.strokeStyle = cold(r[0][0], r[0][1]) ? 'rgba(176,194,206,0.8)' : 'rgba(20,36,42,0.82)';
+        const ice = cold(r[0][0], r[0][1]);
         for (let i0 = 0; i0 < end - 1; i0 += 5) {
           const i1 = Math.min(end - 1, i0 + 5);
           c.beginPath(); c.moveTo(X(r[i0][0]), Y(r[i0][1]));
           for (let i = i0 + 1; i <= i1; i++) c.lineTo(X(r[i][0]), Y(r[i][1]));
-          c.lineWidth = wpx(r[(i0 + i1) >> 1][2]);
+          const qm = r[(i0 + i1) >> 1];
+          c.lineWidth = wpx(qm[2]);
+          // V3.3.3: the same river colour as the main channels (was a fixed navy)
+          if (ice) c.strokeStyle = 'rgba(176,194,206,0.8)'; else { const rc = riverCol(qm); c.strokeStyle = `rgba(${rc[0] | 0},${rc[1] | 0},${rc[2] | 0},0.9)`; }
           c.stroke();
         }
       }
@@ -3752,7 +3881,7 @@
     hexInfo = { cols, rows, totW, totH, HT, TY, S3, clear: st.seaClear };
     tagVer = -1;
     if (st.seaClear) buildClearSea(cols, rows, hv, HT, TY, data, nb);
-    sysEl.innerHTML = `<b>TERRAIN ANALYSIS OS</b> &nbsp;v3.3.2<br>SECTOR ${D.seed.toString(16).toUpperCase().padStart(8, '0')} · HEX ${cols}×${rows} · ${D.Lx} KM<br>ELEV MODEL PLATES+ISOSTASY+DINF+DELTARCM · LAT ${Math.abs(D.phiC).toFixed(1)}${D.phiC >= 0 ? 'N' : 'S'}<br>MONTH ${mi() < 12 ? String(mi() + 1).padStart(2, '0') : 'ANNUAL'} · SNOW CELLS MARKED · SEA ${st.seaClear ? 'CLEAR DIORAMA' : 'BATHYMETRY'}<br>MMB / SHIFT+DRAG: PAN FOCUS`;
+    sysEl.innerHTML = `<b>TERRAIN ANALYSIS OS</b> &nbsp;v3.3.3<br>SECTOR ${D.seed.toString(16).toUpperCase().padStart(8, '0')} · HEX ${cols}×${rows} · ${D.Lx} KM<br>ELEV MODEL PLATES+ISOSTASY+DINF+DELTARCM · LAT ${Math.abs(D.phiC).toFixed(1)}${D.phiC >= 0 ? 'N' : 'S'}<br>MONTH ${mi() < 12 ? String(mi() + 1).padStart(2, '0') : 'ANNUAL'} · SNOW CELLS MARKED · SEA ${st.seaClear ? 'CLEAR DIORAMA' : 'BATHYMETRY'}<br>MMB / SHIFT+DRAG: PAN FOCUS`;
   }
   // V3.1 clear sea: opaque columns (land / lakes / rivers / sea floor) from the common base, + transparent water columns
   function buildClearSea(cols, rows, hv, HT, TY, data, nb) {
