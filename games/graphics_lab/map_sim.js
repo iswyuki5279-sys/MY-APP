@@ -2342,10 +2342,23 @@
     for (let i = 0; i < N; i++) land0[i] = H[i] > 0 ? 1 : 0;
     const F = pfFill(H, GW, GH, outletsOf(H), 1e-6);
     const lake = new Uint8Array(N), zl = new Float32Array(N); // zl: lake water surface (spill level), H units
+    // V3.3 lake slots (SPEC 5.8): 1 = general lakes (≤ 8, area ≤ 8 % / 6 % of the land, depth ≤ 150 m),
+    // 2 = glacial kettle lakes inside the kettle-field domain (≤ 80, 1–14 cells, deeper than 8 m),
+    // 3 = special structural lakes — impact-crater ring trough and rift lake chains (≤ 6, depth ≤ 450 m)
+    const slot = new Uint8Array(N), capD = new Float32Array(N);
     {
+      const kz = D.featGlacDep, lm = D.featLandmark, rf = D.featRift;
+      const isK = (i) => !!kz && kz[i] === 3, isS = (i) => (!!lm && lm[i] === 1) || (!!rf && rf[i] > 0);
       const cand = new Uint8Array(N);
-      for (let i = 0; i < N; i++) if (land0[i] && F[i] - H[i] > 0.008) cand[i] = 1;
-      const seen = new Uint8Array(N), comps = [];
+      let landN = 0;
+      for (let i = 0; i < N; i++) {
+        if (!land0[i]) continue;
+        landN++;
+        const dF = F[i] - H[i];
+        if (dF > 0.008 || (isK(i) && dF > 0.002)) cand[i] = 1;
+      }
+      const seen = new Uint8Array(N), comps = [], basins = [];
+      D._basins = basins;
       const minC = clamp(Math.round(1.5 / area), 6, 40);
       for (let i = 0; i < N; i++) {
         if (!cand[i] || seen[i]) continue;
@@ -2353,24 +2366,41 @@
         seen[i] = 1;
         for (let h = 0; h < comp.length; h++)
           for (const o of NB8) { const j = comp[h] + o; if (inb(comp[h], j) && cand[j] && !seen[j]) { seen[j] = 1; comp.push(j); } }
-        if (comp.length >= minC) comps.push(comp);
+        let nk = 0, ns = 0;
+        for (const j of comp) { if (isK(j)) nk++; if (isS(j)) ns++; }
+        comp.slot = ns >= Math.max(3, 0.5 * comp.length) ? 3 : nk >= 0.6 * comp.length ? 2 : 1;
+        if (comp.slot === 1 && comp.length < minC) { basins.push({ comp, keep: 0 }); continue; }
+        comps.push(comp);
       }
       comps.sort((a, b) => b.length - a.length);
-      for (const comp of comps.slice(0, 8)) {
+      const big = D.type === 'continent' || D.type === 'coast';
+      const maxCells = Math.max(minC, Math.round((big ? 0.08 : 0.06) * landN));
+      const take = { 1: 8, 2: 80, 3: 6 }, used = { 1: 0, 2: 0, 3: 0 };
+      for (const comp of comps) {
+        const sl = comp.slot;
+        if (used[sl] >= take[sl]) { basins.push({ comp, keep: 0 }); continue; }
+        used[sl]++;
         let p = 0, e = 0;
         for (const j of comp) { p += D.Pann[j]; e += PET[j]; }
         const ai = p / Math.max(1, e), salt = ai < 0.3; // endorheic & arid → salt pan
         // water balance of a closed basin: the lake grows only until evaporation from its surface balances the
         // inflow, so in dry climates it covers just the lowest part of the depression (the rest is a dry flat)
-        const keep = Math.max(minC, Math.round(comp.length * clamp(1.3 * ai - 0.15, 0.08, 1)));
+        let keep = Math.max(sl === 1 ? minC : 1, Math.round(comp.length * clamp(1.3 * ai - 0.15, 0.08, 1)));
+        // size caps: a general lake larger than its area cap stands at a lower level, as if its outlet had cut down
+        // (the drowned rest of the depression becomes a dry basin floor); a kettle lake fills at most 14 cells
+        if (sl !== 2) keep = Math.min(keep, maxCells);
+        if (sl === 2) keep = Math.min(keep, 14);
         if (keep < comp.length) comp.sort((a, b) => H[a] - H[b]);
         // water surface z_lake: the spill point (Priority-Flood level F of the depression) for an overflowing lake;
-        // a closed-basin lake that fills only part of its depression stands at the level of its highest wet cell
+        // a lake that fills only part of its depression stands at the level of its highest wet cell
         let zs = 0;
         if (keep >= comp.length) { for (const j of comp) zs = Math.max(zs, F[j]); }
         else for (let k = 0; k < keep; k++) zs = Math.max(zs, H[comp[k]] + 0.0008);
-        for (let k = 0; k < Math.min(keep, comp.length); k++) { lake[comp[k]] = salt ? 2 : 1; zl[comp[k]] = zs; }
+        const cap = sl === 3 ? 0.1125 : 0.0375; // 450 m / 150 m
+        for (let k = 0; k < Math.min(keep, comp.length); k++) { const j = comp[k]; lake[j] = salt ? 2 : 1; zl[j] = zs; slot[j] = sl; capD[j] = cap; }
+        basins.push({ comp, keep });
       }
+      D.lakeSlots = used;
     }
     for (let i = 0; i < N; i++) if (D.lagoon[i]) lake[i] = 3;
     const Dn = dinf(F, GW, GH, (i) => land0[i] === 1);
@@ -2409,9 +2439,9 @@
     for (let i = 0; i < N; i++) {
       if (!lake[i]) continue;
       if (lake[i] === 3) { H[i] = Math.min(H[i], -0.002); zl[i] = 0; continue; } // lagoons: sea level
-      H[i] = -clamp(zl[i] - H[i], 0.0008, 0.075);
+      H[i] = -clamp(zl[i] - H[i], 0.0008, capD[i] || 0.0375);
     }
-    D.zl = zl;
+    D.zl = zl; D.lakeSlot = slot;
     const land = new Uint8Array(N);
     for (let i = 0; i < N; i++) land[i] = H[i] > 0 ? 1 : 0;
     D.land = land;
@@ -2497,6 +2527,37 @@
     D.braids = braidPlains(D, axes);
     const rivers = axes.map((r) => meander(D, r, mrng, oxbows));
     D.oxbows = oxbows.filter((o) => { const j = Math.round(o.pts[9][1]) * GW + Math.round(o.pts[9][0]); return j >= 0 && j < N && land[j]; });
+    // V3.3: an ox-bow lake lies on the floodplain, clear of the active channel — every point must be farther than
+    // 1.45·W from the centre line of the nearest channel point (W of that point); others would touch the river ribbon
+    {
+      const bk = new Map(), m2c = 1 / (km * 1000);
+      for (const r of rivers) for (const p of r) { const kk = Math.floor(p[1]) * GW + Math.floor(p[0]); let b = bk.get(kk); if (!b) bk.set(kk, (b = [])); b.push(p); }
+      let wmax = 0;
+      for (const r of rivers) for (const p of r) if (p[2] > wmax) wmax = p[2];
+      const R = Math.ceil(1.45 * wmax * m2c + 1);
+      const clear = (x, y, ow) => {
+        const cx = Math.floor(x), cy = Math.floor(y);
+        for (let yy = cy - R; yy <= cy + R; yy++)
+          for (let xx = cx - R; xx <= cx + R; xx++) {
+            const b = bk.get(yy * GW + xx);
+            if (b) for (const p of b) if (Math.hypot(p[0] - x, p[1] - y) <= (1.45 * p[2] + 0.5 * ow) * m2c) return false;
+          }
+        return true;
+      };
+      // the arms of a cut-off loop reach back to the neck of its channel: keep the longest clear stretch of the arc
+      // (≥ 7 of its 19 points) as the ox-bow lake, drop the loop if none is left
+      const kept = [];
+      for (const o of D.oxbows) {
+        let best = null, cur = [];
+        for (const q of o.pts) {
+          if (clear(q[0], q[1], o.w)) cur.push(q);
+          else { if (!best || cur.length > best.length) best = cur; cur = []; }
+        }
+        if (!best || cur.length > best.length) best = cur;
+        if (best.length >= 7) kept.push({ pts: best, w: o.w });
+      }
+      D.oxbows = kept;
+    }
     riverCorridors(D, rivers, land, lake);
     deltaPlains(D, rivers, land, lake);
     D.deltas = deltaRCM(D, rivers);
@@ -2569,6 +2630,266 @@
     for (let i = 0; i < N; i++) if (D.backDune[i]) { D.WET[i] = Math.max(D.WET[i], 0.6); D.S[i] = Math.max(D.S[i], 400); }
     D.terF = blur(Float32Array.from(D.fp, (v) => (v === 3 ? 1 : 0)), GW, GH, 1, 1);
     D.bswF = blur(Float32Array.from(D.fp, (v, i) => (v === 4 || D.backDune[i] ? 1 : 0)), GW, GH, 1, 1);
+    hydroForms(D, ord);
+  }
+  // V3.3 (SPEC 3.9) hydrological & coastal landforms on the finished L3 relief and drainage:
+  //   ① coral reefs — fringing / barrier reef / atoll (Darwin 1842; Kleypas et al. 1999)
+  //   ② barrier islands and tombolos, ③ tidal flats and creek networks (Woodroffe 2002)
+  //   ④ playas and wadi networks (Shaw & Thomas 1997), ⑤ outwash plains / sandar (Maizels 1997)
+  //   ⑥ inland deltas and wide swamps (McCarthy 1993)
+  // They change only sea-floor depths (reef flats, atoll lagoons) and the wetness / soil water of inland deltas — never
+  // the land / lake cells, the drainage (rec, acc) or the traced rivers, so the river network stays exactly as it was.
+  function hydroForms(D, ord) {
+    const { H, land, lake, km } = D, rec = D.rec, area = km * km;
+    const rg = Lab.RNG((D.seed ^ 0x6a09e667) >>> 0), nz = Lab.Noise(D.seed + 3701), zU = (m) => m / ZU;
+    const featReef = new Uint8Array(N), featCoast = new Uint8Array(N), featArid2 = new Uint8Array(N);
+    const reefF = new Float32Array(N), rlagF = new Float32Array(N), barF = new Float32Array(N), tidF = new Float32Array(N);
+    const playF = new Float32Array(N);
+    let owF = new Float32Array(N), idF = new Float32Array(N);
+    const sea = new Uint8Array(N);
+    for (let i = 0; i < N; i++) sea[i] = !land[i] && !lake[i] ? 1 : 0;
+    const WDs = Lab.distField(land, GW, GH), LDs = Lab.distField(sea, GW, GH); // cells to land / to the sea
+    const aiOf = (i) => D.Pann[i] / Math.max(1, D.PET[i]);
+    const phiOf = (i) => Math.abs(latAt(D, (i / GW) | 0));
+    const z = (i) => H[i] * ZU, slp = (i) => D.SL[i] * D.kz;
+    const mouthM = new Uint8Array(N);
+    for (const m of D.mouths) if (m.j >= 0 && m.j < N) mouthM[m.j] = 1;
+    const DM = Lab.distField(mouthM, GW, GH);
+    // ③ tidal flats (40 % of maps): sheltered (wave exposure < 0.28), shallow (> −20 m) water next to gentle low coasts,
+    // bay heads and river mouths; the dendritic creek network is drawn by L6 from the mask
+    if (rg() < 0.4) {
+      const dt = clamp(4 / km, 1, 6), ph = rg() * 100;
+      for (let i = 0; i < N; i++) {
+        if (!sea[i] || WDs[i] > dt || z(i) < -20 || D.expo[i] >= 0.28) continue;
+        const x = i % GW, y = (i / GW) | 0, p = nz.n2((x * km) / 60 + ph, (y * km) / 60);
+        const w = smooth(dt, 0.4 * dt, WDs[i]) * smooth(-20, -6, z(i)) * smooth(0.28, 0.16, D.expo[i]) * smooth(-0.35, 0.05, p);
+        if (w <= 0.05) continue;
+        tidF[i] = w;
+        if (w > 0.4) featCoast[i] = 3;
+      }
+    }
+    // ① coral reefs: |φ| ≤ 28°, 0–55 m deep, ΔT_sea ≥ −1.2 °C and annual upwelling < 0.2 (no cold upwelling), away from muddy river mouths
+    const cI = (i) => Math.min(CH - 1, (((i / GW) | 0) / CF) | 0) * CW + Math.min(CW - 1, ((i % GW) / CF) | 0); // climate-grid cell
+    const dTc = (i) => D.dTsea[cI(i)];
+    const warm = (i) => phiOf(i) <= 28 && dTc(i) >= -1.2 && D.upw[cI(i)] < 0.2 && DM[i] * km > Math.max(15, 2 * km) && tidF[i] < 0.3;
+    {
+      const wf = Math.max(0.75, 1.2 / km), ph = rg() * 100; // fringing reef width (cells)
+      D.reefWf = wf; D.reefDb = 0; D.reefWb = 0; D.atolls = [];
+      for (let i = 0; i < N; i++) {
+        if (!sea[i] || WDs[i] > wf || z(i) < -55 || !warm(i)) continue;
+        const x = i % GW, y = (i / GW) | 0;
+        if (nz.n2((x * km) / 35 + ph, (y * km) / 35 - ph) < -0.25) continue; // patchy along the coast
+        featReef[i] = 1; reefF[i] = 1;
+        // reef flat: the sea floor rises to −6 m, but not in the cells next to the shore — the 0 m coastline must not move
+        // (and the zoom grid's sub-cell relief must not turn reef into land); the bright flat itself is drawn by L6
+        if (WDs[i] > 1.5) H[i] = Math.max(H[i], zU(-6));
+      }
+      // barrier reef (40 % of maps with a warm shelf): a reef line db offshore with a lagoon behind it
+      if (rg() < 0.4) {
+        const db = clamp(12 / km, 1.5, 6), wb = Math.max(0.35, 0.8 / km);
+        D.reefDb = db; D.reefWb = wb;
+        for (let i = 0; i < N; i++) {
+          if (!sea[i] || WDs[i] > db + wb || !warm(i) || z(i) < -70) continue;
+          const x = i % GW, y = (i / GW) | 0;
+          if (nz.n2((x * km) / 80 + 9.1, (y * km) / 80) < -0.1) continue;
+          if (Math.abs(WDs[i] - db) < wb) { featReef[i] = 2; reefF[i] = 1; if (WDs[i] > 1.5) H[i] = Math.max(H[i], zU(-6)); }
+          else if (WDs[i] < db - wb && !featReef[i]) { rlagF[i] = Math.max(rlagF[i], 0.7); featReef[i] = 2; if (WDs[i] > 1.5) H[i] = Math.max(H[i], zU(-35)); }
+        }
+      }
+      // atolls on drowned seamount / guyot summits 40–180 m deep (35 % each, Darwin's subsidence sequence)
+      const sf = D.featSeafloor;
+      if (sf)
+        for (let y = 1; y < GH - 1; y++)
+          for (let x = 1; x < GW - 1; x++) {
+            const i = y * GW + x;
+            if ((sf[i] !== 1 && sf[i] !== 2) || z(i) < -180 || z(i) > -40 || !warm(i) || WDs[i] * km < 30) continue;
+            let top = true;
+            for (const o of NB8) if (H[i + o] > H[i]) top = false;
+            if (!top || rg() >= 0.35) continue;
+            const Ra = clamp(rg.range(4, 18) / km, 1.2, 12), wr = Math.max(0.45, 0.8 / km), dl = zU(-rg.range(20, 60));
+            D.atolls.push({ x, y, Ra, wr: Math.max(0.04, 0.6 / km), ph: rg() * 100 }); // (drawn analytically by L6: crisp ring at any zoom)
+            for (let yy = Math.max(0, Math.floor(y - Ra - 2)); yy <= Math.min(GH - 1, Math.ceil(y + Ra + 2)); yy++)
+              for (let xx = Math.max(0, Math.floor(x - Ra - 2)); xx <= Math.min(GW - 1, Math.ceil(x + Ra + 2)); xx++) {
+                const j = yy * GW + xx, r = Math.hypot(xx - x, yy - y);
+                if (!sea[j] || r > Ra + wr) continue;
+                featReef[j] = 3;
+                if (Math.abs(r - Ra) < wr) { reefF[j] = 1; H[j] = zU(-6); } // reef rim (motu islets drawn by L6)
+                else { rlagF[j] = 1; H[j] = Math.max(H[j], dl); } // lagoon
+                H[j] = Math.min(H[j], zU(-6)); // the atoll stays water (no new land cells, also on the zoom grid)
+              }
+          }
+    }
+    // ② barrier islands (35 % of maps): a chain of sand islands db offshore, parallel to a gentle, wave-exposed coast,
+    // with tidal inlets (L6 draws the strip from the distance to land, so it stays continuous at every zoom)
+    D.barD0 = clamp(3 / km, 0.55, 2.2); D.barW = Math.max(0.06, 0.45 / km);
+    // landmasses (8-connected) — barrier islands front the low, gentle coastal plain of a large landmass (not rocky
+    // islets or glaciated coasts); the same labels find the small islands of tombolos
+    const lab = new Int32Array(N).fill(-1), sizes = [];
+    for (let i = 0; i < N; i++) {
+      if (!land[i] || lab[i] >= 0) continue;
+      const id = sizes.length, st = [i];
+      lab[i] = id;
+      let n = 0;
+      while (st.length) { const j = st.pop(); n++; for (const o of NB8) { const q = j + o; if (inb(j, q) && land[q] && lab[q] < 0) { lab[q] = id; st.push(q); } } }
+      sizes.push(n);
+    }
+    if (rg() < 0.35) {
+      const landN = sizes.reduce((a, b) => a + b, 0), plain = new Uint8Array(N), rough = new Uint8Array(N);
+      for (let i = 0; i < N; i++) {
+        if (!land[i]) continue;
+        const ok = sizes[lab[i]] >= 0.05 * landN && z(i) < 40 && slp(i) < 0.02 && !(D.featGlac && D.featGlac[i] > 0.3);
+        if (ok) plain[i] = 1; else rough[i] = 1;
+      }
+      const DP = Lab.distField(plain, GW, GH), DR = Lab.distField(rough, GW, GH); // nearest gentle / other coast
+      const cand = [];
+      for (let i = 0; i < N; i++) if (sea[i] && WDs[i] <= D.barD0 + 0.5 && z(i) > -25 && D.expo[i] > 0.25 && !featReef[i] && DP[i] + 0.5 < DR[i]) cand.push(i);
+      if (cand.length) {
+        const c = cand[rg.int(0, cand.length - 1)], cx = c % GW, cy = (c / GW) | 0, Rd = clamp((0.12 * D.Lx) / km, 8, 120);
+        for (let y = Math.max(0, Math.floor(cy - Rd)); y <= Math.min(GH - 1, Math.ceil(cy + Rd)); y++)
+          for (let x = Math.max(0, Math.floor(cx - Rd)); x <= Math.min(GW - 1, Math.ceil(cx + Rd)); x++) {
+            const i = y * GW + x, r = Math.hypot(x - cx, y - cy) / Rd;
+            if (r >= 1 || !sea[i] || WDs[i] > D.barD0 + 1.2 || z(i) < -30 || featReef[i]) continue;
+            barF[i] = smooth(1, 0.7, r) * smooth(0, 1.5, DR[i] - DP[i]); // fades out where rough coast is as near
+            if (barF[i] <= 0) continue;
+            if (Math.abs(WDs[i] - D.barD0) < 0.75 && barF[i] > 0.3) featCoast[i] = 1;
+          }
+      }
+    }
+    // tombolos: a sand bar joins a small island to the mainland across shallow (< 25 m) water (35 % each, ≤ 6)
+    D.tombolos = [];
+    {
+      const big = Math.max(...sizes, 0), dmax = Math.max(1.5, 5 / km), done = new Uint8Array(sizes.length);
+      for (let i = 0; i < N && D.tombolos.length < 6; i++) {
+        const id = lab[i];
+        if (id < 0 || done[id] || sizes[id] > Math.max(3, 0.01 * big) || sizes[id] >= big) continue;
+        done[id] = 1;
+        if (rg() >= 0.35) continue;
+        // nearest cell of a larger landmass from this island cell
+        const x = i % GW, y = (i / GW) | 0, R = Math.ceil(dmax);
+        let best = null, bd = 1e9;
+        for (let yy = Math.max(0, y - R); yy <= Math.min(GH - 1, y + R); yy++)
+          for (let xx = Math.max(0, x - R); xx <= Math.min(GW - 1, x + R); xx++) {
+            const j = yy * GW + xx, d = Math.hypot(xx - x, yy - y);
+            if (lab[j] >= 0 && lab[j] !== id && sizes[lab[j]] > 4 * sizes[id] && d < bd && d <= dmax) { bd = d; best = [xx, yy]; }
+          }
+        if (!best) continue;
+        let ok = true;
+        const ns = Math.max(2, Math.ceil(bd * 3));
+        for (let k = 1; k < ns; k++) {
+          const q = Math.round(y + ((best[1] - y) * k) / ns) * GW + Math.round(x + ((best[0] - x) * k) / ns);
+          if (sea[q] && z(q) < -25) ok = false;
+        }
+        if (!ok) continue;
+        D.tombolos.push({ x0: x, y0: y, x1: best[0], y1: best[1], w: rg.range(250, 900) });
+        for (let k = 0; k <= ns; k++) {
+          const q = Math.round(y + ((best[1] - y) * k) / ns) * GW + Math.round(x + ((best[0] - x) * k) / ns);
+          if (sea[q]) featCoast[q] = 2;
+        }
+      }
+    }
+    // ④ playas (45 % of maps): the dry floor of arid closed basins (AI < 0.18, |φ| ≤ 50°) — the part of the depression the water
+    // balance leaves dry, with a salt crust; wadis: the dry, dendritic valleys draining towards them
+    let anyPlaya = false;
+    const playaMap = rg() < 0.45;
+    for (const b of playaMap ? D._basins || [] : []) {
+      let p = 0, e = 0;
+      for (const j of b.comp) { p += D.Pann[j]; e += D.PET[j]; }
+      if (p / Math.max(1, e) >= 0.18 || phiOf(b.comp[0]) > 50) continue;
+      for (const j of b.comp) if (land[j] && !lake[j]) { featArid2[j] = 1; playF[j] = 1; anyPlaya = true; }
+    }
+    delete D._basins;
+    D.wadis = [];
+    if (anyPlaya) {
+      const reach = new Uint8Array(N), wad = new Uint8Array(N);
+      for (let q = 0; q < ord.length; q++) { const i = ord[q]; reach[i] = featArid2[i] === 1 || lake[i] === 2 || (rec[i] >= 0 && reach[rec[i]]) ? 1 : 0; }
+      const Aw = Math.max(6 * area, 150);
+      for (let i = 0; i < N; i++) if (reach[i] && land[i] && !lake[i] && !featArid2[i] && !D.RV[i] && D.A[i] >= Aw && aiOf(i) < 0.25) wad[i] = 1;
+      const up = new Uint8Array(N);
+      for (let i = 0; i < N; i++) if (wad[i] && rec[i] >= 0 && wad[rec[i]]) up[rec[i]] = 1;
+      const heads = [];
+      for (let i = 0; i < N; i++) if (wad[i] && !up[i]) heads.push(i);
+      heads.sort((a, b) => H[b] - H[a]);
+      const own = new Uint8Array(N), lines = [];
+      for (const h of heads) {
+        const pts = [];
+        let c = h, g = 0;
+        while (c >= 0 && g++ < 2000) {
+          const W = clamp(6 * Math.pow(D.A[c], 0.3), 10, 400);
+          pts.push([c % GW, (c / GW) | 0, W]);
+          if (own[c] || !wad[c]) break; // joins a wadi already traced, or reaches the playa / salt lake
+          own[c] = 1;
+          featArid2[c] = 2;
+          c = rec[c];
+        }
+        if (pts.length >= 3) lines.push(pts);
+      }
+      lines.sort((a, b) => b.length - a.length);
+      D.wadis = lines.slice(0, 140).map((l) => catmull(l, 3));
+    }
+    // ⑤ outwash plains (45 % of maps with glacial sources): low-gradient gravel fans spreading from glaciated valleys
+    // and moraines down-valley (≤ max(60 km, 3 cells) along the drainage), braided by meltwater
+    {
+      const gl = D.featGlac, gd = D.featGlacDep;
+      const src = (i) => land[i] && ((gl && gl[i] > 0.3) || (gd && gd[i] === 1));
+      let any = false;
+      for (let i = 0; i < N && !any; i++) if (src(i)) any = true;
+      if (any && rg() < 0.45) {
+        const Lo = clamp(60 / km, 3, 40), ds = new Float32Array(N).fill(1e9), ch = new Float32Array(N);
+        for (let q = ord.length - 1; q >= 0; q--) {
+          const i = ord[q];
+          if (!land[i]) continue;
+          if (src(i)) ds[i] = 0;
+          const r = rec[i];
+          if (r >= 0 && land[r] && ds[i] + 1 < ds[r]) ds[r] = ds[i] + 1;
+        }
+        for (let i = 0; i < N; i++)
+          if (land[i] && !lake[i] && !src(i) && ds[i] <= Lo && D.A[i] >= 3 * area && slp(i) < 0.05 && z(i) < 900) ch[i] = 1 - 0.6 * (ds[i] / Lo);
+        const rb = clamp(Math.round(6 / km), 1, 4), bl = blur(ch, GW, GH, rb, 2);
+        for (let i = 0; i < N; i++) if (land[i] && !lake[i] && !src(i) && slp(i) < 0.06) owF[i] = clamp(bl[i] * 3, 0, 1) * smooth(0.06, 0.03, slp(i));
+      }
+    }
+    // ⑥ inland deltas (35 % each, ≤ 2): a medium / large river (order ≥ 3, W ≥ 40 m) that enters a flat (S < 0.0025),
+    // dry-to-semi-arid (AI < 0.45) inland basin far from the sea splays into a fan of distributaries and swamps
+    D.inDeltas = [];
+    for (const r of D.rivers) {
+      if (D.inDeltas.length >= 2) break;
+      for (let k = 8; k < r.length - 4; k++) {
+        const p = r[k];
+        if (p[3] < 3 || p[2] < 40) continue;
+        const i = clamp(Math.round(p[1]), 0, GH - 1) * GW + clamp(Math.round(p[0]), 0, GW - 1);
+        if (!land[i] || lake[i] || LDs[i] * km < Math.max(120, 8 * km) || aiOf(i) >= 0.45 || z(i) < 40) continue;
+        const sNow = samp(D.SL, GW, GH, p[0], p[1]) * D.kz, sUp = samp(D.SL, GW, GH, r[k - 8][0], r[k - 8][1]) * D.kz;
+        if (sNow >= 0.0025 || sUp < 2 * sNow + 0.001) continue;
+        if (D.inDeltas.some((d) => Math.hypot(d.x - p[0], d.y - p[1]) < 20)) break;
+        if (rg() >= 0.35) break;
+        const q = r[Math.min(r.length - 1, k + 4)];
+        let dx = q[0] - p[0], dy = q[1] - p[1];
+        const dl = Math.hypot(dx, dy) || 1;
+        dx /= dl; dy /= dl;
+        const R = Math.max(2.5, clamp(0.9 * p[2], 25, 160) / km), z0 = z(i);
+        D.inDeltas.push({ x: p[0], y: p[1], dx, dy, R, W: p[2] });
+        for (let y = Math.max(0, Math.floor(p[1] - R)); y <= Math.min(GH - 1, Math.ceil(p[1] + R)); y++)
+          for (let x = Math.max(0, Math.floor(p[0] - R)); x <= Math.min(GW - 1, Math.ceil(p[0] + R)); x++) {
+            const j = y * GW + x;
+            if (!land[j] || lake[j]) continue;
+            const ux = x - p[0], uy = y - p[1], rr = Math.hypot(ux, uy) / R;
+            if (rr >= 1) continue;
+            const c = rr < 0.05 ? 1 : (ux * dx + uy * dy) / (Math.hypot(ux, uy) || 1); // cos of the angle to the flow
+            const w = Math.sqrt(1 - rr) * smooth(0.3, 0.75, c) * smooth(z0 + 60, z0 + 10, z(j));
+            if (w > idF[j]) idF[j] = w;
+          }
+        break;
+      }
+    }
+    idF = blur(idF, GW, GH, 1, 1);
+    for (let i = 0; i < N; i++) {
+      if (idF[i] <= 0.05 || !land[i]) continue;
+      D.WET[i] = Math.max(D.WET[i], 0.85 * idF[i]);
+      D.S[i] = Math.max(D.S[i], 700 * idF[i]);
+    }
+    D.featReef = featReef; D.featCoast = featCoast; D.featArid2 = featArid2; D.featOutwash = owF; D.featInDelta = idF;
+    D.reefF = blur(reefF, GW, GH, 1, 1); D.rlagF = blur(rlagF, GW, GH, 1, 1); D.barF = barF; D.tidF = blur(tidF, GW, GH, 1, 1);
+    D.playF = blur(playF, GW, GH, 1, 1); D.owF = owF; D.idF = idF;
   }
 
   /* ======================= L4 地表: aridity index, snow pack & biome memberships ======================= */
@@ -3582,6 +3903,53 @@
         }
       }
     }
+    riftLakes(D);
+  }
+  // V3.3 (SPEC 3.9 ⑦) structural rift-lake chain / pull-apart basins: along a divergent (DIV) or transform (TRANS)
+  // boundary on land, 3–6 elongated, very deep (120–420 m) closed basins in a row along the fault strike
+  // (East African rift lakes, Dead Sea pull-apart). L3 fills them through the special lake slot 3.
+  function riftLakes(D) {
+    const H = D.H, km = D.km, L = D.Lx, T = D.tect, zU = (m) => m / ZU;
+    const featRift = new Uint8Array(N);
+    D.featRift = featRift;
+    const rg = Lab.RNG((D.seed ^ 0x2545f491) >>> 0);
+    if (rg() >= 0.35 || L < 300) return;
+    const sd = T.sdist, sea = new Uint8Array(N);
+    for (let i = 0; i < N; i++) sea[i] = H[i] <= 0 ? 1 : 0;
+    const DS = Lab.distField(sea, GW, GH); // cells to the sea
+    const Lb = clamp(0.07 * L, 30, 260), bw = Math.max(1.3 * km, clamp(0.16 * Lb, 6, 45)); // basin length / half-width (km)
+    const cand = [];
+    for (let y = 2; y < GH - 2; y++)
+      for (let x = 2; x < GW - 2; x++) {
+        const i = y * GW + x;
+        if ((T.btype[i] === 2 || T.btype[i] === 3) && Math.abs(sd[i]) < Math.max(25, 2 * km) && H[i] * ZU > 450 && DS[i] * km > Lb * 0.7) cand.push(i);
+      }
+    if (!cand.length) return;
+    const c0 = cand[rg.int(0, cand.length - 1)], cx = c0 % GW, cy = (c0 / GW) | 0;
+    // strike = along the boundary (perpendicular to the gradient of the signed distance s)
+    let gx = sd[c0 + 1] - sd[c0 - 1], gy = sd[c0 + GW] - sd[c0 - GW];
+    const gl = Math.hypot(gx, gy) || 1;
+    gx /= gl; gy /= gl;
+    const tx = -gy, ty = gx, n = rg.int(3, 6), a = Lb / 2 / km, b = bw / km;
+    for (let k = 0; k < n; k++) {
+      const off = (k - (n - 1) / 2) * (2 * a + 0.35 * a) + rg.range(-0.15, 0.15) * a; // basins in a row, short sills between
+      const bx = cx + tx * off + gx * rg.range(-0.4, 0.4) * b, by = cy + ty * off + gy * rg.range(-0.4, 0.4) * b; // en-échelon step
+      const bi = clamp(Math.round(by), 0, GH - 1) * GW + clamp(Math.round(bx), 0, GW - 1);
+      if (H[bi] * ZU < 250 || DS[bi] * km < 1.5 * bw) continue;
+      const dep = rg.range(120, 420), asym = rg() < 0.5 ? 1 : -1; // half-graben: the deep side lies along the master fault
+      const R = Math.max(a, b) + 2;
+      for (let y = Math.max(0, Math.floor(by - R)); y <= Math.min(GH - 1, Math.ceil(by + R)); y++)
+        for (let x = Math.max(0, Math.floor(bx - R)); x <= Math.min(GW - 1, Math.ceil(bx + R)); x++) {
+          const i = y * GW + x;
+          if (H[i] <= 0) continue;
+          const u = ((x - bx) * tx + (y - by) * ty) / a, v = ((x - bx) * gx + (y - by) * gy) / b, r2 = u * u + v * v;
+          if (r2 >= 1) continue;
+          const prof = Math.pow(1 - r2, 0.6) * (1 + 0.35 * asym * v) / 1.35; // steeper on the master-fault side
+          const z = H[i] * ZU, dz = Math.min(dep * prof, z - 25); // bed stays above sea level (the lake is a land basin)
+          if (dz > 0) H[i] = zU(z - dz);
+          featRift[i] = 1;
+        }
+    }
   }
   // ⑦ erosion age of the crater: the droplet erosion fills the ring trough with sediment and lowers the rim; a crater
   // of erosion age a keeps the weight (1 − a) of its pre-erosion form: H = H_eroded + (1 − a)·w(r)·(H_pre − H_eroded)
@@ -3767,7 +4135,7 @@
       }
       return s;
     };
-    const fields = ['R', 'lakeF', 'saltF', 'lagF', 'WET', 'S', 'U', 'RVm', 'ash', 'lava', 'vbare', 'cliff', 'beach', 'fan', 'expo', 'Q', 'delta', 'sand', 'levee', 'dune', 'terF', 'bswF'];
+    const fields = ['R', 'lakeF', 'saltF', 'lagF', 'WET', 'S', 'U', 'RVm', 'ash', 'lava', 'vbare', 'cliff', 'beach', 'fan', 'expo', 'Q', 'delta', 'sand', 'levee', 'dune', 'terF', 'bswF', 'reefF', 'rlagF', 'barF', 'tidF', 'playF', 'owF', 'idF'];
     for (const f of fields) FS[f] = new Float32Array(n);
     const H = new Float32Array(n), Hb = new Float32Array(n), CI = new Uint8Array(n), ZL = new Float32Array(n);
     const deltaF = Float32Array.from(D.delta), sandF = Float32Array.from(D.sand);
@@ -3841,6 +4209,14 @@
         // lake sits in a shallow basin instead of a pit down to sea level)
         const hb = bc(D.Eb, i, j);
         Hb[k] = hb;
+        // V3.3 continuous lake shore: inside the shore band of the (bicubic) lake mask the shoreline follows the
+        // contour z_topo = z_water of the bicubic bed and the bicubic water surface, shifted by at most ±0.3 of the
+        // mask (≈ half a base cell), so a zoomed lake keeps its extent and never floods the land beyond its basin
+        const lf = FS.lakeF[k];
+        if (lf > 0.15 && lf < 0.85) {
+          const zw = bc(D.zlX, i, j);
+          if (zw > 0.0004) FS.lakeF[k] = clamp(lf + clamp((zw - hb) / 0.004, -1, 1) * 0.3 * smooth(0.15, 0.4, lf) * smooth(0.85, 0.6, lf), 0, 1);
+        }
         if (FS.lakeF[k] > 0.5) {
           const zs = bc(D.zlX, i, j);
           if (zs > 0.0004) { ZL[k] = zs; H[k] = Math.min(-0.0008, hb - zs); }

@@ -962,6 +962,14 @@
     if (land && cv(D.featStructDom)) out.push(SD_JP[cv(D.featStructDom)]);
     if (land && cv(D.featAridWind)) out.push(AW_JP[cv(D.featAridWind)]);
     if (cv(D.featLandmark)) out.push(LM_JP[cv(D.featLandmark)]);
+    // V3.3 (SPEC 3.9): hydrological & coastal landforms
+    const RF_JP = ['', 'サンゴ礁・堡礁', 'サンゴ礁・堡礁', '環礁（アトール）'], CO_JP = ['', 'バリアアイランド', '陸繋島（トンボロ）', '干潟・潮汐流路'], AR_JP = ['', 'プラヤ（塩原）', 'ワジ（涸れ川）'];
+    if (!land && !lake && cv(D.featReef)) out.push(RF_JP[cv(D.featReef)]);
+    if (!land && !lake && cv(D.featCoast)) out.push(CO_JP[cv(D.featCoast)]);
+    if (land && cv(D.featArid2)) out.push(AR_JP[cv(D.featArid2)]);
+    if (land && fv(D.featOutwash, 0.35)) out.push('アウトウォッシュ平原');
+    if (land && fv(D.featInDelta, 0.35)) out.push('内陸デルタ');
+    if ((land || lake) && cv(D.featRift)) out.push('構造地溝湖列');
     // rivers: from the source to the sea
     if (land && nd.head[bi] * km < 1.5 + km) out.push('源流');
     if (land && D.RV[bi] && D.strahler[bi] >= Math.max(4, (D.maxOrder || 4) - 1)) out.push('大河（本流）');
@@ -1257,7 +1265,7 @@
     let cached = runCache.get(ck);
     if (cached && cached.rx0 <= rx0 && cached.ry0 <= ry0 && cached.rx1 >= rx0 + rw && cached.ry1 >= ry0 + rh) return cached.runs;
     if (!D.maxOrder) { let m = 1; for (const r of D.rivers) for (const p of r) if (p[3] > m) m = p[3]; D.maxOrder = m; }
-    const TH = 0.0005, step = FS.detail ? Math.max(0.08, FS.cs * 0.8) : 0.45;
+    const TH = 0, step = FS.detail ? Math.max(0.08, FS.cs * 0.8) : 0.45; // cut exactly at z_topo = 0 (the drawn coast)
     const mx = 6, X0 = rx0 - mx, Y0 = ry0 - mx, X1 = rx0 + rw + mx, Y1 = ry0 + rh + mx;
     const kmU = D.km * 1000; // metres per base cell
     const runs = [];
@@ -1322,13 +1330,28 @@
       if (B.Bw * pc < 3) continue; // narrower than a few pixels: the single channel line already shows it
       const { ax, ay, nx, ny, NX, NY, wet } = B;
       const P = (x, y) => { const o = (x - NX / 2) * B.c; return [X(ax[y] + nx[y] * o), Y(ay[y] + ny[y] * o)]; };
-      // braid plain: bare gravel / sand between the threads (vegetated only at the margins)
-      c.lineCap = 'round';
-      c.beginPath();
-      for (let y = 0; y < NY; y++) { const xx = X(ax[y]), yy = Y(ay[y]); y ? c.lineTo(xx, yy) : c.moveTo(xx, yy); }
-      c.strokeStyle = 'rgba(120,124,96,0.35)'; c.lineWidth = B.Bw * pc * 1.08; c.stroke();
-      c.strokeStyle = 'rgba(158,150,124,0.9)'; c.lineWidth = B.Bw * pc * 0.86; c.stroke();
+      // V3.3 braid plain: one smoothed polygon — per row the outermost wet cells ± 1 cell (5-row moving average),
+      // Catmull–Rom along both edges — filled with bare gravel / sand; the threads are clipped to it, so no channel
+      // runs outside the gravel belt (vegetated only at the margin)
+      const lo = new Float32Array(NY), hi = new Float32Array(NY);
+      for (let y = 0; y < NY; y++) {
+        let a = NX, b = -1;
+        for (let x = 0; x < NX; x++) if (wet[y * NX + x] >= 1) { if (x < a) a = x; b = x; }
+        if (b < 0) { a = NX * 0.35; b = NX * 0.65; }
+        lo[y] = a - 1; hi[y] = b + 1;
+      }
+      const sm = (A) => Float32Array.from(A, (v, y) => { let s0 = 0, c0 = 0; for (let k = -2; k <= 2; k++) { const t = y + k; if (t >= 0 && t < NY) { s0 += A[t]; c0++; } } return clamp(s0 / c0, -0.5, NX - 0.5); });
+      const L0 = sm(lo), H0 = sm(hi), edge = [];
+      for (let y = 0; y < NY; y++) edge.push(P(L0[y], y));
+      for (let y = NY - 1; y >= 0; y--) edge.push(P(H0[y], y));
+      const pts = edge.length > 3 ? crPath(edge, 2) : edge, plain = new Path2D();
+      pts.forEach((q, k) => (k ? plain.lineTo(q[0], q[1]) : plain.moveTo(q[0], q[1])));
+      plain.closePath();
+      c.fillStyle = 'rgba(158,150,124,0.9)'; c.fill(plain);
+      c.strokeStyle = 'rgba(120,124,96,0.45)'; c.lineWidth = Math.max(1, B.Bw * pc * 0.06); c.lineJoin = 'round'; c.stroke(plain);
       if (cpx < 0.3) continue;
+      c.save();
+      c.clip(plain);
       const ice = winter && cold(ax[0], ay[0]);
       for (const lv of [1, 2]) {
         c.fillStyle = ice ? 'rgba(176,194,206,0.9)' : lv === 2 ? 'rgb(24,42,50)' : 'rgba(46,66,70,0.75)';
@@ -1341,7 +1364,21 @@
           }
         c.fill();
       }
+      c.restore();
     }
+  }
+  // closed Catmull–Rom through screen points (sub points per span)
+  function crPath(P, sub) {
+    const n = P.length, out = [];
+    for (let i = 0; i < n; i++) {
+      const p0 = P[(i - 1 + n) % n], p1 = P[i], p2 = P[(i + 1) % n], p3 = P[(i + 2) % n];
+      for (let s = 0; s < sub; s++) {
+        const t = s / sub, t2 = t * t, t3 = t2 * t;
+        const f = (a, b, c, d) => 0.5 * (2 * b + (-a + c) * t + (2 * a - 5 * b + 4 * c - d) * t2 + (-a + 3 * b - 3 * c + d) * t3);
+        out.push([f(p0[0], p1[0], p2[0], p3[0]), f(p0[1], p1[1], p2[1], p3[1])]);
+      }
+    }
+    return out;
   }
   function drawDeltas(c, X, Y, mpx, pc, zAt, rgb, SHAL) {
     for (const Dl of D.deltas || []) {
@@ -1405,6 +1442,28 @@
     const Hh = FS.H, GXa = FS.GX, GYa = FS.GY, LK = FS.lakeF, SA = FS.saltF, Ua = FS.U, LDa = FS.LD, WDa = FS.WD;
     const csB = rw / fw; // base cells per FS cell
     const bw = isDetail ? Math.max(0.07, csB * 1.6) : 1; // beach width (base cells)
+    // V3.3 fields of the new hydrological / coastal landforms (L3 masks → optical blends only) and world-space noise
+    const PL = FS.playF, OW = FS.owF, ID = FS.idF, TD = FS.tidF, RF = FS.reefF, RL = FS.rlagF, BA = FS.barF;
+    const cnz = Lab.Noise(D.seed + 909), aaC = rw / MW; // base cells per output pixel
+    // river-mouth sediment plumes (V3.3): main sea mouths (W ≥ 60 m) fan out offshore over 0.8·L_c
+    // (L_c = max(6 km, 25 W)) — river water → milky turquoise → the shallows, blended only into sea pixels
+    const plumes = [];
+    {
+      const pcP = MW / rw;
+      for (const run of riverRuns(FS, riverZ(FS), rx0, ry0, rw, rh)) {
+        const q = run.pts, n = q.length, e = q[n - 1];
+        if (!run.sea || n < 2 || e[2] < 60) continue;
+        const Lp = (0.8 * Math.max(6000, 25 * e[2])) / (D.km * 1000);
+        if (Lp * pcP < 5) continue;
+        let ux = e[0] - q[n - 2][0], uy = e[1] - q[n - 2][1];
+        const ul = Math.hypot(ux, uy) || 1;
+        ux /= ul; uy /= ul;
+        const hw0 = Math.max(0.15, (e[2] * (run.flare ? run.flare[n - 1] : 1)) / (D.km * 1000) / 2), R = Lp + hw0 + 0.7 * Lp;
+        plumes.push({ x: e[0], y: e[1], ux, uy, Lp, hw0, x0: e[0] - R, x1: e[0] + R, y0: e[1] - R, y1: e[1] + R });
+      }
+      plumes.sort((a, b) => b.Lp - a.Lp);
+      plumes.length = Math.min(plumes.length, 40);
+    }
     const img = c.createImageData(MW, MH), d = img.data;
     const col = [0, 0, 0];
     const mc = (b0, b1, b2, t) => { col[0] += (b0 - col[0]) * t; col[1] += (b1 - col[1]) * t; col[2] += (b2 - col[2]) * t; };
@@ -1461,6 +1520,23 @@
             if (wW > 0.05) {
               mc(MUD[0], MUD[1], MUD[2], smooth(0.1, 0.6, wW) * 0.45);
               mc(24, 34, 36, smooth(0.25, 0.45, m1 + gr * 0.18 + wW * 0.3) * smooth(0.3, 0.7, wW) * (winter ? 0.2 : 1));
+            }
+            // V3.3 optical blends (L4 biome / soil stay as they are): playa salt crust, outwash gravel, inland-delta swamp
+            const plv = PL ? bl(PL) : 0, owv = OW ? bl(OW) : 0, idv = ID ? bl(ID) : 0;
+            if (plv > 0.15) {
+              const v = (0.94 + gr * 0.06) * (1 - crack[ti] * 0.22);
+              mc(226 * v, 220 * v, 204 * v, smooth(0.15, 0.6, plv) * 0.88 * (1 - wS * 0.7));
+            }
+            if (owv > 0.15) {
+              const f = smooth(0.15, 0.6, owv) * (1 - wS * 0.8);
+              mc(86 + gr * 10, 88 + gr * 10, 90 + gr * 8, f * 0.72);
+              const th = Math.abs(Math.sin(px * 0.21 + py * 0.07 + m1 * 7.5 + Math.sin(py * 0.05 + px * 0.013) * 2.2));
+              if (th < 0.12) mc(98, 116, 122, f * 0.6 * (1 - th / 0.12)); // braided meltwater threads
+            }
+            if (idv > 0.12 && !winter) {
+              const f = smooth(0.12, 0.55, idv);
+              mc(58, 94, 50, f * 0.55);
+              mc(30, 50, 52, smooth(0.35, 0.55, m1 + gr * 0.2) * f * 0.7); // open pools between the reed beds
             }
             // farmland & towns around the settlements
             const u = bl(Ua) + m1 * 0.1, ct = cities[FS.CI[i]];
@@ -1539,6 +1615,64 @@
             mc(DEEP[0], DEEP[1], DEEP[2], smooth(0.05, 0.6, -h));
             mc(SHAL[0], SHAL[1], SHAL[2], Math.exp(-wd * 0.5) * 0.9);
             mc(COAST[0], COAST[1], COAST[2], Math.exp(-wd * 1.6) * 0.7);
+            // V3.3 tidal flats & creeks, lagoons, coral reefs (+ atoll islets), barrier islands, river-mouth plumes
+            const tdv = TD ? bl(TD) : 0, rfv = RF ? bl(RF) : 0, rlv = RL ? bl(RL) : 0, bav = BA ? bl(BA) : 0;
+            const gxw = rx0 + fxc * csB, gyw = gyBase;
+            if (tdv > 0.1) {
+              const k = D.km / 3, cr = Math.abs(cnz.n2(gxw * k, gyw * k) + 0.5 * cnz.n2(gxw * k * 2.3 + 5, gyw * k * 2.3));
+              const f = smooth(0.1, 0.5, tdv);
+              mc(98, 92, 72, f * 0.75);
+              if (cr < 0.08) mc(28, 44, 50, f * (1 - cr / 0.08) * 0.85); // dendritic tidal creeks
+            }
+            // reefs follow the distance to land wd (continuous at every zoom): fringing reef flat out to wf with surf on its
+            // crest; barrier reef at db ± wb with a lagoon behind; atolls drawn from their centre and radius (ring, lagoon,
+            // motu islets) — the coarse masks only say where
+            let inAtoll = false;
+            for (const at of D.atolls || []) {
+              const ex = gxw - at.x, ey = gyw - at.y;
+              if (Math.abs(ex) > at.Ra * 1.5 + 1 || Math.abs(ey) > at.Ra * 1.5 + 1) continue;
+              const ang = Math.atan2(ey, ex), Rr = at.Ra * (1 + 0.1 * cnz.n2(Math.cos(ang) * 1.6 + at.ph, Math.sin(ang) * 1.6)), r = Math.hypot(ex, ey), dr = r - Rr;
+              if (r > Rr + 4 * at.wr + 0.6) continue;
+              inAtoll = true;
+              const ew = Math.max(at.wr, aaC * 0.7);
+              if (dr < -ew) { const f = smooth(-ew, -ew - Rr * 0.25, dr); mc(58, 164, 162, 0.55 + 0.25 * (1 - f)); } // lagoon (brighter near the rim)
+              else if (dr <= ew) {
+                mc(80, 192, 172, 0.85); // reef rim
+                if (dr > 0.3 * ew) mc(224, 236, 230, 0.5); // surf on the windward edge
+                if (Math.abs(dr) < 0.5 * ew && cnz.n2(ang * at.Ra * D.km * 0.15 + at.ph, 3.3) > 0.2) { mc(206, 196, 160, 0.95); if (!winter && Math.abs(dr) < 0.3 * ew) mc(78, 124, 66, 0.55); } // motu islets
+              } else mc(60, 120, 130, 0.5 * smooth(4 * at.wr + 0.6, 0, dr)); // steep outer slope
+            }
+            if (!inAtoll && (rfv > 0.12 || rlv > 0.12)) {
+              const wdv = bl(WDa);
+              if (rlv > 0.2 && D.reefDb) {
+                const dom = smooth(0.2, 0.5, Math.max(rlv, rfv)), dd = wdv - D.reefDb;
+                if (dd < -D.reefWb) mc(50, 148, 150, 0.5 * dom); // barrier-reef lagoon
+                else if (dd < D.reefWb) { mc(76, 186, 170, 0.8 * dom); if (dd > 0.2 * D.reefWb) mc(222, 234, 228, 0.4 * dom); }
+              }
+              if (rfv > 0.12 && wdv < D.reefWf * 1.15) {
+                const dom = smooth(0.12, 0.45, rfv), e = wdv / D.reefWf;
+                mc(74, 184, 168, 0.65 * dom * smooth(1.15, 0.9, e));
+                if (e > 0.8 && e < 1.05) mc(220, 234, 228, 0.35 * dom); // surf on the reef crest
+              }
+            }
+            if (bav > 0.2) {
+              const wdv = bl(WDa), d0 = D.barD0, hw = D.barW, dd = Math.abs(wdv - d0);
+              if (wdv < d0) mc(LAG[0] + 10, LAG[1] + 20, LAG[2] + 14, 0.35 * bav); // lagoon behind the islands
+              if (dd < hw + aaC && cnz.n2(gxw * D.km / 12 + 40, gyw * D.km / 12) > -0.3) { // (tidal inlets cut the chain)
+                const cov = clamp((hw - dd) / aaC + 0.5, 0, 1) * Math.min(1, (2 * hw) / aaC + 0.2) * smooth(0.2, 0.5, bav);
+                mc(200, 188, 150, cov);
+                if (dd < 0.45 * hw && hw / aaC > 2 && !winter) mc(92, 112, 72, 0.55 * cov);
+              }
+            }
+            for (const pl of plumes) {
+              if (gxw < pl.x0 || gxw > pl.x1 || gyw < pl.y0 || gyw > pl.y1) continue;
+              const ex = gxw - pl.x, ey = gyw - pl.y, sA = ex * pl.ux + ey * pl.uy, tA = -ex * pl.uy + ey * pl.ux;
+              if (sA < -pl.hw0 || sA > pl.Lp) continue;
+              const hwp = pl.hw0 + Math.max(0, sA) * 0.7, u = tA / hwp;
+              if (u * u >= 1) continue;
+              const s01 = Math.max(0, sA) / pl.Lp, f = Math.pow(1 - s01, 1.2) * (1 - u * u) * smooth(-pl.hw0, pl.hw0, sA) * (0.8 + 0.4 * m1);
+              mc(104 + (128 - 104) * s01, 106 + (170 - 106) * s01, 78 + (160 - 78) * s01, clamp(f, 0, 1) * 0.45);
+            }
             if (fr > 0.02) mc(SEAICE[0], SEAICE[1], SEAICE[2], fr * smooth(0.25, 0.6, fr + m1 * 0.3 - wd * 0.03));
             const tone = 1 + gr * 0.035 + m1 * 0.05;
             r = col[0] * tone; g = col[1] * tone; b = col[2] * tone;
@@ -1570,6 +1704,33 @@
     const WATER = [20, 36, 44], ICE = 'rgb(176,194,206)';
     const rgb = (a, t) => `rgb(${(WATER[0] + (a[0] - WATER[0]) * t) | 0},${(WATER[1] + (a[1] - WATER[1]) * t) | 0},${(WATER[2] + (a[2] - WATER[2]) * t) | 0})`;
     const zAt = riverZ(FS);
+    // V3.3 wadis (dry channels to the playas), tombolos (sand bars) and inland-delta distributaries
+    for (const wl of D.wadis || []) {
+      const wm = wl[wl.length - 1][2] * mpx;
+      c.beginPath();
+      wl.forEach((q, k) => (k ? c.lineTo(X(q[0]), Y(q[1])) : c.moveTo(X(q[0]), Y(q[1]))));
+      c.strokeStyle = 'rgba(118,98,70,0.22)'; c.lineWidth = Math.max(wm, 0.5) + 1.2; c.stroke();
+      c.strokeStyle = `rgba(214,198,158,${(0.35 + 0.4 * smooth(0.3, 2, wm)).toFixed(2)})`; c.lineWidth = Math.max(wm, 0.45); c.stroke();
+    }
+    for (const t of D.tombolos || []) {
+      c.beginPath(); c.moveTo(X(t.x0), Y(t.y0)); c.lineTo(X(t.x1), Y(t.y1));
+      c.strokeStyle = 'rgba(200,188,150,0.95)'; c.lineWidth = Math.max(0.8, t.w * mpx); c.stroke();
+    }
+    for (const dl of D.inDeltas || []) {
+      if (dl.R * pc < 8 || winter && cold(dl.x, dl.y)) continue;
+      const nC = 5, px0 = -dl.dy, py0 = dl.dx;
+      for (let k = 0; k < nC; k++) {
+        const ang = (k / (nC - 1) - 0.5) * 1.5 + (hash2(k, 3) - 0.5) * 0.2, ca = Math.cos(ang), sa = Math.sin(ang);
+        const ux = dl.dx * ca + px0 * sa, uy = dl.dy * ca + py0 * sa, Lk = dl.R * (0.65 + 0.3 * hash2(k, 7));
+        c.beginPath();
+        for (let q = 0; q <= 16; q++) {
+          const t = q / 16, wig = Math.sin(t * 9 + k * 2.1) * 0.06 * dl.R * t;
+          const x = dl.x + ux * Lk * t + -uy * wig, y = dl.y + uy * Lk * t + ux * wig;
+          q ? c.lineTo(X(x), Y(y)) : c.moveTo(X(x), Y(y));
+        }
+        c.strokeStyle = `rgb(${WATER})`; c.lineWidth = Math.max(0.5, dl.W * 0.3 * mpx); c.stroke();
+      }
+    }
     for (const o of D.oxbows) {
       const w = Math.max(0.5, o.w * mpx);
       if (o.pts.some((q, k) => k % 3 === 0 && zAt(q[0], q[1]) <= 0.0005)) continue; // never over water
@@ -1582,10 +1743,126 @@
     }
     const runs = riverRuns(FS, zAt, rx0, ry0, rw, rh);
     const slopeAt = (x, y) => S.samp(D.SL, GW, GH, x, y) * D.kz;
+    // V3.3 confluence taper: a tributary ends on the trunk's centre line; inside the trunk's half width W_main/2 its
+    // drawn width falls smoothly to 0, so it never punches through to the far bank (W_main: widest channel in the
+    // 3 × 3 base cells around the junction, drawn width incl. the hairline minimum)
+    if (!D._wmax) {
+      const g = new Float32Array(GW * GH);
+      for (const r of D.rivers) for (const q of r) { const k = clamp(Math.round(q[1]), 0, GH - 1) * GW + clamp(Math.round(q[0]), 0, GW - 1); if (q[2] > g[k]) g[k] = q[2]; }
+      D._wmax = g;
+    }
+    for (const run of runs) {
+      const p = run.pts, n = p.length;
+      run.taper = null;
+      if (n < 2 || p[n - 1][4] !== 1) continue;
+      const ex = Math.round(p[n - 1][0]), ey = Math.round(p[n - 1][1]);
+      let wm = 0;
+      for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) { const xx = ex + dx, yy = ey + dy; if (xx >= 0 && yy >= 0 && xx < GW && yy < GH) wm = Math.max(wm, D._wmax[yy * GW + xx]); }
+      const half = Math.max(wpx(wm, maxO), 0.5) / 2; // px
+      if (half < 0.4) continue;
+      const tp = new Float32Array(n).fill(1);
+      let dl = 0;
+      for (let i = n - 1; i >= 0; i--) {
+        if (i < n - 1) dl += Math.hypot(X(p[i + 1][0]) - X(p[i][0]), Y(p[i + 1][1]) - Y(p[i][1]));
+        if (dl >= half) break;
+        tp[i] = smooth(0, half, dl);
+      }
+      run.taper = tp;
+    }
+    // channel colour key per vertex: ice, the estuary blend toward the coastal shallows (quantised), or river water
+    const keyOf = (run, i) => {
+      const q = run.pts[i];
+      if (cold(q[0], q[1])) return ICE;
+      const t = run.mix ? Math.round(run.mix[i] * 20) / 20 : 0;
+      return t > 0.02 ? rgb(SHAL, t) : `rgb(${WATER})`;
+    };
+    // V3.3 hybrid water surface: channels drawn ≥ 2.5 px wide become one filled ribbon per colour stretch — Catmull–Rom
+    // subdivided vertices, left / right banks offset along the averaged normal with a miter limit of 1.6 (sharper
+    // turns get a round join), the polygon is the union of consistently oriented bank quads and join discs (no
+    // self-intersection, no spikes, no twisted ribbon). Thinner channels keep the anti-aliased line.
+    const ribbon = (run, skip) => {
+      const p = run.pts, n = p.length, tp = run.taper;
+      const W = (i) => wpx(p[i][2], p[i][3]) * (run.flare ? run.flare[i] : 1) * (tp ? tp[i] : 1);
+      let i = 1;
+      while (i < n) {
+        if (skip(i)) { i++; continue; }
+        const wide = Math.max(W(i - 1), W(i)) >= 2.5;
+        let j = i;
+        while (j < n && !skip(j) && (Math.max(W(j - 1), W(j)) >= 2.5) === wide) j++;
+        if (!wide) {
+          for (let k = i; k < j; k++) {
+            c.strokeStyle = keyOf(run, k); c.lineWidth = W(k);
+            c.beginPath(); c.moveTo(X(p[k - 1][0]), Y(p[k - 1][1])); c.lineTo(X(p[k][0]), Y(p[k][1])); c.stroke();
+          }
+        } else {
+          // vertices k = i−1 … j−1, subdivided (Catmull–Rom) where a segment is longer than 5 px on screen
+          const vx = [], vy = [], vw = [], vk = [];
+          for (let k = i - 1; k < j; k++) {
+            const k0 = Math.max(0, k - 1), k2 = Math.min(n - 1, k + 1), k3 = Math.min(n - 1, k + 2);
+            const P0x = X(p[k0][0]), P0y = Y(p[k0][1]), P1x = X(p[k][0]), P1y = Y(p[k][1]), P2x = X(p[k2][0]), P2y = Y(p[k2][1]), P3x = X(p[k3][0]), P3y = Y(p[k3][1]);
+            vx.push(P1x); vy.push(P1y); vw.push(W(k)); vk.push(keyOf(run, k));
+            if (k === j - 1) break;
+            const L = Math.hypot(P2x - P1x, P2y - P1y), ns = Math.min(12, Math.floor(L / 5));
+            for (let q = 1; q <= ns; q++) {
+              const t = q / (ns + 1), t2 = t * t, t3 = t2 * t;
+              const cr = (a, b, cc, d) => 0.5 * (2 * b + (-a + cc) * t + (2 * a - 5 * b + 4 * cc - d) * t2 + (-a + 3 * b - 3 * cc + d) * t3);
+              vx.push(cr(P0x, P1x, P2x, P3x)); vy.push(cr(P0y, P1y, P2y, P3y)); vw.push(W(k) + (W(k2) - W(k)) * t); vk.push(keyOf(run, k2));
+            }
+          }
+          const m = vx.length, Lx = new Float32Array(m), Ly = new Float32Array(m), Rx = new Float32Array(m), Ry = new Float32Array(m), sharp = new Uint8Array(m);
+          for (let k = 0; k < m; k++) {
+            const a = Math.max(0, k - 1), b = Math.min(m - 1, k + 1);
+            let tx = vx[b] - vx[a], ty = vy[b] - vy[a];
+            const tl = Math.hypot(tx, ty) || 1;
+            tx /= tl; ty /= tl;
+            let mit = 1;
+            if (k > 0 && k < m - 1) {
+              let ix = vx[k] - vx[k - 1], iy = vy[k] - vy[k - 1];
+              const il = Math.hypot(ix, iy) || 1;
+              ix /= il; iy /= il;
+              const cosH = tx * ix + ty * iy; // cos of half the turning angle
+              mit = 1 / Math.max(cosH, 0.625); // miter limit 1.6
+              if (cosH < 0.966) sharp[k] = 1; // turn > 30°: round join
+            }
+            const h = (vw[k] / 2) * mit;
+            Lx[k] = vx[k] - ty * h; Ly[k] = vy[k] + tx * h; Rx[k] = vx[k] + ty * h; Ry[k] = vy[k] - tx * h;
+          }
+          // one fill per colour stretch (segment k−1 → k takes the colour of vertex k)
+          let k = 1;
+          while (k < m) {
+            const key = vk[k];
+            c.beginPath();
+            const disc = (q) => { const r = vw[q] / 2; if (r > 0.3) { c.moveTo(vx[q] + r, vy[q]); c.arc(vx[q], vy[q], r, 0, Math.PI * 2); } };
+            disc(k - 1);
+            while (k < m && vk[k] === key) {
+              const ax = Lx[k - 1], ay = Ly[k - 1], bx = Lx[k], by = Ly[k], cx = Rx[k], cy = Ry[k], dx = Rx[k - 1], dy = Ry[k - 1];
+              const o1 = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax), o2 = (cx - ax) * (dy - ay) - (cy - ay) * (dx - ax);
+              if (o1 * o2 < 0) { disc(k - 1); disc(k); } // banks cross (bend tighter than the half width): round join only
+              else if (o1 + o2 > 0) { c.moveTo(ax, ay); c.lineTo(bx, by); c.lineTo(cx, cy); c.lineTo(dx, dy); c.closePath(); }
+              else { c.moveTo(ax, ay); c.lineTo(dx, dy); c.lineTo(cx, cy); c.lineTo(bx, by); c.closePath(); }
+              if (sharp[k] || k === m - 1) disc(k);
+              k++;
+            }
+            c.fillStyle = key;
+            c.fill('nonzero');
+          }
+        }
+        i = j;
+      }
+    };
     for (const pass of [0, 1, 2, 3, 4]) {
       for (const run of runs) {
         const p = run.pts, n = p.length;
         const minor = p[n - 1][3] < maxO - 1;
+        if (pass === 2 && !(wide && minor)) {
+          ribbon(run, (i) => {
+            const ax = X(p[i - 1][0]), ay = Y(p[i - 1][1]), bx = X(p[i][0]), by = Y(p[i][1]);
+            if (Math.max(ax, bx) < -40 || Math.min(ax, bx) > MW + 40 || Math.max(ay, by) < -40 || Math.min(ay, by) > MH + 40) return true;
+            if (p[i][4] >= 2 && p[i - 1][4] >= 2) { const B = D.braids[p[i][4] - 2]; if (B && B.Bw * pc >= 3 && B.c * pc >= 0.3) return true; }
+            return false;
+          });
+          continue;
+        }
         if (pass === 0 && wide && minor) {
           // wet-valley band instead of a full channel for small tributaries at wide scale
           c.beginPath();
@@ -1596,7 +1873,7 @@
         for (let i = 1; i < n; i++) {
           const ax = X(p[i - 1][0]), ay = Y(p[i - 1][1]), bx = X(p[i][0]), by = Y(p[i][1]);
           if (Math.max(ax, bx) < -40 || Math.min(ax, bx) > MW + 40 || Math.max(ay, by) < -40 || Math.min(ay, by) > MH + 40) continue;
-          const fl = run.flare ? run.flare[i] : 1, w = wpx(p[i][2], p[i][3]) * fl;
+          const fl = run.flare ? run.flare[i] : 1, w = wpx(p[i][2], p[i][3]) * fl * (run.taper ? run.taper[i] : 1);
           if (pass >= 1 && pass <= 3 && p[i][4] >= 2 && p[i - 1][4] >= 2) {
             // braided reach: the Murray–Paola threads replace the single channel once the plain is a few px wide
             const B = D.braids[p[i][4] - 2];
@@ -1626,6 +1903,35 @@
             if (w < 6 || winter && cold(p[i][0], p[i][1])) continue;
             const L = Math.hypot(bx - ax, by - ay);
             if (L < 1e-3) continue;
+            // V3.3 point bar: on the inner bank of a tight bend (curvature κ·W > 0.18, at the local curvature maximum)
+            // a bright crescent of sand / gravel (the convex bank where the helical flow deposits)
+            if (i < n - 1) {
+              const kap = (k) => {
+                if (k < 1 || k > n - 2) return 0;
+                const x0 = X(p[k - 1][0]), y0 = Y(p[k - 1][1]), x1 = X(p[k][0]), y1 = Y(p[k][1]), x2 = X(p[k + 1][0]), y2 = Y(p[k + 1][1]);
+                const l1 = Math.hypot(x1 - x0, y1 - y0), l2 = Math.hypot(x2 - x1, y2 - y1);
+                if (l1 < 1e-3 || l2 < 1e-3) return 0;
+                return Math.abs(Math.atan2((x1 - x0) * (y2 - y1) - (y1 - y0) * (x2 - x1), (x1 - x0) * (x2 - x1) + (y1 - y0) * (y2 - y1))) / ((l1 + l2) / 2);
+              };
+              const kv = kap(i);
+              if (kv * w > 0.18 && kv >= kap(i - 1) && kv >= kap(i + 1)) {
+                const x2 = X(p[i + 1][0]), y2 = Y(p[i + 1][1]), l1 = L, l2 = Math.hypot(x2 - bx, y2 - by) || 1;
+                let ix = (x2 - bx) / l2 - (bx - ax) / l1, iy = (y2 - by) / l2 - (by - ay) / l1; // toward the bend's centre
+                const il = Math.hypot(ix, iy) || 1;
+                ix /= il; iy /= il;
+                const th = Math.atan2(y2 - ay, x2 - ax), rx = Math.min(w * 1.6, 0.9 / kv), ry = w * 0.26;
+                const into = -Math.sin(th) * -ix + Math.cos(th) * -iy >= 0; // local +y points into the channel?
+                c.save();
+                c.translate(bx + ix * w * 0.5, by + iy * w * 0.5);
+                c.rotate(th);
+                c.fillStyle = smooth(0.004, 0.02, slopeAt(p[i][0], p[i][1])) > 0.5 ? 'rgba(160,156,144,0.9)' : 'rgba(188,174,136,0.92)';
+                c.beginPath();
+                c.ellipse(0, 0, rx, ry, 0, into ? 0 : Math.PI, into ? Math.PI : 2 * Math.PI);
+                c.fill();
+                c.restore();
+                continue;
+              }
+            }
             const hb = hash2(Math.round(p[i][0] * 7), Math.round(p[i][1] * 7));
             if (w >= 14 && hb > 0.82) {
               // mid-channel island (中州): sand rim around a vegetated core, elongated with the flow
@@ -3128,7 +3434,7 @@
     hexInfo = { cols, rows, totW, totH, HT, TY, S3, clear: st.seaClear };
     tagVer = -1;
     if (st.seaClear) buildClearSea(cols, rows, hv, HT, TY, data, nb);
-    sysEl.innerHTML = `<b>TERRAIN ANALYSIS OS</b> &nbsp;v3.2.2<br>SECTOR ${D.seed.toString(16).toUpperCase().padStart(8, '0')} · HEX ${cols}×${rows} · ${D.Lx} KM<br>ELEV MODEL PLATES+ISOSTASY+DINF+DELTARCM · LAT ${Math.abs(D.phiC).toFixed(1)}${D.phiC >= 0 ? 'N' : 'S'}<br>MONTH ${mi() < 12 ? String(mi() + 1).padStart(2, '0') : 'ANNUAL'} · SNOW CELLS MARKED · SEA ${st.seaClear ? 'CLEAR DIORAMA' : 'BATHYMETRY'}<br>MMB / SHIFT+DRAG: PAN FOCUS`;
+    sysEl.innerHTML = `<b>TERRAIN ANALYSIS OS</b> &nbsp;v3.3<br>SECTOR ${D.seed.toString(16).toUpperCase().padStart(8, '0')} · HEX ${cols}×${rows} · ${D.Lx} KM<br>ELEV MODEL PLATES+ISOSTASY+DINF+DELTARCM · LAT ${Math.abs(D.phiC).toFixed(1)}${D.phiC >= 0 ? 'N' : 'S'}<br>MONTH ${mi() < 12 ? String(mi() + 1).padStart(2, '0') : 'ANNUAL'} · SNOW CELLS MARKED · SEA ${st.seaClear ? 'CLEAR DIORAMA' : 'BATHYMETRY'}<br>MMB / SHIFT+DRAG: PAN FOCUS`;
   }
   // V3.1 clear sea: opaque columns (land / lakes / rivers / sea floor) from the common base, + transparent water columns
   function buildClearSea(cols, rows, hv, HT, TY, data, nb) {
