@@ -27,7 +27,7 @@
   const seasonIdx = (m) => (MSEASON[m] + ((D ? D.phiC : st.lat) < 0 ? 2 : 0)) % 4;
   const seasonOf = (m) => (m >= 12 ? '年' : ['春', '夏', '秋', '冬'][seasonIdx(m)]);
   // V3.4 (SPEC 10): the version shown at the end of the top-left status (2D and 3D, every screen size) and in the 3D HUD
-  const APP_VER = 'v3.4';
+  const APP_VER = 'v3.4.1';
   const monthLabel = (m) => (m >= 12 ? '年平均' : `${MJ[m]} · ${seasonOf(m)}`);
 
   /* ---------------- declarative registries — Layer 5 entries reserved with enabled:false ---------------- */
@@ -1726,7 +1726,19 @@
   function* renderAerialGen(FS, app, cv, rx0, ry0, rw, rh, isDetail, sliced) {
     const c = cv.getContext('2d'), MW = cv.width, MH = cv.height;
     const fw = FS.w, fh = FS.h, sxF = fw / MW, syF = fh / MH;
-    const Ll = Math.hypot(-0.5, -0.62, 0.6), lx = -0.5 / Ll, ly = -0.62 / Ll, lz = 0.6 / Ll;
+    // V3.4.1 (SPEC 8.4): the sun follows the latitude and the month — the azimuth stays at the cartographic upper left
+    // (relief is read correctly), the elevation is 0.8 × the noon elevation 90° − |φ − δ| (mid-morning, 10°…62°); the
+    // hillshade uses a softened elevation (27°…45°) so the relief stays readable in every season
+    const mN = mi(), declS = mN < 12 ? 23.44 * Math.sin((2 * Math.PI * (284 + 15 + 30.44 * mN)) / 365) : 0;
+    const AZL = Math.hypot(0.5, 0.62), AZX = -0.5 / AZL, AZY = -0.62 / AZL, DEG = Math.PI / 180;
+    let lx = 0, ly = 0, lz = 1, lxT = 0, lyT = 0, lzT = 1, Lsh = 1;
+    const sunRow = (byB) => {
+      const phi = clamp(D.phiC + (0.5 - (byB + 0.5) / GH) * D.latSpan, -85, 85), hN = 90 - Math.abs(phi - declS);
+      const hT = clamp(0.8 * hN, 10, 62), hH = clamp(0.55 * hT + 17, 27, 45);
+      lz = Math.sin(hH * DEG); lx = AZX * Math.cos(hH * DEG); ly = AZY * Math.cos(hH * DEG);
+      lzT = Math.sin(hT * DEG); lxT = AZX * Math.cos(hT * DEG); lyT = AZY * Math.cos(hT * DEG);
+      Lsh = Math.cos(hT * DEG) / lzT; // shadow length per unit height
+    };
     const Z = 20;
     const MUD = [62, 58, 42], SAND = [150, 138, 106], SNOW = [222, 226, 232], SALT = [214, 208, 192], LAKE = [26, 46, 58], ICEW = [178, 196, 208];
     const DEEP = [10, 19, 30], MIDW = [16, 30, 44], SHAL = [32, 50, 56], COAST = [52, 68, 64], SEAICE = [196, 206, 214];
@@ -1744,9 +1756,10 @@
     const mPerPx = (rw / MW) * D.km * 1000, cellM = D.km * 1000;
     const FLx = 420 / cellM, FLy = 260 / cellM, BKx = 120 / cellM, BKy = 90 / cellM;
     const farmLod = smooth(2.5, 5, 260 / mPerPx), urbLod = smooth(2.5, 5, 90 / mPerPx);
-    // crown grid (V3.4): Sz = 30 m · 2^k, the smallest that is ≥ 5.5 output pixels; above ~60 m an element is a grove
-    const SzM = 30 * 2 ** Math.max(0, Math.ceil(Math.log2((5.5 * mPerPx) / 30))), clustT = smooth(60, 240, SzM);
-    const CX = new Float32Array(16), CY = new Float32Array(16), CR = new Float32Array(16), CH3 = new Float32Array(16), CC = new Uint8Array(16), CHt = new Float32Array(16);
+    // crowns (V3.4.1, SPEC 8.4): real-size single crowns (Ø ≈ 10 m broadleaf / 6 m conifer) where they reach ≥ 1.8–3.2 px,
+    // else the Li–Strahler four-component mix (sunlit / shaded crown, sunlit / shaded ground) of the stand
+    const CX = new Float32Array(25), CY = new Float32Array(25), CR = new Float32Array(25), CH3 = new Float32Array(25), CC = new Uint8Array(25), CHt = new Float32Array(25);
+    const Phi = (x) => 1 / (1 + Math.exp(-1.702 * x));
     const FAVG = (winter || autumn ? FIELDW : FIELD).reduce((a, c) => [a[0] + c[0], a[1] + c[1], a[2] + c[2]], [0, 0, 0]).map((v) => v / (winter || autumn ? FIELDW : FIELD).length);
     const Hh = FS.H, GXa = FS.GX, GYa = FS.GY, LK = FS.lakeF, SA = FS.saltF, Ua = FS.U, LDa = FS.LD, WDa = FS.WD;
     const csB = rw / fw; // base cells per FS cell
@@ -1784,6 +1797,7 @@
         const y0 = fyc | 0, fy = fyc - y0;
         const rb = (py & 255) << 8, rb2 = ((py + 97) & 255) << 8, rU = ((py - 1) & 255) << 8, rD = ((py + 1) & 255) << 8;
         const gyBase = ry0 + fyc * csB; // base-cell y (for city frames)
+        sunRow(gyBase);
         for (let px = 0; px < MW; px++) {
           const fxc = clamp((px + 0.5) * sxF - 0.5, 0, fw - 1.001);
           const x0 = fxc | 0, fx = fxc - x0, i = y0 * fw + x0;
@@ -1801,7 +1815,8 @@
             const gxv = bl(GXa), gyv = bl(GYa);
             const tone = 0.9 + gr * 0.12 + m1 * 0.05;
             col[0] *= tone; col[1] *= tone; col[2] *= tone;
-            let cA = 0, cCon = 0;
+            let cA = 0, sVis = 0, sTot = 0;
+            const xmW = (rx0 + fxc * csB) * cellM, ymW = gyBase * cellM; // world metres
             // deserts: dune ripples, dry strata, cracked pans
             if (wD > 0.02) {
               const rip = Math.sin(px * 0.55 + py * 0.22 + m1 * 14) * 0.5 + 0.5;
@@ -1812,12 +1827,15 @@
             // V3.4: texture by lithology (dominant type of the nearest cell): granite joints & grain, basalt dark and
             // columnar, sandstone strata, limestone pitted pale pavement, schist cleavage bands
             if (wR > 0.02) {
-              const rt = app[(fx < 0.5 ? (fy < 0.5 ? ia : ic) : fy < 0.5 ? ib : id) + 14], st5 = strata[ti] * 0.5 + 0.5;
-              const f = rt === 0 ? (0.84 + 0.22 * m1 + 0.08 * gr) * (1 - crack[ti] * 0.45)
-                : rt === 1 ? (0.8 + 0.14 * gr) * (1 - crack[ti] * 0.2) * (0.94 + 0.08 * Math.abs(Math.sin(px * 0.9) * Math.sin(py * 0.9)))
-                : rt === 2 ? (0.7 + 0.48 * st5) * (1 - crack[ti] * 0.18)
-                : rt === 3 ? (0.92 + 0.14 * gr) * (1 - crack[ti] * 0.32) * (1 - 0.1 * smooth(0.6, 0.8, m1))
-                : (0.76 + 0.32 * (Math.sin(px * 0.35 + py * 0.8 + m1 * 6 + st5 * 2) * 0.5 + 0.5)) * (1 - crack[ti] * 0.22), t = Math.min(1, wR);
+              // V3.4.1: the four corner cells' textures are blended bilinearly (nearest type made a cell-sized staircase)
+              const st5 = strata[ti] * 0.5 + 0.5, ck = crack[ti];
+              const rockF = (rt) => rt === 0 ? (0.84 + 0.22 * m1 + 0.08 * gr) * (1 - ck * 0.45)
+                : rt === 1 ? (0.8 + 0.14 * gr) * (1 - ck * 0.2) * (0.94 + 0.08 * Math.abs(Math.sin(px * 0.9) * Math.sin(py * 0.9)))
+                : rt === 2 ? (0.7 + 0.48 * st5) * (1 - ck * 0.18)
+                : rt === 3 ? (0.92 + 0.14 * gr) * (1 - ck * 0.32) * (1 - 0.1 * smooth(0.6, 0.8, m1))
+                : (0.76 + 0.32 * (Math.sin(px * 0.35 + py * 0.8 + m1 * 6 + st5 * 2) * 0.5 + 0.5)) * (1 - ck * 0.22);
+              const r0 = app[ia + 14], r1 = app[ib + 14], r2 = app[ic + 14], r3 = app[id + 14];
+              const f = r0 === r1 && r0 === r2 && r0 === r3 ? rockF(r0) : rockF(r0) * w00 + rockF(r1) * w10 + rockF(r2) * w01 + rockF(r3) * w11, t = Math.min(1, wR);
               col[0] *= 1 + (f - 1) * t; col[1] *= 1 + (f - 1) * t; col[2] *= 1 + (f - 1) * t;
             }
             // wetland pools
@@ -1841,69 +1859,6 @@
               const f = smooth(0.12, 0.55, idv);
               mc(58, 94, 50, f * 0.55);
               mc(30, 50, 52, smooth(0.35, 0.55, m1 + gr * 0.2) * f * 0.7); // open pools between the reed beds
-            }
-            // V3.4 (SPEC 8.4): trees are discrete opaque crowns (single trees / clusters) on a world-space jittered grid,
-            // drawn AFTER the ground textures (soil, rock, sand, wetland) so nothing of the ground lies on a crown. The tree
-            // cover sets how many grid sites carry a crown and how big they are, never a transparency. Grid size
-            // Sz = 30 m·2^k ≥ 5.5 px (V3.4.0b; 2.6 px in 3.4.0 was too small to show the crown relief), so whole-map views show tree clusters and deep zooms single crowns at the same density.
-            // V3.4.0b: every crown has a height; a pixel is shaded by any crown that stands higher than the surface at that
-            // pixel (ground 0, or the crown it shows) and whose sun-ward-displaced disc covers it — the shadow length grows
-            // with the height difference, so crowns shade the ground AND the lower crowns behind them (relief of the canopy)
-            if (wF > 0.01) {
-              const q = Math.min(1, wF / 0.82), fill = smooth(0.6, 1, wF), con = ap(13);
-              const uC = (rx0 + fxc * csB) * cellM / SzM, vC = gyBase * cellM / SzM;
-              const wu = uC + 0.35 * cnz.n2(uC * 0.13, vC * 0.13), wv = vC + 0.35 * cnz.n2(uC * 0.13 + 7.1, vC * 0.13 - 3.3); // domain warp
-              const iu = Math.floor(wu), iv = Math.floor(wv), eW = mPerPx / SzM;
-              let nC = 0, best = -1, bk = -1;
-              for (let dv = -2; dv <= 1; dv++) for (let du = -2; du <= 1; du++) { // −2: crowns up-sun can shade this pixel
-                const cu = iu + du, cv2 = iv + dv;
-                if (hash2(cu * 3 + 1, cv2 * 5 + 2) >= q) continue;
-                const h3 = hash2(cu + 911, cv2 - 377), isC = hash2(cu - 51, cv2 + 13) < con ? 1 : 0;
-                const ccx = cu + 0.5 + 0.8 * (hash2(cu + 17, cv2) - 0.5), ccy = cv2 + 0.5 + 0.8 * (hash2(cu, cv2 + 29) - 0.5);
-                const rr = (0.5 + 0.22 * fill) * (0.75 + 0.5 * h3) * (isC ? 0.72 : 1);
-                const ex = wu - ccx, ey = wv - ccy;
-                CX[nC] = ex; CY[nC] = ey; CR[nC] = rr; CH3[nC] = h3; CC[nC] = isC;
-                CHt[nC] = rr * (isC ? 2.6 : 1.7) * (0.8 + 0.4 * hash2(cu + 3, cv2 + 77)); // crown top height (cell units)
-                const cov = rr - Math.sqrt(ex * ex + ey * ey);
-                if (cov > -eW && cov + h3 * 0.05 > best) { best = cov + h3 * 0.05; bk = nC; }
-                nC++;
-              }
-              let hp = 0, nxC = 0, nyC = 0, nz2 = 0;
-              if (bk >= 0 && best > -eW) {
-                cA = clamp(best / eW + 0.5, 0, 1); cCon = CC[bk];
-                nxC = CX[bk] / CR[bk]; nyC = CY[bk] / CR[bk]; nz2 = Math.max(0, 1 - nxC * nxC - nyC * nyC);
-                hp = CHt[bk] * (cCon ? 0.45 + 0.55 * Math.sqrt(nz2) : 0.75 + 0.25 * Math.sqrt(nz2)); // surface height on the crown
-              }
-              // cast shadows: sun from the upper left at ≈ 40° elevation → shadow offset = Δh·(0.85, 0.85)
-              let shad = 0;
-              for (let k = 0; k < nC; k++) {
-                if (k === bk && cA > 0.5) continue;
-                const dh = CHt[k] - hp;
-                if (dh <= 0) continue;
-                const sx = CX[k] - 0.85 * dh * 0.55, sy = CY[k] - 0.85 * dh * 0.55, r2 = CR[k] * (CC[k] ? 0.85 : 0.95);
-                const dd = Math.sqrt(sx * sx + sy * sy);
-                if (dd < r2 + eW) shad = Math.max(shad, clamp((r2 - dd) / (eW + 0.12 * r2) + 0.5, 0, 1) * smooth(0, 0.25, dh));
-              }
-              // ground under a closed canopy is in diffuse shade; cast shadows are dark and cool (sky-lit)
-              const gF = 1 - 0.35 * fill;
-              if (cA < 1) { const k = 1 - cA; col[0] *= 1 - (1 - gF) * k; col[1] *= 1 - (1 - gF) * k; col[2] *= 1 - (1 - gF) * k; }
-              if (cA > 0) {
-                const bh = CH3[bk];
-                // dome lighting: Lambert on the crown normal + bright sun-side rim, dark core-shadow side, rim occlusion
-                const ndl = clamp(-(nxC * lx + nyC * ly) * 0.9 + Math.sqrt(nz2) * lz * 1.1, 0, 1.2);
-                let lit = 0.42 + 0.78 * ndl;
-                if (cCon) lit *= 0.8 + 0.35 * Math.sqrt(nz2); // conical crowns: dark rim, bright apex
-                lit *= 1 - 0.22 * smooth(0.6, 1, Math.hypot(nxC, nyC)) * (0.5 + 0.5 * fill); // ambient occlusion at the edge
-                lit *= (0.86 + 0.28 * bh) * (1 + (canopy[ti] - 0.5) * 0.35 * clustT); // per-crown tone; cluster interior texture
-                let fr = ap(10), fg = ap(11), fb = ap(12);
-                if (cCon) { fr *= 0.86; fg *= 0.94; fb *= 0.92; }
-                if (wAu > 0.02 && !cCon) {
-                  const a = clamp(wAu / Math.max(wF, 0.05), 0, 1), hv = (bh * 7.31) % 1;
-                  if (hv < a * 0.85) { const A = bh < 0.3 ? AU1 : bh < 0.68 ? AU2 : AU3, k = 0.55 + 0.35 * ((bh * 13.7) % 1); fr += (A[0] - fr) * k; fg += (A[1] - fg) * k; fb += (A[2] - fb) * k; }
-                }
-                col[0] += (fr * lit - col[0]) * cA; col[1] += (fg * lit - col[1]) * cA; col[2] += (fb * lit - col[2]) * cA;
-              }
-              if (shad > 0) { const k = 0.58 * shad; col[0] *= 1 - k * 1.05; col[1] *= 1 - k; col[2] *= 1 - k * 0.78; }
             }
             // farmland & towns around the settlements
             const u = bl(Ua) + m1 * 0.1, ct = cities[FS.CI[i]];
@@ -1932,19 +1887,125 @@
                 mc(128 + (u0 - 128) * urbLod, 122 + (u1 - 122) * urbLod, 114 + (u2 - 114) * urbLod, urb);
               }
             }
-            // snow cover (seasonal snow line + perennial snow); conifer crowns poke through
+            // snow on the ground (V3.4.1, SPEC 8.4): depletion curve of a log-normal sub-grid pack (Liston 2004; Luce &
+            // Tarboton 2004) — cover = Φ((ln(SWE/8 mm) − σ²/2 + k·σ·z) / (σ·√(1 − k²))); k = the share of the variability
+            // the pixel resolves (drift features ≈ 70–240 m), z a world-space noise + sastrugi streaks along the wind. Coarse
+            // views show the expected cover (k → 0), close views the patches — the snow-covered fraction is the same
             if (wS > 0.02) {
-              // V3.4.0b (SPEC 8.4): the lie of the snow follows the wind and the snowfall — wind-scoured windward slopes and
-              // crests are thin and patchy with sastrugi streaks along the wind (rock and grass show through), lee slopes and
-              // heavy-snowfall areas carry a thick, smooth, brighter pack
-              const pat = ap(15), drf = ap(16), ang = app[(fx < 0.5 ? (fy < 0.5 ? ia : ic) : fy < 0.5 ? ib : id) + 17];
-              const ca = Math.cos(ang), sa = Math.sin(ang), along = px * ca + py * sa, perp = -px * sa + py * ca;
-              const streak = Math.sin(perp * 0.75 + 2.2 * Math.sin(along * 0.045 + m1 * 3) + m1 * 7) * 0.5 + 0.5;
-              const thr = wS + (m1 - 0.5) * (0.22 + 0.5 * pat) + gr * 0.04 + (streak - 0.5) * 0.45 * pat + 0.18 * drf - 0.1 * pat;
-              const sn = smooth(0.32 - 0.1 * drf, 0.62 + 0.18 * pat, thr) * (1 - cA * (cCon ? 0.8 : 0.45));
-              const v = (0.93 + gr * 0.05) * (1 - 0.07 * pat) * (1 + 0.035 * drf);
-              mc(SNOW[0] * v, SNOW[1] * v, SNOW[2] * v * (1 + 0.02 * pat), sn);
+              const sig = Math.max(0.08, ap(15)), drf = ap(16), swe = ap(18), fresh = ap(20);
+              const kR = smooth(0.7, 2.5, 120 / mPerPx);
+              let z = 0;
+              if (kR > 0.01) {
+                const ang = app[(fx < 0.5 ? (fy < 0.5 ? ia : ic) : fy < 0.5 ? ib : id) + 17], ca = Math.cos(ang), sa = Math.sin(ang);
+                const al = (xmW * ca + ymW * sa) / 25, pe = (-xmW * sa + ymW * ca) / 6;
+                const streak = Math.sin(pe + 2.2 * Math.sin(al * 0.18 + m1 * 3) + m1 * 7) * smooth(0.3, 0.75, sig) * smooth(1.5, 4, 6 / mPerPx);
+                const zn = (0.75 * cnz.n2(xmW / 240 + 50.3, ymW / 240 - 21.1) + 0.5 * cnz.n2(xmW / 70 - 9.7, ymW / 70 + 40.2) * smooth(0.7, 2.5, 35 / mPerPx)) / 0.21;
+                z = clamp(0.85 * zn + 0.9 * streak + (gr - 0.5) * 0.4, -3.5, 3.5);
+              }
+              const mu = Math.log(Math.max(swe, 0.05) / (8 * (1 - 0.4 * drf))) - 0.5 * sig * sig;
+              const sn = Math.max(Phi((mu + kR * sig * z) / (sig * Math.sqrt(Math.max(0.0025, 1 - kR * kR)))), smooth(0.8, 0.95, wS));
+              // albedo: fresh snow bright and cool white, old snow (melt, dust) duller (≈ 0.85 → 0.6 in the visible)
+              const v = (0.85 + 0.13 * fresh + 0.03 * drf) * (0.97 + gr * 0.05);
+              mc(SNOW[0] * v * (1.01 - 0.03 * fresh), SNOW[1] * v, SNOW[2] * v * (1 + 0.02 * fresh), sn);
+              sVis = sn;
             }
+            // V3.4.1 (SPEC 8.4): trees after the ground (soil, rock, sand, wetland, farmland, ground snow).
+            // ① the stand: tree cover → local cover pc with gaps / groves from world-space noise (110 m and 30 m octaves,
+            //   faded out where the pixel cannot resolve them); closed stands get fine regular gaps, open woodland clumps.
+            // ② Li–Strahler (1985) mix of a Boolean crown model at the current sun: sunlit ground Kg = (1 − C)(1 − C')^(0.85/sin h),
+            //   C' the mean of the local and the up-sun cover (stand edges cast their shadow onto the clearing), sunlit
+            //   crown share ½(1 + sin h) less mutual shading; shadows are sky-lit (cool), leafless crowns see-through.
+            // ③ deep zoom (crown ≥ 1.8…3.2 px): single crowns, log-normal size, emergents, cones / domes, shadows by the sun.
+            if (wF > 0.01) {
+              const con = ap(13), bareF = ap(21), cload = ap(19);
+              const dC = 10 - 4 * con, HtM = 18 + 4 * con; // crown diameter / tree height (m)
+              const clump = 1 - smooth(0.35, 0.8, wF), wn0 = 0.3 + 0.3 * clump, wn1 = 0.4 + 0.5 * clump, wn2 = 0.6 - 0.35 * clump;
+              const a0 = smooth(1.2, 3, 400 / mPerPx) * wn0, a1 = smooth(1.2, 3, 110 / mPerPx) * wn1, a2 = smooth(1.2, 3, 30 / mPerPx) * wn2;
+              const res = (a0 + a1 + a2) / (wn0 + wn1 + wn2), nrmN = 1.6 / Math.sqrt(a0 * a0 + a1 * a1 + a2 * a2 + 1e-9), e = 0.1 + 0.12 * (1 - clump);
+              const pAt = (x, y) => {
+                const g0 = 0.5 + nrmN * (a0 * cnz.n2(x / 400 - 7.3, y / 400 + 3.9) + (a1 ? a1 * cnz.n2(x / 110, y / 110) : 0) + (a2 ? a2 * cnz.n2(x / 30 + 31.7, y / 30 - 17.3) : 0));
+                return wF + (smooth(1 - wF - e, 1 - wF + e, g0) - wF) * res;
+              };
+              // stand tone (age classes, species patches, canopy roughness) at 1.5 km / 400 m — visible even in closed forest
+              const tn = smooth(1.2, 3, 1500 / mPerPx) * cnz.n2(xmW / 1500 + 11.1, ymW / 1500 - 5.7) + 0.6 * smooth(1.2, 3, 400 / mPerPx) * cnz.n2(xmW / 400 + 2.3, ymW / 400 + 8.8);
+              const aC = 1 - 0.6 * bareF, Lm = Math.min(HtM * Lsh, 160);
+              const pc = res > 0.01 ? clamp(pAt(xmW, ymW), 0, 1) : wF, C = pc * aC;
+              const pu = res > 0.01 ? clamp(pAt(xmW + AZX * Lm, ymW + AZY * Lm), 0, 1) * aC : C;
+              const Kg = (1 - C) * Math.pow(1 - clamp(0.5 * (C + pu), 0, 0.97), 0.85 / lzT), Kz = Math.max(0, 1 - C - Kg);
+              const grn = smooth(0.4, 1.5, dC / mPerPx);
+              const kc = clamp(0.5 * (1 + lzT) * (1 - 0.35 * C * (1 - lzT)) * (1 - 0.15 * con) * (1 + (canopy[ti] - 0.5) * 0.8 * grn) * (1 + 0.45 * tn), 0.1, 0.95);
+              // crown colour: autumn variegation, snow held on the crowns (conifers most, leafless twigs little)
+              let fr = ap(10) * (1 + 0.12 * tn), fg = ap(11) * (1 + 0.1 * tn), fb = ap(12) * (1 + 0.06 * tn);
+              if (wAu > 0.02) {
+                const a = clamp(wAu / Math.max(wF, 0.05), 0, 1) * (1 - con), hv = clamp(canopy[ti] * 0.6 + m1 * 0.8 - 0.2, 0, 1);
+                const A = hv < 0.33 ? AU1 : hv < 0.66 ? AU2 : AU3, k = a * (0.45 + 0.35 * grn * gr);
+                fr += (A[0] - fr) * k; fg += (A[1] - fg) * k; fb += (A[2] - fb) * k;
+              }
+              const ld = cload * (0.3 + 0.4 * con) * (1 - 0.6 * bareF);
+              if (ld > 0) { fr += (SNOW[0] - fr) * ld; fg += (SNOW[1] - fg) * ld; fb += (SNOW[2] - fb) * ld; }
+              // shade colours: crowns' core shadow, cast shadow on the ground (cooler on snow: sky light)
+              const sT = 0.36 + 0.3 * bareF, sR = sT * (0.92 - 0.12 * sVis), sG = sT * (1 - 0.06 * sVis), sB = sT * (1.16 + 0.12 * sVis);
+              const g0r = col[0], g0g = col[1], g0b = col[2];
+              const kL = C * kc, kS = C - kL;
+              col[0] = kL * fr * 1.1 + kS * fr * 0.5 + Kg * g0r + Kz * g0r * sR;
+              col[1] = kL * fg * 1.1 + kS * fg * 0.55 + Kg * g0g + Kz * g0g * sG;
+              col[2] = kL * fb * 1.1 + kS * fb * 0.66 + Kg * g0b + Kz * g0b * sB;
+              cA = C;
+              const wI = smooth(1.8, 3.2, dC / mPerPx);
+              if (wI > 0) {
+                // single crowns on a world grid with spacing = crown diameter
+                const uC = xmW / dC, vC = ymW / dC, eW = mPerPx / dC, q = Math.min(1, pc / 0.82), jit = 0.8 - 0.45 * smooth(0.6, 0.9, wF), HtC = HtM / dC;
+                const iu = Math.floor(uC), iv = Math.floor(vC), sdx = -AZX, sdy = -AZY;
+                let nC = 0, best = -1, bk = -1;
+                for (let dv = -3; dv <= 1; dv++) for (let du = -3; du <= 1; du++) { // up-sun crowns can shade this pixel
+                  const cu = iu + du, cv2 = iv + dv;
+                  if (hash2(cu * 3 + 1, cv2 * 5 + 2) >= q) continue;
+                  const h3 = hash2(cu + 911, cv2 - 377), isC = hash2(cu - 51, cv2 + 13) < con ? 1 : 0;
+                  const zz = (h3 + hash2(cu + 5, cv2 + 61) + hash2(cu - 77, cv2 - 9) - 1.5) * 2; // ≈ N(0, 1)
+                  const emg = !isC && hash2(cu + 301, cv2 + 7) < 0.04 ? 1 : 0;
+                  const ccx = cu + 0.5 + jit * (hash2(cu + 17, cv2) - 0.5), ccy = cv2 + 0.5 + jit * (hash2(cu, cv2 + 29) - 0.5);
+                  const rr = Math.min(1.1, 0.5 * (0.85 + 0.15 * wF) * Math.exp(0.3 * zz) * (emg ? 1.45 : 1) * (isC ? 0.8 : 1));
+                  const ex = uC - ccx, ey = vC - ccy;
+                  CX[nC] = ex; CY[nC] = ey; CR[nC] = rr; CH3[nC] = h3; CC[nC] = isC;
+                  CHt[nC] = HtC * (0.9 + 0.12 * zz) * (emg ? 1.3 : 1);
+                  const cov = rr - Math.sqrt(ex * ex + ey * ey);
+                  if (cov > -eW && CHt[nC] + cov * 0.3 > best) { best = CHt[nC] + cov * 0.3; bk = nC; } // the higher crown is on top
+                  nC++;
+                }
+                let hp = 0, nxC = 0, nyC = 0, nz2 = 0, cI = 0, isCon = 0;
+                if (bk >= 0) {
+                  const cov = CR[bk] - Math.hypot(CX[bk], CY[bk]);
+                  cI = clamp(cov / eW + 0.5, 0, 1); isCon = CC[bk];
+                  nxC = CX[bk] / CR[bk]; nyC = CY[bk] / CR[bk]; nz2 = Math.max(0, 1 - nxC * nxC - nyC * nyC);
+                  hp = CHt[bk] - CR[bk] * (isCon ? 2.4 * (1 - Math.sqrt(nz2)) : 1 - Math.sqrt(nz2)); // dome / cone surface
+                }
+                let shad = 0;
+                for (let k = 0; k < nC; k++) {
+                  if (k === bk && cI > 0.5) continue;
+                  const dh = CHt[k] - hp;
+                  if (dh <= 0) continue;
+                  const L = Math.min(dh * Lsh, 2.8), sx = CX[k] - sdx * L, sy = CY[k] - sdy * L, r2 = CR[k] * (CC[k] ? 0.8 : 0.95);
+                  const dd = Math.sqrt(sx * sx + sy * sy);
+                  if (dd < r2 + eW) shad = Math.max(shad, clamp((r2 - dd) / (eW + 0.12 * r2) + 0.5, 0, 1) * smooth(0, 0.25, dh) * (1 - 0.65 * bareF));
+                }
+                let ir = g0r, ig = g0g, ib2 = g0b;
+                if (shad > 0) { ir *= 1 - shad * (1 - sR); ig *= 1 - shad * (1 - sG); ib2 *= 1 - shad * (1 - sB); }
+                if (cI > 0) {
+                  const bh = CH3[bk];
+                  const ndl = clamp(-(nxC * lxT + nyC * lyT) * 0.9 + Math.sqrt(nz2) * lzT * 1.1, 0, 1.2);
+                  let lit = 0.45 + 0.75 * ndl;
+                  if (isCon) lit *= 0.8 + 0.35 * Math.sqrt(nz2);
+                  lit *= (1 - 0.1 * smooth(0.7, 1, Math.hypot(nxC, nyC))) * (0.88 + 0.24 * bh) * (1 - 0.45 * shad);
+                  let cr = fr, cg = fg, cb = fb;
+                  if (isCon) { cr *= 0.86; cg *= 0.94; cb *= 0.92; }
+                  const k2 = cI * aC;
+                  ir += (cr * lit - ir) * k2; ig += (cg * lit - ig) * k2; ib2 += (cb * lit - ib2) * k2;
+                }
+                col[0] += (ir - col[0]) * wI; col[1] += (ig - col[1]) * wI; col[2] += (ib2 - col[2]) * wI;
+                cA += (cI * aC - cA) * wI;
+              }
+              sTot = sVis * (1 - cA) + cA * ld;
+            } else sTot = sVis;
             const ldv = bl(LDa), sdv = bl(SD), fav = bl(FA), clv = bl(CL);
             if (fav > 0.0006) mc(GRAV[0] * (0.92 + gr * 0.1), GRAV[1] * (0.92 + gr * 0.1), GRAV[2] * (0.92 + gr * 0.1), smooth(0.0006, 0.006, fav) * 0.38 * (1 - cA) * (1 - wS));
             // river corridor & coast landforms: natural levees (light, drier, often settled), back swamps (dark,
@@ -1970,11 +2031,27 @@
             const ddy = (mid[rD | (px & 255)] - mid[rU | (px & 255)]) * bump + (strata[rD | (px & 255)] - strata[rU | (px & 255)]) * wRg * 0.12;
             // V3.4: shading after snow — a snow pack smooths the micro relief and its edge (thick lee / thin crest) reads as
             // a gentle step in the hillshade
-            const sA = smooth(0.3, 0.8, wS), sgx = (app[ib + 6] - app[ia + 6]) * (1 - fy) + (app[id + 6] - app[ic + 6]) * fy, sgy = (app[ic + 6] - app[ia + 6]) * (1 - fx) + (app[id + 6] - app[ib + 6]) * fx;
-            const nx = -gxv * Z - ddx * (1 - 0.6 * sA) - sgx * 0.6 / csB * (1 - sA * 0.5), ny = -gyv * Z - ddy * (1 - 0.6 * sA) - sgy * 0.6 / csB * (1 - sA * 0.5);
+            // V3.4.1: the snow-edge step uses bilinearly interpolated central differences (C0-continuous: the one-sided cell
+            // differences made a cell-sized staircase at deep zoom) and a fixed strength per base cell (≤ 2.4 per FS cell)
+            const sA = smooth(0.3, 0.8, wS);
+            let sgx = 0, sgy = 0;
+            if (wS > 0.005 || app[ib + 6] + app[ic + 6] + app[id + 6] > 0.015) {
+              const xm1 = x0 > 0 ? STRIDE : 0, xp2 = x0 + 2 < fw ? STRIDE : 0, ym1 = y0 > 0 ? fw * STRIDE : 0, yp2 = y0 + 2 < fh ? fw * STRIDE : 0;
+              const cdx = (k, l, r) => (app[k + r + 6] - app[k - l + 6]) * 0.5;
+              sgx = (cdx(ia, xm1, STRIDE) * (1 - fx) + cdx(ib, STRIDE, xp2) * fx) * (1 - fy) + (cdx(ic, xm1, STRIDE) * (1 - fx) + cdx(id, STRIDE, xp2) * fx) * fy;
+              sgy = (cdx(ia, ym1, fw * STRIDE) * (1 - fy) + cdx(ic, fw * STRIDE, yp2) * fy) * (1 - fx) + (cdx(ib, ym1, fw * STRIDE) * (1 - fy) + cdx(id, fw * STRIDE, yp2) * fy) * fx;
+              const kS = (0.6 / csB) * Math.min(1, csB / 0.25) * (1 - sA * 0.5);
+              sgx *= kS; sgy *= kS;
+            }
+            const nx = -gxv * Z - ddx * (1 - 0.6 * sA) - sgx, ny = -gyv * Z - ddy * (1 - 0.6 * sA) - sgy;
             const diff = Math.max(0, (nx * lx + ny * ly + lz) / Math.sqrt(nx * nx + ny * ny + 1));
             const sh = clamp(0.3 + 0.74 * (diff / lz), 0.3, 1.28);
             r = col[0] * sh; g = col[1] * sh; b = col[2] * sh;
+            // V3.4.1: snow in the shade is lit by the blue sky (cool), sunlit snow slightly warm
+            if (sTot > 0.02) {
+              const t = sTot * clamp((1.02 - sh) / 0.55, 0, 1), wm = sTot * smooth(1.02, 1.25, sh) * 0.04;
+              r *= 1 - 0.2 * t + wm; g *= 1 - 0.08 * t; b *= 1 + 0.07 * t - wm;
+            }
             const lum = r * 0.3 + g * 0.59 + b * 0.11;
             r += (lum - r) * 0.12; g += (lum - g) * 0.12; b += (lum - b) * 0.12;
           } else if (lk >= 0.5) {

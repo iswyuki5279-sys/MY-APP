@@ -3223,7 +3223,26 @@
     // wind per month at the cell (climate grid, bilinear) and relief probes for exposure / lee
     const rr = Math.max(1, Math.round(1 / cellKm)), Lu = Math.max(1, Math.round(1.5 / cellKm));
     const hAt = (x, y) => Hs[clamp(Math.round(y), 0, fh - 1) * fw + clamp(Math.round(x), 0, fw - 1)];
-    const sfac = new Float32Array(MONTHS), scr = new Float32Array(MONTHS), sadd = new Float32Array(MONTHS);
+    const sfac = new Float32Array(MONTHS), scr = new Float32Array(MONTHS), sadd = new Float32Array(MONTHS), mfac = new Float32Array(MONTHS), moff = new Float32Array(MONTHS);
+    if (!FS.swe) FS.swe = Array.from({ length: MONTHS }, () => new Float32Array(n));
+    FS.sx = new Float32Array(n); FS.snowCV = new Float32Array(n); FS.sweMin = new Float32Array(n);
+    // V3.4.1 (SPEC 6.2): Winstral Sx — the upwind horizon (max upwind slope, tan) out to d_max ≈ 300 m (≥ 1 cell),
+    // averaged over the wind direction ± 25°; > 0 sheltered (drifts, cornices), < 0 exposed (scoured)
+    const dmaxC = Math.max(1, 0.3 / cellKm), KSX = Math.min(5, Math.ceil(dmaxC)), stSX = dmaxC / KSX, mSX = 1 / (cellKm * 1000);
+    const CA25 = Math.cos(0.436), SA25 = Math.sin(0.436);
+    const sxDir = (xi, yi, h0, ex, ey) => {
+      let best = -1e9;
+      for (let k = 1; k <= KSX; k++) {
+        const d = k * stSX, s = ((hAt(xi + ex * d, yi + ey * d) - h0) * ZU * mSX) / d;
+        if (s > best) best = s;
+      }
+      return best;
+    };
+    // V3.4.1 (SPEC 6.2, Hock 1999; Pellicciotti et al. 2005): radiation-weighted degree-day melt — potential noon insolation
+    // on the slope relative to the flat, I_rel (effective sun elevation 0.75·h_noon ≈ the daily mean); melt factor
+    // × (0.5 + 0.5·I_rel) and the radiative melt as an equivalent temperature offset 2.5 °C·(I_rel − 1)
+    const sinD = new Float32Array(MONTHS);
+    for (let m = 0; m < MONTHS; m++) sinD[m] = declM(m);
     for (let i = 0; i < n; i++) {
       let pet = 0, tw = -99, tc = 99, ta = 0;
       for (let m = 0; m < MONTHS; m++) { const t = FS.Ts[m][i]; T[m] = t; pet += petM(t); ta += t; if (t > tw) tw = t; if (t < tc) tc = t; }
@@ -3237,6 +3256,19 @@
       // stays keep = 1 − smoothstep(30°, 46°, θ)·0.97 (≥ 46°: avalanches / sloughing strip the face to bare rock)
       const slp0 = slopeDeg(FS.GX[i], FS.GY[i], kz), keep = 1 - 0.97 * smooth(30, 46, slp0);
       // ③ snow redistribution by the wind (only where it can snow at all)
+      // per-month melt factor from the slope aspect / sun (flat ground: 1)
+      {
+        const byL = y0 + (yi + 0.5) * cs - 0.5, phiL = clamp(D.phiC + (0.5 - (byL + 0.5) / GH) * D.latSpan, -85, 85);
+        const gxk = FS.GX[i] * kz, gyk = FS.GY[i] * kz, nrm = Math.sqrt(1 + gxk * gxk + gyk * gyk);
+        for (let m = 0; m < MONTHS; m++) {
+          const hN = 90 - Math.abs(phiL - sinD[m]);
+          if (hN <= 2) { mfac[m] = 1; moff[m] = 0; continue; }
+          const he = (0.75 * hN * Math.PI) / 180, sH = Math.sin(he), cH = Math.cos(he), sy = phiL >= sinD[m] ? 1 : -1;
+          const ir = clamp((sH - gyk * sy * cH) / nrm / sH, 0, 3);
+          mfac[m] = 0.5 + 0.5 * ir; moff[m] = 2.5 * (ir - 1);
+        }
+      }
+      let sxSum = 0, sxN = 0, scSum = 0;
       if (land && tc < 2) {
         const h0 = Hs[i];
         const conv = (h0 - (hAt(xi - rr, yi) + hAt(xi + rr, yi) + hAt(xi, yi - rr) + hAt(xi, yi + rr)) / 4) * ZU; // m, + = ridge
@@ -3249,13 +3281,16 @@
           const moist = smooth(15, 120, FS.Ps[m][i]);
           const wind = smooth(0.006, 0.08, sw), lee = smooth(0.006, 0.08, -sw);
           const ux = clamp(Math.round(xi - (u / sp) * Lu), 0, fw - 1), uy = clamp(Math.round(yi - (v / sp) * Lu), 0, fh - 1);
-          const up = (Hs[uy * fw + ux] - h0) * ZU; // relief just upwind (m)
-          const drift = lee * smooth(8, 60, up) * smooth(3, 8, sp);
-          const scour = smooth(6, 13, sp * (1 + 0.8 * ridge)) * (0.35 + 0.65 * ridge);
-          sfac[m] = (1 + 1.1 * wind * moist) * (1 - 0.8 * scour);
+          const ex = -u / sp, ey = -v / sp; // upwind unit vector (cells)
+          const Sx = (sxDir(xi, yi, h0, ex, ey) + sxDir(xi, yi, h0, ex * CA25 - ey * SA25, ex * SA25 + ey * CA25) + sxDir(xi, yi, h0, ex * CA25 + ey * SA25, -ex * SA25 + ey * CA25)) / 3;
+          const shelter = smooth(0.02, 0.2, Sx), expo = smooth(0.01, 0.15, -Sx), ex2 = Math.max(ridge, expo);
+          const drift = Math.max(shelter, 0.6 * lee) * smooth(3, 8, sp);
+          const scour = smooth(6, 13, sp * (1 + 0.8 * ex2)) * (0.35 + 0.65 * ex2);
+          sfac[m] = (1 + 1.1 * wind * moist) * (1 - 0.8 * scour) * (1 + 1.5 * clamp(Sx, -0.2, 0.3) * smooth(2, 6, sp));
           scr[m] = scour;
+          if (T[m] < 0.5) { sxSum += Sx; sxN++; scSum += scour; }
           // lee drift: snow blown over the ridge settles where the wind slows (fed by the upwind snowfall)
-          sadd[m] = drift * 0.7 * FS.Ps[m][uy * fw + ux] * smooth(1.5, -1.5, FS.Ts[m][uy * fw + ux]);
+          sadd[m] = drift * 0.5 * FS.Ps[m][uy * fw + ux] * smooth(1.5, -1.5, FS.Ts[m][uy * fw + ux]);
         }
       } else for (let m = 0; m < MONTHS; m++) { sfac[m] = 1; scr[m] = 0; sadd[m] = 0; }
       // snow pack: two passes over the year reach the periodic state
@@ -3264,9 +3299,14 @@
         for (let m = 0; m < MONTHS; m++) {
           const t = T[m], p = FS.Ps[m][i];
           swe += (p * smooth(1.5, -1.5, t) * sfac[m] + sadd[m]) * keep;
-          swe = Math.max(0, swe - 3.5 * 30.4 * Math.max(0, t + 0.5)) * (1 - 0.25 * scr[m]) * (0.35 + 0.65 * keep); // + wind-borne loss, sloughing
-          if (pass) { FS.snow[m][i] = Math.round(255 * smooth(4, 45, swe)); if (FS.swe) FS.swe[m][i] = swe; if (swe < minS) minS = swe; }
+          swe = Math.max(0, swe - 3.5 * mfac[m] * 30.4 * Math.max(0, t + 0.5 + moff[m])) * (1 - 0.25 * scr[m]) * (0.35 + 0.65 * keep); // + wind-borne loss, sloughing
+          if (pass) { FS.snow[m][i] = Math.round(255 * smooth(4, 45, swe)); FS.swe[m][i] = swe; if (swe < minS) minS = swe; }
         }
+      FS.sweMin[i] = minS;
+      // V3.4.1 (SPEC 6.2, Liston 2004): sub-grid CV of the snow pack — calm / flat 0.15, wind-scoured rough terrain up to ≈ 0.9
+      const sxM = sxN ? sxSum / sxN : 0, scM = sxN ? scSum / sxN : 0;
+      FS.sx[i] = sxM;
+      FS.snowCV[i] = clamp(0.15 + 0.55 * scM + 0.3 * smooth(0.03, 0.25, Math.abs(sxM)) + 0.15 * smooth(20, 35, slp0), 0.1, 0.95);
       const perennial = smooth(30, 120, minS);
       FS.perm[i] = Math.round(255 * perennial);
       if (!land) { FS.bio[i] = FS.lake[i] > 0.5 ? B.LAKE : B.OCEAN; continue; }
@@ -3317,13 +3357,14 @@
   /* 12-month appearance: per cell colour + texture weights (stride 15):
      0–2 ground r g b (soil + herb layer, no tree crowns) | 3 tree cover | 4 desert | 5 rock | 6 snow | 7 wet pools |
      8 autumn variegation | 9 frozen water | 10–12 crown r g b | 13 conifer share | 14 dominant rock type (0–4) |
-     15 snow patchiness (wind scour × thin snowfall) | 16 snow drift / fresh-snow load | 17 wind direction (rad, nearest cell)
+     15 σ of the sub-grid snow pack (log-normal, from the CV) | 16 snow drift / shelter / cornice | 17 wind direction (rad) |
+     18 mean SWE (mm) | 19 snow load on the crowns (0–1) | 20 snow freshness (0 old … 1 new) | 21 leafless share of the crowns
      V3.4 (SPEC 6.4): crowns are drawn by L6 as discrete opaque elements whose spacing follows the tree cover, so the
      ground colour no longer contains the crowns. Vegetation in six types (annual grasses, perennial grasses / meadows,
      evergreen broadleaf, deciduous broadleaf, evergreen conifer, shrubs) mixed by climate × soil × slope and a
      multi-scale mosaic (15–40 / 3–8 / 0.5–2 km patches); the biome is only the prior. Southern-hemisphere phenology:
      the seasonal phase is shifted by 6 months with weight ½(1 − tanh(φ/12°)) (Zhang et al. 2003). */
-  const STRIDE = 18;
+  const STRIDE = 22;
   const PAL = {
     ice: [224, 230, 238], rock: [124, 114, 104], desert: [196, 170, 126], rain: [30, 62, 34], lava: [58, 52, 52], scoria: [104, 84, 74],
     taiga: [[40, 58, 48], [34, 58, 42], [38, 56, 46], [44, 56, 52]],
@@ -3363,7 +3404,7 @@
   }
   function appearance(FS, mi) {
     const n = FS.w * FS.h, out = new Float32Array(n * STRIDE), w = new Float32Array(NB), kz = FS.kz, fw = FS.w;
-    const tmp = [0, 0, 0], tmp2 = [0, 0, 0], tA = [0, 0, 0], tB = [0, 0, 0], acc = new Float32Array(8);
+    const tmp = [0, 0, 0], tmp2 = [0, 0, 0], tA = [0, 0, 0], tB = [0, 0, 0], acc = new Float32Array(9);
     const FC = [0, 0, 0], HC = [0, 0, 0], SC = [0, 0, 0], RC = [0, 0, 0];
     const MOS = mosaic(FS), cs = FS.cs || 1, y0 = FS.y0 || 0;
     const vegT = new Uint8Array(n), rockT = new Uint8Array(n);
@@ -3432,14 +3473,16 @@
       if (w[B.ICE]) { r += (PAL.ice[0] - r) * w[B.ICE]; g += (PAL.ice[1] - g) * w[B.ICE]; b += (PAL.ice[2] - b) * w[B.ICE]; }
       const a = FS.ash[i] * 0.12 * (1 - sv); // volcanic ash soils: lusher vegetation
       acc[0] += r * (1 - a); acc[1] += g * (1 + a * 0.4); acc[2] += b * (1 - a); acc[3] += au;
-      acc[4] += FC[0]; acc[5] += FC[1]; acc[6] += FC[2]; acc[7] += co / fs;
+      acc[4] += FC[0]; acc[5] += FC[1]; acc[6] += FC[2]; acc[7] += co / fs; acc[8] += db / fs;
       // dominant vegetation type (for the inspector): trees where the cover is high, else the herb / shrub layer
       W6[0] = ag * hcov * (1 - veg); W6[1] = (pg + wet) * hcov * (1 - veg); W6[2] = (eb / fs) * veg; W6[3] = (db / fs) * veg; W6[4] = (co / fs) * veg; W6[5] = sh * hcov * (1 - veg) / Math.max(0.3, hs / (ag + pg + sh + wet + 1e-6));
     };
-    // V3.4.0b (SPEC 6.4): how the snow lies — wind scour (strong wind on windward slopes / crests: thin, patchy, rock
-    // showing through, sastrugi streaks along the wind), lee drift and heavy snowfall (thick, smooth, bright)
+    // V3.4.1 (SPEC 6.4): how the snow lies — σ of the log-normal sub-grid pack (Liston 2004) from the L4 CV, the lee
+    // shelter (Winstral Sx > 0), cornices on crests just upwind of a sheltered lee, heavy fresh snowfall (smooth, bright),
+    // snow age (freshness → albedo), and the snow held on the crowns (Hedstrom & Pomeroy 1998: cold and calm keeps it,
+    // warmth and wind unload it)
     const WND = FS.wind || (FS.D0 && FS.D0.wind), WAN = FS.windAnn || (FS.D0 && FS.D0.windAnn);
-    const snowWind = (i, m, psn, o) => {
+    const snowWind = (i, m, psn, T, swe, o) => {
       const W = m < 12 ? WND && WND[m] : WAN;
       let u = 0, v = 0;
       if (W) {
@@ -3447,13 +3490,20 @@
         const cx = (bx + 0.5) / CF - 0.5, cy = (by + 0.5) / CF - 0.5;
         u = samp(W.u, CW, CH, cx, cy); v = samp(W.v, CW, CH, cx, cy);
       }
-      const sp = Math.hypot(u, v) + 1e-6, sw = ((u * FS.GX[i] + v * FS.GY[i]) / sp) * kz; // + windward
-      const exposed = smooth(0, 0.05, sw), lee = smooth(0, 0.05, -sw);
-      const heavy = smooth(8, 110, psn);
-      const scour = smooth(4, 13, sp) * (0.35 + 0.65 * exposed);
-      out[o + 15] = clamp(0.85 * scour + 0.45 * (1 - heavy) - 0.35 * lee * smooth(3, 9, sp), 0, 1);
-      out[o + 16] = clamp(0.6 * heavy + 0.6 * lee * smooth(3, 9, sp) - 0.3 * scour, 0, 1);
+      const sp = Math.hypot(u, v) + 1e-6, cv = FS.snowCV ? FS.snowCV[i] : 0.4, sx = FS.sx ? FS.sx[i] : 0;
+      const xi = i % fw, yi = (i / fw) | 0, dx = Math.round(u / sp), dy = Math.round(v / sp);
+      const j = clamp(yi + dy, 0, FS.h - 1) * fw + clamp(xi + dx, 0, fw - 1), sxD = FS.sx ? FS.sx[j] : 0;
+      const heavy = smooth(8, 110, psn), shelter = smooth(0.02, 0.2, sx);
+      const cornice = smooth(0, 0.06, -sx) * smooth(0.05, 0.2, sxD) * smooth(3, 9, sp);
+      out[o + 15] = Math.sqrt(Math.log(1 + cv * cv));
+      out[o + 16] = clamp(0.5 * heavy + 0.7 * shelter + 0.7 * cornice - 0.3 * smooth(0.01, 0.15, -sx) * smooth(5, 12, sp), 0, 1);
       out[o + 17] = Math.atan2(v, u);
+      out[o + 18] = swe;
+      if (m < 12) {
+        const calm = 1 - 0.8 * smooth(4, 9, sp);
+        out[o + 19] = clamp(Math.max(smooth(5, 40, psn) * smooth(0, -6, T), 0.55 * smooth(20, 100, swe) * smooth(-4, -12, T)) * calm, 0, 1);
+        out[o + 20] = clamp((1.5 * psn) / Math.max(swe, 5), 0, 1) * (1 - 0.6 * smooth(-1, 3, T));
+      } else { out[o + 19] = 0; out[o + 20] = 0.5; }
     };
     for (let i = 0; i < n; i++) {
       const o = i * STRIDE;
@@ -3517,19 +3567,19 @@
         one(mi, i, veg, hcov, ta + dT, tc + dT, aiJ);
         snow = Math.max(w[B.ICE] * 0.9, FS.snow[mi][i] / 255);
         leaf = smooth(2, 8, FS.Ts[mi][i]);
-        if (snow > 0.01) snowWind(i, mi, FS.Ps[mi][i] * smooth(1.5, -1.5, FS.Ts[mi][i]), o);
+        if (snow > 0.01) snowWind(i, mi, FS.Ps[mi][i] * smooth(1.5, -1.5, FS.Ts[mi][i]), FS.Ts[mi][i], FS.swe ? FS.swe[mi][i] : 45 * snow, o);
       } else {
         for (const m of [0, 3, 6, 9]) one(m, i, veg, hcov, ta + dT, tc + dT, aiJ);
-        for (let k = 0; k < 8; k++) acc[k] /= 4;
+        for (let k = 0; k < 9; k++) acc[k] /= 4;
         acc[3] = 0;
         snow = Math.max(w[B.ICE] * 0.9, perennial);
         leaf = 1;
-        if (snow > 0.01) snowWind(i, mi, FS.Pann[i] / 12, o);
+        if (snow > 0.01) snowWind(i, mi, FS.Pann[i] / 12, ta, FS.sweMin ? Math.max(FS.sweMin[i], 120 * w[B.ICE]) : 45 * snow, o);
       }
-      const decid = w[B.TEMPERATE] / Math.max(0.05, w[B.TEMPERATE] + w[B.TAIGA] + w[B.RAINFOREST]);
       const bare = (1 - veg) * (1 - hcov);
       out[o] = acc[0]; out[o + 1] = acc[1]; out[o + 2] = acc[2];
-      out[o + 3] = veg * (1 - decid * 0.45 * (1 - leaf)); // crown cover (leafless deciduous crowns are sparser)
+      out[o + 3] = veg; // crown cover (V3.4.1: leafless crowns are see-through, ch 21, instead of sparser)
+      out[o + 21] = clamp(acc[8] * (1 - leaf), 0, 1) * (mi < 12 ? 1 : 0);
       out[o + 4] = FS.soilC[i] * bare + w[B.SAVANNA] * 0.2 * (1 - veg); // sand / gravel texture
       out[o + 5] = (FS.soilR[i] + FS.soilV[i] * 0.6) * bare + w[B.TUNDRA] * 0.2; // rock texture
       out[o + 6] = snow;
