@@ -26,6 +26,8 @@
   // seasons follow the hemisphere of the map centre (φc < 0: January = summer, July = winter)
   const seasonIdx = (m) => (MSEASON[m] + ((D ? D.phiC : st.lat) < 0 ? 2 : 0)) % 4;
   const seasonOf = (m) => (m >= 12 ? '年' : ['春', '夏', '秋', '冬'][seasonIdx(m)]);
+  // V3.4 (SPEC 10): the version shown at the end of the top-left status (2D and 3D, every screen size) and in the 3D HUD
+  const APP_VER = 'v3.4';
   const monthLabel = (m) => (m >= 12 ? '年平均' : `${MJ[m]} · ${seasonOf(m)}`);
 
   /* ---------------- declarative registries — Layer 5 entries reserved with enabled:false ---------------- */
@@ -41,8 +43,8 @@
     { id: 'habit', label: '居住適性', enabled: false }, // Layer 5 (reserved)
   ];
   const VECTOR_OVERLAY_REGISTRY = [
-    { id: 'wind', label: '気流', enabled: true, def: false, anim: true, styles: ['aerial'], tip: '選択月の気流を3次元の粒子で表示。粒子は高度に応じて地表の風（貿易風・偏西風・季節風）と上空の風（反対貿易風・ジェット気流）の間で乗り換え、山の風上で上昇・風下で下降、ITCZ や前線で上昇、亜熱帯高圧帯で下降します。低い粒子＝暖色の白・細く遅い、高い粒子＝氷青〜白・太く速く、右下に影が伸びます（高いほど影が遠い）。' },
-    { id: 'curr', label: '海流', enabled: true, def: false, anim: true, styles: ['aerial'], tip: '選択月の海流（西岸強化の暖流・寒流＋前月の風によるエクマン流）。暖流＝赤／寒流＝青の流線。' },
+    { id: 'wind', label: '気流', enabled: true, def: false, anim: true, styles: ['aerial', 'hex'], tip: '選択月の気流を3次元の粒子で表示。粒子は高度に応じて地表の風（貿易風・偏西風・季節風）と上空の風（反対貿易風・ジェット気流）の間で乗り換え、山の風上で上昇・風下で下降、ITCZ や前線で上昇、亜熱帯高圧帯で下降します。低い粒子＝暖色の白・細く遅い、高い粒子＝氷青〜白・太く速く、右下に影が伸びます（高いほど影が遠い）。' },
+    { id: 'curr', label: '海流', enabled: true, def: false, anim: true, styles: ['aerial', 'hex'], tip: '選択月の海流（西岸強化の暖流・寒流＋前月の風によるエクマン流）。暖流＝赤／寒流＝青の流線。' },
     { id: 'crust', label: '地殻・火山', enabled: true, def: false, styles: ['aerial'], tip: '境界記号（赤▲収束・青｜発散・緑⇀横ずれ）、黒破線＝断層、火山（▲成層・◆楯状・◎カルデラ、赤＝活動的）。' },
     { id: 'contour', label: '等高線', enabled: true, def: false, styles: ['aerial'], tip: '海岸線 0 m（白）、±1000 m 毎の等高線・等深線と −200 m（大陸棚外縁）。湖は湖面で平ら。' },
     { id: 'hydro', label: '水系・分水嶺', enabled: true, def: false, styles: ['aerial'], tip: 'Strahler 次数別の河道強調と、D∞ 流向から求めた主要流域の分水界（破線）。' },
@@ -84,7 +86,7 @@
   const animOn = () => isAer() && (st.vec.wind || st.vec.curr);
 
   const scene = {
-    id: 'map', tab: '架空地図', name: '架空地図シミュレーター ver 3.0', desc: '', controls: [], ownUI: true,
+    id: 'map', tab: '架空地図', name: '架空地図シミュレーター ver 3.4', desc: '', controls: [], ownUI: true,
     _dbg: () => ({ D, A, view, st, det, places, rect, mode, go: (kx, ky, z) => { view.z = z; view.x = kx / D.Lx - 0.5 / z; view.y = ky / (D.km * GH) - 0.5 / z; clampView(); }, runs: (FS) => riverRuns(FS || D, riverZ(FS || D), FS ? FS.x0 : 0, FS ? FS.y0 : 0, FS ? FS.w * FS.cs : GW, FS ? FS.h * FS.cs : GH) }),
     init(stage) {
       host = stage;
@@ -340,7 +342,7 @@
     }
     const op = mkRange({ label: '面の不透明度', min: 0, max: 1, step: 0.01, get: () => st.baseAlpha, fmt: (v) => Math.round(v * 100) + '%', input: (v) => { st.baseAlpha = v; wake(); } }, A);
     syncers.push(() => { const off = st.base === 'none'; op._inp.disabled = off; op.classList.toggle('dis', off); });
-    // vector chips (aerial; labels also on the old map)
+    // vector chips (aerial; labels also on the old map; V3.4: 気流・海流 also in the 3D hex view)
     const V = (ui.vVec = el('div', 'mp-vgrp', null, sec));
     el('h4', null, 'ベクター・動線重畳', V);
     const chips = el('div', 'mp-chips', null, V);
@@ -365,7 +367,7 @@
     const r = el('div', 'mp-row', null, H); lbl('3D解像度', null, el('div', 'mp-rhead', null, r));
     mkSeg([['lo', '粗'], ['mid', '中'], ['hi', '密']], () => st.vres, (v) => { st.vres = v; voxDirty = true; Lab.busy(ensureStyle); syncUI(); }, r);
     mkToggle('地名タグ表示', null, () => st.tags, (v) => { st.tags = v; tagVer = -1; }, H);
-    syncers.push(() => { A.hidden = !isAer(); V.hidden = isHex(); O.hidden = !isOld(); H.hidden = !isHex(); });
+    syncers.push(() => { A.hidden = !isAer(); V.hidden = false; O.hidden = !isOld(); H.hidden = !isHex(); }); // V3.4: wind / current chips also in 3D
   }
   function buildGenNature(box) {
     const r = el('div', 'mp-row', null, box);
@@ -484,7 +486,7 @@
     else if (job) busy = detStatus === 'SIMULATING' ? '細密グリッド再計算中…' : detStatus === 'OLDHI' ? '高精細再描画中…' : '再ベイク中…';
     else if (isAer() && det && det.FS && view.z >= 1.5) busy = `細密 ${(det.FS.cs * D.km * 1000).toFixed(0)} m/格子`;
     else if (isOld() && oldHi && oldHi.z > view.z * 0.7 && oldHi.z < view.z * 1.5) busy = '高精細';
-    ui.status.textContent = (isHex() ? `${fmtLat(A.lat)} · ${Math.round(G.L_map_km)} km · ${typ}` : `1:${scs} · ${fmtLat(A.lat)} · ${Math.round(G.L_map_km)} km · ${typ}`) + (busy && mode !== 'phone' ? ` · ${busy}` : '');
+    ui.status.textContent = (isHex() ? `${fmtLat(A.lat)} · ${Math.round(G.L_map_km)} km · ${typ}` : `1:${scs} · ${fmtLat(A.lat)} · ${Math.round(G.L_map_km)} km · ${typ}`) + ` · ${APP_VER}` + (busy && mode !== 'phone' ? ` · ${busy}` : '');
     ui.status.classList.toggle('busy', !!(job || bjob));
     ui.zLbl.textContent = '×' + view.z.toFixed(view.z < 10 ? 1 : 0);
   }
@@ -855,6 +857,7 @@
     h += `<b>${bioName(P)}</b><br>${elevText(P)}<br>`;
     h += `気温 ${P.T.toFixed(1)} °C・降水量 ${P.P.toFixed(0)} mm/${m < 12 ? '月' : '年'}（${MJP[m]}）<br>`;
     if (P.wt === WT.LAND || P.wt === WT.RIVER) h += `乾燥指数 AI ${Math.min(P.AI, 99).toFixed(2)}・土壌水分 S ${P.Sm.toFixed(0)}<br>`;
+    if (P.wt === WT.LAND) h += surfText(P.bi) + '<br>';
     h += windText(x, y, m) + '<br>';
     if (P.wt === WT.SEA) h += seaText(x, y, m) + '<br>';
     if (notes.length) h += `<div class="c3">地形特記：${notes.join('・')}</div>`;
@@ -865,6 +868,11 @@
     const w = ui.chip.offsetWidth, hh = ui.chip.offsetHeight;
     ui.chip.style.left = (e.clientX + 16 + w > innerWidth - 8 ? e.clientX - w - 12 : e.clientX + 16) + 'px';
     ui.chip.style.top = Math.min(e.clientY + 16, innerHeight - hh - 8) + 'px';
+  }
+  // V3.4: dominant vegetation type and bedrock lithology (from the whole-map appearance pass)
+  function surfText(bi) {
+    if (!D.vegT) S.appearance(D, 12);
+    return `植生：${S.VEG_JP[D.vegT[bi]]}・岩質：${S.ROCK_JP[D.rockT[bi]]}`;
   }
   function setPin(x, y) { pin = { x, y, more: false }; renderPin(); wake(); }
   function renderPin() {
@@ -878,6 +886,7 @@
     h += `<div class="mp-card-s">${fmtLat(latAtY(P.y))} · ${kmXY(P.x, P.y)} · ${bioName(P)}</div>`;
     h += `<div class="mp-card-s">${monthLabel(P.m)}：${P.T.toFixed(1)} °C・${P.P.toFixed(0)} mm/${P.m < 12 ? '月' : '年'} · ${windText(P.x, P.y, P.m)}</div>`;
     if (P.wt === WT.SEA) h += `<div class="mp-card-s">${seaText(P.x, P.y, P.m)}</div>`;
+    if (P.wt === WT.LAND) h += `<div class="mp-card-s">${surfText(bi)}</div>`;
     if (notes.length) h += `<div class="mp-card-n">地形特記：${notes.join('・')}</div>`;
     if (!compact) {
       h += climograph(P);
@@ -1735,6 +1744,8 @@
     const mPerPx = (rw / MW) * D.km * 1000, cellM = D.km * 1000;
     const FLx = 420 / cellM, FLy = 260 / cellM, BKx = 120 / cellM, BKy = 90 / cellM;
     const farmLod = smooth(2.5, 5, 260 / mPerPx), urbLod = smooth(2.5, 5, 90 / mPerPx);
+    // crown grid (V3.4): Sz = 30 m · 2^k, the smallest that is ≥ 2.6 output pixels; above ~60 m an element is a grove
+    const SzM = 30 * 2 ** Math.max(0, Math.ceil(Math.log2((2.6 * mPerPx) / 30))), clustT = smooth(60, 240, SzM);
     const FAVG = (winter || autumn ? FIELDW : FIELD).reduce((a, c) => [a[0] + c[0], a[1] + c[1], a[2] + c[2]], [0, 0, 0]).map((v) => v / (winter || autumn ? FIELDW : FIELD).length);
     const Hh = FS.H, GXa = FS.GX, GYa = FS.GY, LK = FS.lakeF, SA = FS.saltF, Ua = FS.U, LDa = FS.LD, WDa = FS.WD;
     const csB = rw / fw; // base cells per FS cell
@@ -1789,18 +1800,47 @@
             const gxv = bl(GXa), gyv = bl(GYa);
             const tone = 0.9 + gr * 0.12 + m1 * 0.05;
             col[0] *= tone; col[1] *= tone; col[2] *= tone;
-            let cn = 0;
-            // forests: dense crowns; autumn deciduous crowns get individual red / orange / yellow
-            if (wF > 0.02) {
-              cn = canopy[ti] * 0.8 + canopy[rb2 | ((px * 2 + 7) & 255)] * 0.2;
-              const f = 0.4 + 0.88 * cn, t = Math.min(1, wF);
-              let fr = col[0] * f, fg = col[1] * f, fb = col[2] * f;
-              if (wAu > 0.02) {
-                const v = canopy[rb2 | ((px + 131) & 255)] + m1 * 0.6, a = clamp(wAu / Math.max(wF, 0.05), 0, 1);
-                const A = v < 0.32 ? AU1 : v < 0.7 ? AU2 : AU3;
-                fr += (A[0] * f - fr) * a; fg += (A[1] * f - fg) * a; fb += (A[2] * f - fb) * a;
+            // V3.4 (SPEC 8.4): trees are discrete opaque crowns (single trees / clusters) on a world-space jittered grid;
+            // the tree cover sets how many grid sites carry a crown and how big they are, never a transparency. Grid size
+            // Sz = 30 m·2^k ≥ 2.6 px, so whole-map views show tree clusters and deep zooms single crowns at the same density
+            let cA = 0, cCon = 0;
+            if (wF > 0.01) {
+              const q = Math.min(1, wF / 0.82), fill = smooth(0.6, 1, wF), con = ap(13);
+              const uC = (rx0 + fxc * csB) * cellM / SzM, vC = gyBase * cellM / SzM;
+              const wu = uC + 0.35 * cnz.n2(uC * 0.13, vC * 0.13), wv = vC + 0.35 * cnz.n2(uC * 0.13 + 7.1, vC * 0.13 - 3.3); // domain warp
+              const iu = Math.floor(wu), iv = Math.floor(wv), eW = mPerPx / SzM;
+              let best = -1, bx = 0, by = 0, bh = 0, bR = 1, bCon = 0, shad = 0;
+              for (let dv = -1; dv <= 1; dv++) for (let du = -1; du <= 1; du++) {
+                const cu = iu + du, cv2 = iv + dv;
+                if (hash2(cu * 3 + 1, cv2 * 5 + 2) >= q) continue;
+                const h3 = hash2(cu + 911, cv2 - 377), isC = hash2(cu - 51, cv2 + 13) < con ? 1 : 0;
+                const ccx = cu + 0.5 + 0.8 * (hash2(cu + 17, cv2) - 0.5), ccy = cv2 + 0.5 + 0.8 * (hash2(cu, cv2 + 29) - 0.5);
+                const rr = (0.5 + 0.22 * fill) * (0.75 + 0.5 * h3) * (isC ? 0.72 : 1);
+                const ex = wu - ccx, ey = wv - ccy, dd = Math.sqrt(ex * ex + ey * ey);
+                const sx = ex - 0.35 * rr, sy = ey - 0.35 * rr; // cast shadow (sun upper left)
+                if (sx * sx + sy * sy < rr * rr) shad = Math.max(shad, clamp((rr - Math.sqrt(sx * sx + sy * sy)) / (eW + 0.15 * rr), 0, 1));
+                const cov = rr - dd;
+                if (cov > -eW && cov + h3 * 0.05 > best) { best = cov + h3 * 0.05; bx = ex; by = ey; bh = h3; bR = rr; bCon = isC; }
               }
-              col[0] += (fr - col[0]) * t; col[1] += (fg - col[1]) * t; col[2] += (fb - col[2]) * t;
+              // gaps of a closed forest lie in shade; open woodland shows ground and grass (with the crowns' shadows)
+              const gs = 1 - (0.38 * shad + 0.3 * fill) * (1 - wS * 0.6);
+              col[0] *= gs; col[1] *= gs; col[2] *= gs;
+              if (best > -eW) {
+                cA = clamp(best / eW + 0.5, 0, 1);
+                cCon = bCon;
+                const nxC = bx / bR, nyC = by / bR, nz2 = Math.max(0, 1 - nxC * nxC - nyC * nyC);
+                let lit = 0.62 + 0.5 * clamp(-(nxC * lx + nyC * ly) + nz2 * 0.55, 0, 1.1);
+                if (bCon) lit *= 0.82 + 0.28 * Math.sqrt(nz2); // conical crowns: dark rim, bright apex
+                if (fill > 0) lit *= 1 - 0.18 * fill * smooth(0.55, 1, Math.hypot(nxC, nyC)); // micro-shadow between closed crowns
+                lit *= (0.86 + 0.28 * bh) * (1 + (canopy[ti] - 0.5) * 0.3 * clustT); // per-crown tone; cluster interior texture
+                let fr = ap(10), fg = ap(11), fb = ap(12);
+                if (bCon) { fr *= 0.86; fg *= 0.94; fb *= 0.92; }
+                if (wAu > 0.02 && !bCon) {
+                  const a = clamp(wAu / Math.max(wF, 0.05), 0, 1), hv = (bh * 7.31) % 1;
+                  if (hv < a * 0.85) { const A = bh < 0.3 ? AU1 : bh < 0.68 ? AU2 : AU3, k = 0.55 + 0.35 * ((bh * 13.7) % 1); fr += (A[0] - fr) * k; fg += (A[1] - fg) * k; fb += (A[2] - fb) * k; }
+                }
+                col[0] += (fr * lit - col[0]) * cA; col[1] += (fg * lit - col[1]) * cA; col[2] += (fb * lit - col[2]) * cA;
+              }
             }
             // deserts: dune ripples, dry strata, cracked pans
             if (wD > 0.02) {
@@ -1809,8 +1849,15 @@
               col[0] *= 1 + (f - 1) * t; col[1] *= 1 + (f - 1) * t; col[2] *= 1 + (f - 1) * t;
             }
             // rock faces: strata + cracks
+            // V3.4: texture by lithology (dominant type of the nearest cell): granite joints & grain, basalt dark and
+            // columnar, sandstone strata, limestone pitted pale pavement, schist cleavage bands
             if (wR > 0.02) {
-              const f = (0.74 + 0.42 * (strata[ti] * 0.5 + 0.5)) * (1 - crack[ti] * 0.3), t = Math.min(1, wR);
+              const rt = app[(fx < 0.5 ? (fy < 0.5 ? ia : ic) : fy < 0.5 ? ib : id) + 14], st5 = strata[ti] * 0.5 + 0.5;
+              const f = rt === 0 ? (0.84 + 0.22 * m1 + 0.08 * gr) * (1 - crack[ti] * 0.45)
+                : rt === 1 ? (0.8 + 0.14 * gr) * (1 - crack[ti] * 0.2) * (0.94 + 0.08 * Math.abs(Math.sin(px * 0.9) * Math.sin(py * 0.9)))
+                : rt === 2 ? (0.7 + 0.48 * st5) * (1 - crack[ti] * 0.18)
+                : rt === 3 ? (0.92 + 0.14 * gr) * (1 - crack[ti] * 0.32) * (1 - 0.1 * smooth(0.6, 0.8, m1))
+                : (0.76 + 0.32 * (Math.sin(px * 0.35 + py * 0.8 + m1 * 6 + st5 * 2) * 0.5 + 0.5)) * (1 - crack[ti] * 0.22), t = Math.min(1, wR);
               col[0] *= 1 + (f - 1) * t; col[1] *= 1 + (f - 1) * t; col[2] *= 1 + (f - 1) * t;
             }
             // wetland pools
@@ -1864,7 +1911,7 @@
             }
             // snow cover (seasonal snow line + perennial snow); conifer crowns poke through
             if (wS > 0.02) {
-              const sn = smooth(0.3, 0.7, wS + m1 * 0.22 + gr * 0.04) * (1 - 0.45 * Math.min(1, wF) * (1 - cn));
+              const sn = smooth(0.3, 0.7, wS + m1 * 0.22 + gr * 0.04) * (1 - cA * (cCon ? 0.8 : 0.45));
               const v = 0.93 + gr * 0.06;
               mc(SNOW[0] * v, SNOW[1] * v, SNOW[2] * v, sn);
             }
@@ -1891,7 +1938,10 @@
             const bump = 0.8 + wR * 3.2 + clf * 3;
             const ddx = (mid[rb | ((px + 1) & 255)] - mid[rb | ((px - 1) & 255)]) * bump + (strata[rb | ((px + 1) & 255)] - strata[rb | ((px - 1) & 255)]) * wR * 0.12;
             const ddy = (mid[rD | (px & 255)] - mid[rU | (px & 255)]) * bump + (strata[rD | (px & 255)] - strata[rU | (px & 255)]) * wR * 0.12;
-            const nx = -gxv * Z - ddx, ny = -gyv * Z - ddy;
+            // V3.4: shading after snow — a snow pack smooths the micro relief and its edge (thick lee / thin crest) reads as
+            // a gentle step in the hillshade
+            const sA = smooth(0.3, 0.8, wS), sgx = (app[ib + 6] - app[ia + 6]) * (1 - fy) + (app[id + 6] - app[ic + 6]) * fy, sgy = (app[ic + 6] - app[ia + 6]) * (1 - fx) + (app[id + 6] - app[ib + 6]) * fx;
+            const nx = -gxv * Z - ddx * (1 - 0.6 * sA) - sgx * 0.6 / csB * (1 - sA * 0.5), ny = -gyv * Z - ddy * (1 - 0.6 * sA) - sgy * 0.6 / csB * (1 - sA * 0.5);
             const diff = Math.max(0, (nx * lx + ny * ly + lz) / Math.sqrt(nx * nx + ny * ny + 1));
             const sh = clamp(0.3 + 0.74 * (diff / lz), 0.3, 1.28);
             r = col[0] * sh; g = col[1] * sh; b = col[2] * sh;
@@ -3413,7 +3463,8 @@
     P.age.fill(0); P.init = true;
     return P;
   }
-  function windStep(P, dt, m, x0, y0, ww, hh, pxC, zf, VIS_W, VIS_WMIN, t) {
+  // hook (V3.4, 3D hex): called per successful step as hook(k, nx, ny, nz, s, az) instead of the 2D drawing
+  function windStep(P, dt, m, x0, y0, ww, hh, pxC, zf, VIS_W, VIS_WMIN, t, hook) {
     const S = Lab.MapSim, CF = S.CF, CW = S.CW, CH = S.CH;
     const Wl = m < 12 ? D.wind[m] : D.windAnn, Ww = m < 12 ? D.windW[m] : D.windWAnn;
     const Wh = D.windHi ? (m < 12 ? D.windHi[m] : D.windHiAnn) : Wl, Wm = D.wmerid ? (m < 12 ? D.wmerid[m] : D.wmeridAnn) : null;
@@ -3474,6 +3525,7 @@
       P.age[k] += dt;
       bset(nx, ny);
       if (P.age[k] > P.life[k] || nx < x0 || ny < y0 || nx > x0 + ww || ny > y0 + hh || nz <= bs(AH)) { spawnW(k, false); continue; }
+      if (hook) { hook(k, nx, ny, nz, s, az); P.fresh[k] = 0; P.x[k] = nx; P.y[k] = ny; P.z[k] = nz; continue; }
       if (P.fresh[k]) { P.ax[k] = x; P.ay[k] = y; P.fresh[k] = 0; }
       const ax = rx + (P.ax[k] - vx0) * zs, ay = ry + (P.ay[k] - vy0) * zsy, bx = rx + (nx - vx0) * zs, by = ry + (ny - vy0) * zsy;
       if (Math.abs(bx - ax) + Math.abs(by - ay) >= 0.8 * dpr) {
@@ -3487,6 +3539,7 @@
       }
       P.x[k] = nx; P.y[k] = ny; P.z[k] = nz;
     }
+    if (hook) return;
     // draw in ascending z: per layer the shadows first, then the lines (low warm → high ice-blue / white)
     const LO = [255, 230, 189], ICE = [204, 244, 255];
     for (let lz = 0; lz < NZL; lz++) {
@@ -3501,6 +3554,24 @@
         if (a < 0.5) { t.lineWidth = lw + 0.9 * dpr; t.strokeStyle = `rgba(10,14,20,${(0.2 * (1 - a)).toFixed(3)})`; t.stroke(LP[b]); }
         t.lineWidth = lw; t.strokeStyle = `rgba(${c[0] | 0},${c[1] | 0},${c[2] | 0},${Math.min(0.95, al).toFixed(3)})`; t.stroke(LP[b]);
       }
+    }
+  }
+  // smoothed relief under the wind H_s (m) and its gradient (m per base cell), cached per map (2D and 3D tracers)
+  function ensureAir() {
+    if (!D._airH) {
+      const r = clamp(Math.round(15 / D.km), 2, 12), a0 = Float32Array.from(D.Hs || D.H, (v) => Math.max(0, v) * S.ZU), b0 = new Float32Array(GW * GH);
+      for (let it = 0; it < 2; it++) {
+        for (let y = 0; y < GH; y++) { let acc = 0; for (let x = -r; x <= r; x++) acc += a0[y * GW + clamp(x, 0, GW - 1)]; for (let x = 0; x < GW; x++) { b0[y * GW + x] = acc / (2 * r + 1); acc += a0[y * GW + clamp(x + r + 1, 0, GW - 1)] - a0[y * GW + clamp(x - r, 0, GW - 1)]; } }
+        for (let x = 0; x < GW; x++) { let acc = 0; for (let y = -r; y <= r; y++) acc += b0[clamp(y, 0, GH - 1) * GW + x]; for (let y = 0; y < GH; y++) { a0[y * GW + x] = acc / (2 * r + 1); acc += b0[clamp(y + r + 1, 0, GH - 1) * GW + x] - b0[clamp(y - r, 0, GH - 1) * GW + x]; } }
+      }
+      D._airH = a0;
+      const gx = new Float32Array(GW * GH), gy = new Float32Array(GW * GH);
+      for (let y = 0; y < GH; y++) for (let x = 0; x < GW; x++) {
+        const i = y * GW + x;
+        gx[i] = (a0[y * GW + Math.min(GW - 1, x + 1)] - a0[y * GW + Math.max(0, x - 1)]) / (x > 0 && x < GW - 1 ? 2 : 1);
+        gy[i] = (a0[Math.min(GH - 1, y + 1) * GW + x] - a0[Math.max(0, y - 1) * GW + x]) / (y > 0 && y < GH - 1 ? 2 : 1);
+      }
+      D._airGx = gx; D._airGy = gy;
     }
   }
   function drawAnim(dt) {
@@ -3564,21 +3635,7 @@
     const VIS_W = 16, VIS_WMIN = 10, VIS_C = 55, VIS_CMIN = 14;
     // smoothed relief under the wind H_s (m; box blur r ≈ 15 km, sea / lakes at their surface, ≥ 0) — air flows over
     // the envelope of the terrain, not over every valley — and its gradient (m per base cell); cached per map
-    if (!D._airH) {
-      const r = clamp(Math.round(15 / D.km), 2, 12), a0 = Float32Array.from(D.Hs || D.H, (v) => Math.max(0, v) * S.ZU), b0 = new Float32Array(GW * GH);
-      for (let it = 0; it < 2; it++) {
-        for (let y = 0; y < GH; y++) { let acc = 0; for (let x = -r; x <= r; x++) acc += a0[y * GW + clamp(x, 0, GW - 1)]; for (let x = 0; x < GW; x++) { b0[y * GW + x] = acc / (2 * r + 1); acc += a0[y * GW + clamp(x + r + 1, 0, GW - 1)] - a0[y * GW + clamp(x - r, 0, GW - 1)]; } }
-        for (let x = 0; x < GW; x++) { let acc = 0; for (let y = -r; y <= r; y++) acc += b0[clamp(y, 0, GH - 1) * GW + x]; for (let y = 0; y < GH; y++) { a0[y * GW + x] = acc / (2 * r + 1); acc += b0[clamp(y + r + 1, 0, GH - 1) * GW + x] - b0[clamp(y - r, 0, GH - 1) * GW + x]; } }
-      }
-      D._airH = a0;
-      const gx = new Float32Array(GW * GH), gy = new Float32Array(GW * GH);
-      for (let y = 0; y < GH; y++) for (let x = 0; x < GW; x++) {
-        const i = y * GW + x;
-        gx[i] = (a0[y * GW + Math.min(GW - 1, x + 1)] - a0[y * GW + Math.max(0, x - 1)]) / (x > 0 && x < GW - 1 ? 2 : 1);
-        gy[i] = (a0[Math.min(GH - 1, y + 1) * GW + x] - a0[Math.max(0, y - 1) * GW + x]) / (y > 0 && y < GH - 1 ? 2 : 1);
-      }
-      D._airGx = gx; D._airGy = gy;
-    }
+    ensureAir();
     const pxC = rect.w / ww, zf = Math.pow(view.z, 0.25); // screen px per base cell; zoom factor
     const dirSp = (u, v, s, px) => { const k = s > 1e-9 ? (px * zf) / pxC / s : 0; return [u * k, v * k]; }; // keep direction, set speed
     for (const p of particles) {
@@ -3730,6 +3787,7 @@
   }
   function closeEditor() { if (!editEl) return; editEl.style.display = 'none'; edit = null; selPlace = null; needDraw = true; }
   /* ======================= HEX TERRAIN — instanced WebGL ======================= */
+  let ribBuf = null, hexP = null;
   let inst = null, PG = {}, prismBuf, prismCount = 0, instBuf, instCount = 0, triBuf, hexR = 1, hud = null, sysEl = null, tags = [], fb = null;
   // V3.1 clear-sea diorama buffers
   let waterBuf = null, waterVerts = 0, instCBuf = null, instCCount = 0, instWBuf = null, wInst = null, wCount = 0, wSortEye = null, seaBot = 0;
@@ -3817,6 +3875,15 @@
         float dist=length(uCam-vW);col=mix(col,uBg,smoothstep(140.0,460.0,dist)*0.85);
         gl_FragColor=vec4(col,a);}`;
     PG.water = Lab.GL.program(gl, WV, WF);
+    // V3.4 (SPEC 8.5): 3D wind / current tracer ribbons — screen-space-wide strips between trail points (a: this end,
+    // b: the other end, s: signed half-width px), depth-tested against the prisms but not writing depth
+    PG.rib = Lab.GL.program(gl, `attribute vec3 a;attribute vec3 b;attribute float s;attribute vec4 c;
+      uniform mat4 mvp;uniform vec2 uRes;varying vec4 vC;
+      void main(){vec4 A=mvp*vec4(a,1.0);vec4 B=mvp*vec4(b,1.0);
+        vec2 d=(B.xy/max(B.w,1e-3)-A.xy/max(A.w,1e-3))*uRes;float l=length(d);d=l>1e-5?d/l:vec2(1.0,0.0);
+        A.xy+=vec2(-d.y,d.x)*s/uRes*2.0*A.w;vC=c;gl_Position=A;}`,
+      `precision mediump float;varying vec4 vC;uniform vec3 uBg;void main(){gl_FragColor=vC;}`);
+    ribBuf = gl.createBuffer();
     const wm = waterMesh();
     waterVerts = wm.length / 7;
     waterBuf = gl.createBuffer();
@@ -4000,7 +4067,7 @@
     hexInfo = { cols, rows, totW, totH, HT, TY, S3, clear: st.seaClear };
     tagVer = -1;
     if (st.seaClear) buildClearSea(cols, rows, hv, HT, TY, data, nb);
-    sysEl.innerHTML = `<b>TERRAIN ANALYSIS OS</b> &nbsp;v3.3.5<br>SECTOR ${D.seed.toString(16).toUpperCase().padStart(8, '0')} · HEX ${cols}×${rows} · ${D.Lx} KM<br>ELEV MODEL PLATES+ISOSTASY+DINF+DELTARCM · LAT ${Math.abs(D.phiC).toFixed(1)}${D.phiC >= 0 ? 'N' : 'S'}<br>MONTH ${mi() < 12 ? String(mi() + 1).padStart(2, '0') : 'ANNUAL'} · SNOW CELLS MARKED · SEA ${st.seaClear ? 'CLEAR DIORAMA' : 'BATHYMETRY'}<br>MMB / SHIFT+DRAG: PAN FOCUS`;
+    sysEl.innerHTML = `<b>TERRAIN ANALYSIS OS</b> &nbsp;${APP_VER}<br>SECTOR ${D.seed.toString(16).toUpperCase().padStart(8, '0')} · HEX ${cols}×${rows} · ${D.Lx} KM<br>ELEV MODEL PLATES+ISOSTASY+DINF+DELTARCM · LAT ${Math.abs(D.phiC).toFixed(1)}${D.phiC >= 0 ? 'N' : 'S'}<br>MONTH ${mi() < 12 ? String(mi() + 1).padStart(2, '0') : 'ANNUAL'} · SNOW CELLS MARKED · SEA ${st.seaClear ? 'CLEAR DIORAMA' : 'BATHYMETRY'}<br>MMB / SHIFT+DRAG: PAN FOCUS`;
   }
   // V3.1 clear sea: opaque columns (land / lakes / rivers / sea floor) from the common base, + transparent water columns
   function buildClearSea(cols, rows, hv, HT, TY, data, nb) {
@@ -4187,6 +4254,136 @@
     for (const l of li) { inst.vertexAttribDivisorANGLE(l, 0); gl.disableVertexAttribArray(l); }
     for (const l of la) gl.disableVertexAttribArray(l);
   }
+  /* ---- V3.4 (SPEC 8.5): wind and current tracers in the 3D hex view ----
+     The same 3D Lagrangian wind tracers as the 2D view (windStep, typed arrays) over the whole map, and current
+     streamline particles (C_m, ΔT_sea,m), at ≈ 65 % of the 2D counts. Map (x, y) → world (X, Z) of the hex field;
+     altitude z (m) → world height with the prism scale (1 + 17·(z_c / ZU)^1.05, z_c = z below 4 km, 4 km + ½(z − 4 km)
+     above, × relief), never below the top of the column underneath + 0.02. Currents run just under the clear-sea
+     surface (y = −0.015) or just over the opaque sea columns (+0.025). Each tracer keeps a 5-point trail (a point every
+     0.06 s), drawn as camera-facing ribbons whose width / colour / alpha follow the 2D rules and fade toward the tail. */
+  const HN = 5;
+  function hexParticles(dt, mvp, w, h) {
+    if (!PG.rib || !hexInfo.HT) return;
+    dt = Math.min(dt, 0.05);
+    ensureAir();
+    const m = mi(), area = rect.w * rect.h, share = st.vec.wind && st.vec.curr ? 0.6 : 1;
+    const nW = st.vec.wind ? Math.round(0.65 * share * clamp(area / 210, 900, 3600) * (mode === 'phone' ? 0.6 : 1)) : 0;
+    const nC = st.vec.curr ? Math.round(0.65 * share * clamp(area / 150, 900, 4200) * (mode === 'phone' ? 0.6 : 1)) : 0;
+    const key = `${nW},${nC},${D.seed},${D.Lx}`;
+    if (!hexP || hexP.key !== key) {
+      hexP = { key, W: nW ? windSet(nW) : null, C: null };
+      if (nW) { hexP.W.hx = new Float32Array(nW * HN * 3); hexP.W.hc = new Uint8Array(nW); hexP.W.ht = new Float32Array(nW); hexP.W.hs = new Float32Array(nW); hexP.W.ha = new Float32Array(nW); }
+      if (nC) hexP.C = { n: nC, x: new Float32Array(nC), y: new Float32Array(nC), age: new Float32Array(nC), life: new Float32Array(nC), hx: new Float32Array(nC * HN * 3), hc: new Uint8Array(nC), ht: new Float32Array(nC), q: new Float32Array(nC), th: new Uint8Array(nC), init: true };
+    }
+    const { cols, rows, totW, totH, HT, TY, S3, clear } = hexInfo, rel = st.relief;
+    const topAt = (x, y) => { // top of the hex column under base cell (x, y), world units
+      const c = clamp(Math.round((((x + 0.5) / GW) * totW) / (1.5 * hexR)), 0, cols - 1);
+      const r = clamp(Math.round((((y + 0.5) / GH) * totH - (c & 1 ? (S3 / 2) * hexR : 0)) / (S3 * hexR)), 0, rows - 1);
+      const i = r * cols + c, ty = TY[i];
+      if (clear) return ty === 0 ? 0 : ty === 2 ? 1 + (HT[i] - 1) * rel - SEA0 : HT[i] - SEA0;
+      return ty === 2 ? 1 + (HT[i] - 1) * rel : HT[i];
+    };
+    const yOfZ = (z) => { const zc = z < 4000 ? z : 4000 + 0.5 * (z - 4000); return 1 + 17 * Math.pow(Math.max(0, zc) / S.ZU, 1.05) * rel - (clear ? SEA0 : 0); };
+    const WX = (x) => ((x + 0.5) / GW) * totW - totW / 2, WZ = (y) => ((y + 0.5) / GH) * totH - totH / 2;
+    const push = (P, k, X, Y, Z, force) => {
+      P.ht[k] += dt;
+      const o = k * HN * 3;
+      if (P.hc[k] && !force && P.ht[k] < 0.06) { P.hx[o] = X; P.hx[o + 1] = Y; P.hx[o + 2] = Z; return; } // move the head
+      P.ht[k] = 0;
+      P.hx.copyWithin(o + 3, o, o + (HN - 1) * 3);
+      P.hx[o] = X; P.hx[o + 1] = Y; P.hx[o + 2] = Z;
+      P.hc[k] = Math.min(HN, P.hc[k] + 1);
+    };
+    const pxC = rect.w / GW;
+    const PW = hexP.W;
+    if (PW) {
+      windStep(PW, dt, m, -0.5, -0.5, GW, GH, pxC, 1, 16, 10, null, (k, nx, ny, nz, s, az) => {
+        if (PW.fresh[k]) { PW.hc[k] = 0; PW.ht[k] = 0; }
+        const Y = Math.max(yOfZ(nz), topAt(nx, ny) + 0.02);
+        push(PW, k, WX(nx), Y, WZ(ny), PW.hc[k] < 2);
+        PW.hs[k] = s; PW.ha[k] = az;
+      });
+    }
+    const PC = hexP.C;
+    if (PC) {
+      const sea = (x, y) => { const i = cellIdx(x, y); return D.H[i] <= 0 && !D.lake[i]; };
+      const spawnC = (k, init) => {
+        let x = 0, y = 0;
+        for (let t = 0; t < 24; t++) { x = -0.5 + Math.random() * GW; y = -0.5 + Math.random() * GH; if (sea(x, y)) break; }
+        PC.x[k] = x; PC.y[k] = y; PC.life[k] = 1.2 + Math.random() * 2.6; PC.age[k] = init ? Math.random() * PC.life[k] : 0; PC.hc[k] = 0; PC.ht[k] = 0;
+      };
+      if (PC.init) { for (let k = 0; k < PC.n; k++) spawnC(k, true); PC.init = false; }
+      if (curMaxD !== D) {
+        const sp = [];
+        for (let j = 0; j < D.cur.u.length; j++) sp.push(Math.hypot(D.cur.u[j], D.cur.v[j]));
+        sp.sort((a, b) => a - b);
+        curMax = Math.max(1e-4, sp[Math.floor(sp.length * 0.97)]);
+        curMaxD = D;
+      }
+      for (let k = 0; k < PC.n; k++) {
+        const x = PC.x[k], y = PC.y[k];
+        if (!sea(x, y)) { spawnC(k, false); continue; }
+        const r = S.currentAt(D, x, y, m), sp = Math.hypot(r[0], r[1]), q = Math.min(1.6, sp / curMax);
+        if (q < 0.06) { spawnC(k, false); continue; }
+        const kk = Math.max(14, 55 * Math.pow(q, 0.6)) / pxC / sp, nx = x + r[0] * kk * dt, ny = y + r[1] * kk * dt;
+        PC.age[k] += dt;
+        if (PC.age[k] > PC.life[k] || nx < -0.5 || ny < -0.5 || nx > GW - 0.5 || ny > GH - 0.5 || !sea(nx, ny)) { spawnC(k, false); continue; }
+        PC.x[k] = nx; PC.y[k] = ny; PC.q[k] = q;
+        PC.th[k] = r[2] > 2 ? 2 : r[2] > 0.5 ? 1 : r[2] < -2 ? 4 : r[2] < -0.5 ? 3 : 0;
+        push(PC, k, WX(nx), clear ? -0.015 : topAt(nx, ny) + 0.025, WZ(ny), PC.hc[k] < 2);
+      }
+    }
+    // ribbons: 6 vertices × 11 floats per trail segment
+    const segs = (PW ? PW.n : 0) * (HN - 1) + (PC ? PC.n : 0) * (HN - 1);
+    if (!hexP.buf || hexP.buf.length < segs * 66) hexP.buf = new Float32Array(segs * 66);
+    const B = hexP.buf, dp = dpr;
+    let o = 0;
+    const seg = (P, k, j, hw, R, G, Bc, al) => {
+      const p = k * HN * 3 + j * 3, q2 = p + 3, H = P.hx;
+      const ax = H[p], ay = H[p + 1], az = H[p + 2], bx = H[q2], by = H[q2 + 1], bz = H[q2 + 2];
+      const V = (X, Y, Z, OX, OY, OZ, sd) => { B[o++] = X; B[o++] = Y; B[o++] = Z; B[o++] = OX; B[o++] = OY; B[o++] = OZ; B[o++] = sd; B[o++] = R; B[o++] = G; B[o++] = Bc; B[o++] = al; };
+      V(ax, ay, az, bx, by, bz, hw); V(ax, ay, az, bx, by, bz, -hw); V(bx, by, bz, ax, ay, az, -hw);
+      V(ax, ay, az, bx, by, bz, -hw); V(bx, by, bz, ax, ay, az, hw); V(bx, by, bz, ax, ay, az, -hw);
+    };
+    if (PW) {
+      const LO = [255, 230, 189], ICE = [204, 244, 255];
+      for (let k = 0; k < PW.n; k++) {
+        const n = PW.hc[k];
+        if (n < 2 || PW.fresh[k]) continue;
+        const a = PW.ha[k], sq = PW.hs[k] >= 7 ? 1 : 0;
+        const c = a < 0.6 ? LO.map((v, i) => (v + (ICE[i] - v) * (a / 0.6)) / 255) : ICE.map((v) => (v + (255 - v) * ((a - 0.6) / 0.4)) / 255);
+        const al = Math.min(0.95, 0.48 + 0.14 * sq + 0.34 * a), hw = ((0.85 + 0.25 * sq + (0.55 + 0.25 * sq) * a) * dp) / 2 + 0.35 * dp;
+        for (let j = 0; j < n - 1; j++) { const f = 1 - j / (HN - 1); seg(PW, k, j, hw * (0.6 + 0.4 * f), c[0], c[1], c[2], al * f); }
+      }
+    }
+    if (PC) {
+      const CC = [[232, 238, 244], [255, 159, 67], [255, 94, 58], [0, 210, 255], [46, 134, 222]], CWD = [[0.9, 0.42], [1.9, 0.72], [2.6, 0.92], [3.4, 0.92]];
+      for (let k = 0; k < PC.n; k++) {
+        const n = PC.hc[k];
+        if (n < 2) continue;
+        const q = PC.q[k], sc = q >= 0.8 ? (q >= 1.15 ? 3 : 2) : q >= 0.3 ? 1 : 0, th = PC.th[k], c = CC[th];
+        const al = th ? CWD[sc][1] : CWD[sc][1] * 0.85, hw = (CWD[sc][0] * dp) / 2 + 0.3 * dp;
+        for (let j = 0; j < n - 1; j++) { const f = 1 - j / (HN - 1); seg(PC, k, j, hw, c[0] / 255, c[1] / 255, c[2] / 255, al * f); }
+      }
+    }
+    const nv = o / 11;
+    if (!nv) return;
+    const pr = PG.rib;
+    gl.useProgram(pr.p);
+    gl.uniformMatrix4fv(pr.u.mvp, false, mvp);
+    gl.uniform2f(pr.u.uRes, w, h);
+    gl.bindBuffer(gl.ARRAY_BUFFER, ribBuf);
+    gl.bufferData(gl.ARRAY_BUFFER, B.subarray(0, o), gl.STREAM_DRAW);
+    const la = [['a', 3, 0], ['b', 3, 12], ['s', 1, 24], ['c', 4, 28]].map(([nm, sz, off]) => { const l = pr.a(nm); gl.enableVertexAttribArray(l); gl.vertexAttribPointer(l, sz, gl.FLOAT, false, 44, off); return l; });
+    gl.enable(gl.DEPTH_TEST);
+    gl.depthMask(false);
+    gl.enable(gl.BLEND);
+    gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+    gl.drawArrays(gl.TRIANGLES, 0, nv);
+    gl.disable(gl.BLEND);
+    gl.depthMask(true);
+    for (const l of la) gl.disableVertexAttribArray(l);
+  }
   function drawHex(t, dt) {
     if (!gl || !inst) return;
     cam.idle += dt;
@@ -4228,6 +4425,7 @@
     gl.clear(gl.DEPTH_BUFFER_BIT);
     (clr ? drawPrismsClear : drawPrisms)(mvp, eye, t, 0);
     if (clr) drawWater(mvp, eye); // ② transparent pass: depth test on, depth write off, back-to-front
+    if (st.vec.wind || st.vec.curr) hexParticles(dt, mvp, w, h); else hexP = null;
     gl.disable(gl.DEPTH_TEST);
     // 4) additive bloom
     gl.enable(gl.BLEND);

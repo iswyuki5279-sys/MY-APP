@@ -3233,6 +3233,9 @@
       FS.AI[i] = ai;
       const xi = i % fw, yi = (i / fw) | 0, land = FS.H[i] > 0;
       if (!land) { FS.bio[i] = FS.lake[i] > 0.5 ? B.LAKE : B.OCEAN; continue; } // (no snow pack on water)
+      // V3.4 (SPEC 6.2, Gruber 2007; Blöschl & Kirnbauer 1992): snow does not stay on steep slopes — the share that
+      // stays keep = 1 − smoothstep(30°, 46°, θ)·0.97 (≥ 46°: avalanches / sloughing strip the face to bare rock)
+      const slp0 = slopeDeg(FS.GX[i], FS.GY[i], kz), keep = 1 - 0.97 * smooth(30, 46, slp0);
       // ③ snow redistribution by the wind (only where it can snow at all)
       if (land && tc < 2) {
         const h0 = Hs[i];
@@ -3260,8 +3263,8 @@
       for (let pass = 0; pass < 2; pass++)
         for (let m = 0; m < MONTHS; m++) {
           const t = T[m], p = FS.Ps[m][i];
-          swe += p * smooth(1.5, -1.5, t) * sfac[m] + sadd[m];
-          swe = Math.max(0, swe - 3.5 * 30.4 * Math.max(0, t + 0.5)) * (1 - 0.25 * scr[m]); // + wind-borne loss
+          swe += (p * smooth(1.5, -1.5, t) * sfac[m] + sadd[m]) * keep;
+          swe = Math.max(0, swe - 3.5 * 30.4 * Math.max(0, t + 0.5)) * (1 - 0.25 * scr[m]) * (0.35 + 0.65 * keep); // + wind-borne loss, sloughing
           if (pass) { FS.snow[m][i] = Math.round(255 * smooth(4, 45, swe)); if (FS.swe) FS.swe[m][i] = swe; if (swe < minS) minS = swe; }
         }
       const perennial = smooth(30, 120, minS);
@@ -3311,74 +3314,121 @@
     }
   }
 
-  /* 12-month appearance: per cell colour + texture weights (stride 10):
-     r g b | forest canopy | desert | rock | snow | wet pools | autumn variegation | frozen water */
-  const STRIDE = 10;
+  /* 12-month appearance: per cell colour + texture weights (stride 15):
+     0–2 ground r g b (soil + herb layer, no tree crowns) | 3 tree cover | 4 desert | 5 rock | 6 snow | 7 wet pools |
+     8 autumn variegation | 9 frozen water | 10–12 crown r g b | 13 conifer share | 14 dominant rock type (0–4)
+     V3.4 (SPEC 6.4): crowns are drawn by L6 as discrete opaque elements whose spacing follows the tree cover, so the
+     ground colour no longer contains the crowns. Vegetation in six types (annual grasses, perennial grasses / meadows,
+     evergreen broadleaf, deciduous broadleaf, evergreen conifer, shrubs) mixed by climate × soil × slope and a
+     multi-scale mosaic (15–40 / 3–8 / 0.5–2 km patches); the biome is only the prior. Southern-hemisphere phenology:
+     the seasonal phase is shifted by 6 months with weight ½(1 − tanh(φ/12°)) (Zhang et al. 2003). */
+  const STRIDE = 15;
   const PAL = {
-    ice: [224, 230, 238], rock: [124, 114, 104], desert: [196, 170, 126], rain: [36, 70, 38], lava: [58, 52, 52], scoria: [104, 84, 74],
-    taiga: [[44, 62, 48], [38, 62, 42], [42, 60, 46], [48, 60, 54]],
-    tFresh: [116, 150, 76], tDeep: [56, 88, 44], tAut: [160, 104, 46], tBare: [104, 94, 80],
-    gGreen: [118, 146, 72], gDry: [170, 154, 106], gDorm: [138, 126, 98],
-    sGreen: [124, 134, 72], sDry: [180, 158, 108],
-    tuGreen: [116, 126, 86], tuAut: [150, 108, 76], tuDorm: [122, 114, 98],
-    wGreen: [78, 108, 62], wBrown: [118, 104, 72], wFrozen: [150, 150, 140],
+    ice: [224, 230, 238], rock: [124, 114, 104], desert: [196, 170, 126], rain: [30, 62, 34], lava: [58, 52, 52], scoria: [104, 84, 74],
+    taiga: [[40, 58, 48], [34, 58, 42], [38, 56, 46], [44, 56, 52]],
+    tFresh: [120, 156, 72], tDeep: [52, 86, 40], tAut: [168, 104, 42], tBare: [108, 96, 80],
+    agGreen: [134, 162, 70], agGold: [206, 176, 96], agDorm: [156, 140, 102],
+    pgGreen: [70, 108, 50], pgDry: [104, 116, 66], pgDorm: [112, 106, 80],
+    shGreen: [108, 114, 80], shAut: [150, 98, 70], shDorm: [118, 110, 94],
+    wGreen: [74, 104, 58], wBrown: [118, 104, 72], wFrozen: [150, 150, 140],
   };
+  // bedrock colours (V3.4, SPEC 6.3): granite light pinkish grey, basalt black-brown, sandstone ochre / red-brown,
+  // limestone cream white, schist blue-green grey
+  const ROCKC = [[176, 164, 158], [64, 60, 62], [164, 128, 96], [214, 206, 184], [98, 110, 110]];
   const mixc = (o, a, b, t) => { o[0] = a[0] + (b[0] - a[0]) * t; o[1] = a[1] + (b[1] - a[1]) * t; o[2] = a[2] + (b[2] - a[2]) * t; return o; };
-  const SOILC = { fert: [104, 86, 64], gravel: [148, 138, 118], rockc: [124, 114, 104] };
+  const SOILC = { fert: [104, 86, 64], wetSoil: [84, 72, 56], gravel: [150, 140, 118] };
+  // multi-scale mosaic noise (cached per field set): 0 moisture patches, 1–3 tree-species patches, 4 rock-type noise
+  function mosaic(FS) {
+    if (FS._mos) return FS._mos;
+    const n = FS.w * FS.h, fw = FS.w, cs = FS.cs || 1, x0 = FS.x0 || 0, y0 = FS.y0 || 0, km = FS.km || 1, cellKm = cs * km;
+    const nz = Lab.Noise((FS.seed || 1) + 8181), out = new Float32Array(n * 5);
+    // an octave the grid cannot resolve fades to its mean (no aliasing on the coarse whole-map grid)
+    const res = (L) => 1 - smooth(2.2, 0.9, L / cellKm);
+    const gL = res(25), gM = res(5), gS = res(1.1);
+    const fL = km / 25, fM = km / 5, fS = km / 1.1;
+    for (let i = 0; i < n; i++) {
+      const bx = x0 + ((i % fw) + 0.5) * cs - 0.5, by = y0 + (((i / fw) | 0) + 0.5) * cs - 0.5, o = i * 5;
+      const wx = bx + 0.6 * gM * nz.n2(bx * fM + 3.1, by * fM), wy = by + 0.6 * gM * nz.n2(bx * fM, by * fM + 7.7); // domain warp
+      out[o] = 0.55 * gL * nz.n2(wx * fL, wy * fL) + 0.3 * gM * nz.n2(wx * fM + 11, wy * fM) + 0.25 * gS * nz.n2(wx * fS - 4, wy * fS + 9);
+      for (let k = 1; k < 4; k++) out[o + k] = 0.6 * gM * nz.n2(wx * fM * 0.8 + 37 * k, wy * fM * 0.8 - 13 * k) + 0.4 * gL * nz.n2(wx * fL + 21 * k, wy * fL);
+      out[o + 4] = 0.6 * gM * nz.n2(wx * fM * 1.3 - 51, wy * fM * 1.3) + 0.4 * gS * nz.n2(wx * fS + 77, wy * fS - 3);
+    }
+    FS._mos = out;
+    return out;
+  }
   function appearance(FS, mi) {
-    const n = FS.w * FS.h, out = new Float32Array(n * STRIDE), w = new Float32Array(NB), kz = FS.kz;
-    const tmp = [0, 0, 0], tmp2 = [0, 0, 0], acc = [0, 0, 0, 0, 0];
-    const FC = [0, 0, 0], HC = [0, 0, 0], SC = [0, 0, 0];
-    // one month: the three layers are coloured separately — soil (bare ground), herb layer, tree crowns —
-    // and stacked by cover: ground = mix(soil, herbs, herb cover); surface = mix(ground, crowns, tree cover)
-    const one = (m, i, veg, hcov, ta) => {
+    const n = FS.w * FS.h, out = new Float32Array(n * STRIDE), w = new Float32Array(NB), kz = FS.kz, fw = FS.w;
+    const tmp = [0, 0, 0], tmp2 = [0, 0, 0], tA = [0, 0, 0], tB = [0, 0, 0], acc = new Float32Array(8);
+    const FC = [0, 0, 0], HC = [0, 0, 0], SC = [0, 0, 0], RC = [0, 0, 0];
+    const MOS = mosaic(FS), cs = FS.cs || 1, y0 = FS.y0 || 0;
+    const vegT = new Uint8Array(n), rockT = new Uint8Array(n);
+    const phase = (m) => (m >= 2 && m <= 6 ? 0 : m >= 7 && m <= 10 ? 1 : 2); // NH: 0 green-up / summer, 1 senescence, 2 dormancy
+    let wN = 1, mos = 0, sp1 = 0, sp2 = 0, sp3 = 0, slpC = 0;
+    // deciduous crown colour for a phase (T: this month's temperature)
+    const tempCol = (o, ph, T) => {
+      if (ph === 0) return T < 13 ? mixc(o, PAL.tBare, PAL.tFresh, smooth(5, 11, T)) : mixc(o, PAL.tFresh, PAL.tDeep, smooth(13, 19, T));
+      if (ph === 2) return mixc(o, PAL.tBare, PAL.tDeep, smooth(9, 14, T)); // leafless unless the winter is subtropical
+      const sen = smooth(17, 9, T), fall = smooth(6, 2, T);
+      return mixc(o, mixc(tmp, PAL.tDeep, PAL.tAut, sen), PAL.tBare, fall);
+    };
+    const W6 = new Float32Array(6);
+    const one = (m, i, veg, hcov, ta, tc, ai) => {
       const T = FS.Ts[m][i], P = FS.Ps[m][i];
-      const ph3 = m >= 2 && m <= 6 ? 0 : m >= 7 && m <= 10 ? 1 : 2; // 0 green-up/summer, 1 senescence, 2 dormancy
+      const mS = (m + 6) % 12, phN = phase(m), phS = phase(mS);
       const ais = (P + FS.S[i] / 12) / Math.max(petM(T), 0.4);
       const grow = smooth(2, 10, T) * smooth(0.25, 0.85, ais);
-      let au = 0;
-      // tree crowns
-      let fs = 0; FC[0] = FC[1] = FC[2] = 0;
-      const addF = (col, k) => { FC[0] += col[0] * k; FC[1] += col[1] * k; FC[2] += col[2] * k; fs += k; };
-      const tempCol = () => {
-        if (ph3 === 0) return T < 13 ? mixc(tmp, PAL.tBare, PAL.tFresh, smooth(5, 11, T)) : mixc(tmp, PAL.tFresh, PAL.tDeep, smooth(13, 19, T));
-        if (ph3 === 2) return mixc(tmp, PAL.tBare, PAL.tDeep, smooth(9, 14, T)); // leafless unless the winter is subtropical
-        const sen = smooth(17, 9, T), fall = smooth(6, 2, T);
-        au = sen * (1 - fall);
-        return mixc(tmp2, mixc(tmp, PAL.tDeep, PAL.tAut, sen), PAL.tBare, fall);
-      };
-      if (w[B.RAINFOREST]) addF(PAL.rain, w[B.RAINFOREST]);
-      if (w[B.TAIGA]) addF(PAL.taiga[MSEASON[m]], w[B.TAIGA]);
-      if (w[B.TEMPERATE]) addF(tempCol(), w[B.TEMPERATE]);
-      if (w[B.SAVANNA]) addF(PAL.rain, w[B.SAVANNA] * 0.3);
-      if (fs < 0.05) {
-        // trees that seeded in from neighbouring forest (ecotone): the regional forest type by climate
+      const senes = wN * (phN === 1 ? 1 : 0) + (1 - wN) * (phS === 1 ? 1 : 0); // autumn of this hemisphere
+      // ---- tree crowns: evergreen broadleaf / deciduous broadleaf / conifer, species patches from the mosaic
+      const warm = smooth(2, 8, tc) * smooth(12, 16, ta); // laurel / subtropical evergreen forest
+      const poor = smooth(0.45, 0.15, FS.fert[i]) + 0.6 * smooth(22, 35, slpC);
+      let eb = (w[B.RAINFOREST] + w[B.TEMPERATE] * warm + 0.35 * w[B.SAVANNA]) * (1 + 0.5 * sp1);
+      let db = w[B.TEMPERATE] * (1 - warm) * (1 + 0.5 * sp2);
+      let co = (w[B.TAIGA] + 0.35 * w[B.TEMPERATE] * (1 - warm) * Math.min(1, poor)) * (1 + 0.5 * sp3);
+      eb = Math.max(0, eb); db = Math.max(0, db); co = Math.max(0, co);
+      let fs = eb + db + co;
+      if (fs < 0.05) { // trees that seeded in from neighbouring forest (ecotone): the regional forest type by climate
         const bo = smooth(6, 2, ta), tr = smooth(13, 17, ta + 6);
-        FC[0] = FC[1] = FC[2] = 0; fs = 0;
-        addF(PAL.taiga[MSEASON[m]], bo); addF(tempCol(), (1 - bo) * (1 - tr)); addF(PAL.rain, (1 - bo) * tr);
+        co = bo; db = (1 - bo) * (1 - tr); eb = (1 - bo) * tr; fs = 1;
       }
-      FC[0] /= fs; FC[1] /= fs; FC[2] /= fs;
-      // herb layer (grasses, sedges, tundra mats, wetland reeds; also the forest floor)
-      let hs = 0; HC[0] = HC[1] = HC[2] = 0;
-      const addH = (col, k) => { HC[0] += col[0] * k; HC[1] += col[1] * k; HC[2] += col[2] * k; hs += k; };
-      const grassC = T < 1 ? PAL.gDorm : mixc(tmp2, PAL.gDry, PAL.gGreen, grow);
-      addH(grassC, w[B.GRASS] + 0.6 * (w[B.TAIGA] + w[B.TEMPERATE] + w[B.RAINFOREST]) + 0.05);
-      if (w[B.SAVANNA]) addH(mixc(tmp, PAL.sDry, PAL.sGreen, smooth(0.25, 0.9, ais)), w[B.SAVANNA]);
-      if (w[B.TUNDRA]) addH(T > 3 ? (ph3 === 1 && T < 9 ? PAL.tuAut : PAL.tuGreen) : PAL.tuDorm, w[B.TUNDRA]);
-      if (w[B.WETLAND]) addH(T < -1 ? PAL.wFrozen : mixc(tmp, PAL.wBrown, PAL.wGreen, grow), w[B.WETLAND] * 1.5);
-      HC[0] /= hs; HC[1] /= hs; HC[2] /= hs;
-      // soil (bare ground) by composition
+      // deciduous colour, hemisphere-blended
+      let dc = tA;
+      if (wN > 0.995) tempCol(tA, phN, T);
+      else if (wN < 0.005) tempCol(tA, phS, T);
+      else { tempCol(tA, phN, T); tempCol(tB, phS, T); mixc(tA, tB, tA, wN); }
+      const tg = PAL.taiga[MSEASON[m]], tgS = PAL.taiga[MSEASON[mS]];
+      FC[0] = (eb * PAL.rain[0] + db * dc[0] + co * (tg[0] * wN + tgS[0] * (1 - wN))) / fs;
+      FC[1] = (eb * PAL.rain[1] + db * dc[1] + co * (tg[1] * wN + tgS[1] * (1 - wN))) / fs;
+      FC[2] = (eb * PAL.rain[2] + db * dc[2] + co * (tg[2] * wN + tgS[2] * (1 - wN))) / fs;
+      const au = senes * smooth(17, 9, T) * (1 - smooth(6, 2, T)) * (db / fs);
+      // ---- herb layer: annual (dry) grasses, perennial grasses / meadows / wetland, shrubs
+      const dry = smooth(0.8, 0.35, ai), forestW = w[B.TAIGA] + w[B.TEMPERATE] + w[B.RAINFOREST];
+      let ag = (w[B.GRASS] * (0.25 + 0.75 * dry) + w[B.SAVANNA] + 0.15 * forestW * dry) * (1 + 0.6 * mos);
+      let pg = (w[B.GRASS] * (1 - dry) + 0.6 * forestW * (1 - 0.5 * dry) + 0.5 * w[B.TUNDRA] + 0.04) * (1 - 0.6 * mos);
+      let sh = 0.9 * w[B.TUNDRA] + 0.7 * w[B.DESERT] + 0.6 * smooth(0.1, 0.4, ai) * smooth(0.75, 0.4, ai) * (1 - forestW) + 0.35 * smooth(18, 34, slpC) + 0.5 * w[B.TAIGA] * smooth(1, -3, ta);
+      sh *= 1 + 0.5 * sp3;
+      const wet = w[B.WETLAND] * 1.5;
+      ag = Math.max(0, ag); pg = Math.max(0, pg); sh = Math.max(0, sh);
+      const hs = ag + pg + sh + wet || 1;
+      const agC = T < 1 ? PAL.agDorm : mixc(tmp2, mixc(tmp, PAL.agGold, PAL.agGreen, grow), PAL.agGold, 0.45 * senes * (1 - grow));
+      const pgC = T < 1 ? PAL.pgDorm : mixc(tB, PAL.pgDry, PAL.pgGreen, smooth(0.15, 0.6, ais) * smooth(0, 6, T));
+      HC[0] = (ag * agC[0] + pg * pgC[0]) / hs; HC[1] = (ag * agC[1] + pg * pgC[1]) / hs; HC[2] = (ag * agC[2] + pg * pgC[2]) / hs;
+      const shC = T < -2 ? PAL.shDorm : mixc(tmp, PAL.shGreen, PAL.shAut, senes * smooth(12, 4, T) * 0.7);
+      HC[0] += (sh * shC[0]) / hs; HC[1] += (sh * shC[1]) / hs; HC[2] += (sh * shC[2]) / hs;
+      if (wet) { const wc = T < -1 ? PAL.wFrozen : mixc(tmp, PAL.wBrown, PAL.wGreen, grow); HC[0] += (wet * wc[0]) / hs; HC[1] += (wet * wc[1]) / hs; HC[2] += (wet * wc[2]) / hs; }
+      // ---- soil (bare ground) by composition; bedrock coloured by its lithology
       const sf = FS.soilF[i], sc = FS.soilC[i], sr = FS.soilR[i], sv = FS.soilV[i], st = sf + sc + sr + sv || 1;
       const coarseC = mixc(tmp, SOILC.gravel, PAL.desert, smooth(0.5, 0.15, FS.AI[i]) * 0.8 + 0.2 * smooth(0.3, 0.8, FS.beach[i] + FS.sand[i]));
       const volcC = mixc(tmp2, PAL.scoria, PAL.lava, smooth(0.2, 0.7, FS.lava[i]));
-      for (let c = 0; c < 3; c++) SC[c] = (SOILC.fert[c] * sf + coarseC[c] * sc + PAL.rock[c] * sr + volcC[c] * sv) / st;
-      // stack
+      const fertC = mixc(tA, SOILC.fert, SOILC.wetSoil, clamp(0.5 + 0.6 * mos, 0, 1));
+      for (let c = 0; c < 3; c++) SC[c] = (fertC[c] * sf + coarseC[c] * sc + RC[c] * sr + volcC[c] * sv) / st;
+      // stack: ground = mix(soil, herbs, herb cover)
       let r = SC[0] + (HC[0] - SC[0]) * hcov, g = SC[1] + (HC[1] - SC[1]) * hcov, b = SC[2] + (HC[2] - SC[2]) * hcov;
-      r += (FC[0] - r) * veg; g += (FC[1] - g) * veg; b += (FC[2] - b) * veg;
       if (w[B.ICE]) { r += (PAL.ice[0] - r) * w[B.ICE]; g += (PAL.ice[1] - g) * w[B.ICE]; b += (PAL.ice[2] - b) * w[B.ICE]; }
-      // volcanic ash soils: lusher vegetation
-      const a = FS.ash[i] * 0.12 * (1 - sv);
-      acc[0] += r * (1 - a); acc[1] += g * (1 + a * 0.4); acc[2] += b * (1 - a); acc[3] += au * veg * (w[B.TEMPERATE] > 0.05 || fs > 0 ? 1 : 0);
+      const a = FS.ash[i] * 0.12 * (1 - sv); // volcanic ash soils: lusher vegetation
+      acc[0] += r * (1 - a); acc[1] += g * (1 + a * 0.4); acc[2] += b * (1 - a); acc[3] += au;
+      acc[4] += FC[0]; acc[5] += FC[1]; acc[6] += FC[2]; acc[7] += co / fs;
+      // dominant vegetation type (for the inspector): trees where the cover is high, else the herb / shrub layer
+      W6[0] = ag * hcov * (1 - veg); W6[1] = (pg + wet) * hcov * (1 - veg); W6[2] = (eb / fs) * veg; W6[3] = (db / fs) * veg; W6[4] = (co / fs) * veg; W6[5] = sh * hcov * (1 - veg) / Math.max(0.3, hs / (ag + pg + sh + wet + 1e-6));
     };
     for (let i = 0; i < n; i++) {
       const o = i * STRIDE;
@@ -3398,36 +3448,63 @@
       for (let m = 0; m < MONTHS; m++) { const t = FS.Ts[m][i]; ta += t; if (t > tw) tw = t; if (t < tc) tc = t; }
       ta /= MONTHS;
       const slp = slopeDeg(FS.GX[i], FS.GY[i], kz);
+      slpC = slp;
       const ai = FS.AI[i] * (1 + 0.25 * FS.ash[i]);
       const wetn = wetnessOf(FS.S[i], FS.WET[i], slp, FS.H[i] * ZU, FS.AI[i]);
       const perennial = FS.perm[i] / 255;
       memberships(w, ta, tw, tc, tw - tc, ai, slp, wetn, Math.max(FS.lava[i], FS.vbare[i] * 0.85), perennial);
-      const veg = FS.veg[i] * (1 - w[B.ICE]);
-      // herb cover: climate (water) × soil (fertility, water-holding), thinned on rock / scree and fresh lava
-      const herbPot = (w[B.GRASS] + w[B.SAVANNA] + w[B.TUNDRA] + w[B.WETLAND] + 0.9 * (w[B.TAIGA] + w[B.TEMPERATE] + w[B.RAINFOREST])) / Math.max(0.05, 1 - w[B.ICE]);
-      const hcov = clamp(herbPot * smooth(0.05, 0.4, FS.AI[i]) * (0.25 + 0.75 * smooth(0.05, 0.5, FS.fert[i])) * (1 - 0.85 * FS.soilR[i]) * (1 - 0.9 * FS.lava[i]), 0, 1);
-      acc[0] = acc[1] = acc[2] = acc[3] = 0;
+      const mo = i * 5;
+      mos = MOS[mo]; sp1 = MOS[mo + 1]; sp2 = MOS[mo + 2]; sp3 = MOS[mo + 3];
+      const phi = clamp(FS.phiC + (0.5 - (y0 + (((i / fw) | 0) + 0.5) * cs) / GH) * FS.latSpan, -85, 85);
+      wN = 0.5 + 0.5 * Math.tanh(phi / 12);
+      // bedrock lithology: weights × local noise → colour mix and the dominant type
+      let rbest = 0, rbw = -1; RC[0] = RC[1] = RC[2] = 0;
+      if (FS.rk0) {
+        let rt = 0;
+        for (let k = 0; k < 5; k++) {
+          const wk = FS['rk' + k][i] * (1 + 0.8 * (k === 0 ? MOS[mo + 4] : k === 2 ? -MOS[mo + 4] : 0.5 * Math.sin(MOS[mo + 4] * 6 + k)));
+          if (wk > rbw) { rbw = wk; rbest = k; }
+          const v = Math.max(0, wk) ** 2;
+          RC[0] += ROCKC[k][0] * v; RC[1] += ROCKC[k][1] * v; RC[2] += ROCKC[k][2] * v; rt += v;
+        }
+        RC[0] /= rt || 1; RC[1] /= rt || 1; RC[2] /= rt || 1;
+        if (!rt) { RC[0] = PAL.rock[0]; RC[1] = PAL.rock[1]; RC[2] = PAL.rock[2]; }
+      } else { RC[0] = PAL.rock[0]; RC[1] = PAL.rock[1]; RC[2] = PAL.rock[2]; }
+      // tree cover with the mosaic: groves / clearings on top of the L4 probability (cover stays in 0…1)
+      const veg = clamp(FS.veg[i] * (1 + 0.35 * mos) , 0, 1) * (1 - w[B.ICE]);
+      // herb cover: climate (water) × soil (fertility, water-holding), thinned on rock / scree and fresh lava; the
+      // moisture mosaic opens dry gravel patches and closes wet swards
+      const herbPot = (w[B.GRASS] + w[B.SAVANNA] + w[B.TUNDRA] + w[B.WETLAND] + 0.9 * (w[B.TAIGA] + w[B.TEMPERATE] + w[B.RAINFOREST]) + 0.35 * w[B.DESERT]) / Math.max(0.05, 1 - w[B.ICE]);
+      const hcov = clamp(herbPot * smooth(0.05, 0.4, FS.AI[i]) * (0.25 + 0.75 * smooth(0.05, 0.5, FS.fert[i])) * (1 - 0.85 * FS.soilR[i]) * (1 - 0.9 * FS.lava[i]) * (1 + 0.55 * mos), 0, 1);
+      acc.fill(0);
       let snow, leaf;
       if (mi < 12) {
-        one(mi, i, veg, hcov, ta);
+        one(mi, i, veg, hcov, ta, tc, ai);
         snow = Math.max(w[B.ICE] * 0.9, FS.snow[mi][i] / 255);
         leaf = smooth(2, 8, FS.Ts[mi][i]);
       } else {
-        for (const m of [0, 3, 6, 9]) one(m, i, veg, hcov, ta);
-        acc[0] /= 4; acc[1] /= 4; acc[2] /= 4; acc[3] = 0;
+        for (const m of [0, 3, 6, 9]) one(m, i, veg, hcov, ta, tc, ai);
+        for (let k = 0; k < 8; k++) acc[k] /= 4;
+        acc[3] = 0;
         snow = Math.max(w[B.ICE] * 0.9, perennial);
         leaf = 1;
       }
       const decid = w[B.TEMPERATE] / Math.max(0.05, w[B.TEMPERATE] + w[B.TAIGA] + w[B.RAINFOREST]);
       const bare = (1 - veg) * (1 - hcov);
       out[o] = acc[0]; out[o + 1] = acc[1]; out[o + 2] = acc[2];
-      out[o + 3] = veg * (1 - decid * 0.45 * (1 - leaf)); // crown texture (bare deciduous crowns read thinner)
+      out[o + 3] = veg * (1 - decid * 0.45 * (1 - leaf)); // crown cover (leafless deciduous crowns are sparser)
       out[o + 4] = FS.soilC[i] * bare + w[B.SAVANNA] * 0.2 * (1 - veg); // sand / gravel texture
       out[o + 5] = (FS.soilR[i] + FS.soilV[i] * 0.6) * bare + w[B.TUNDRA] * 0.2; // rock texture
       out[o + 6] = snow;
       out[o + 7] = w[B.WETLAND];
-      out[o + 8] = acc[3];
+      out[o + 8] = acc[3] * veg;
+      out[o + 10] = acc[4]; out[o + 11] = acc[5]; out[o + 12] = acc[6]; out[o + 13] = acc[7];
+      out[o + 14] = rbest;
+      let vb = 0;
+      for (let k = 1; k < 6; k++) if (W6[k] > W6[vb]) vb = k;
+      vegT[i] = vb; rockT[i] = rbest;
     }
+    FS.vegT = vegT; FS.rockT = rockT;
     return out;
   }
   /* ======================= initial place names (shared label list; not settlements) ======================= */
@@ -4628,8 +4705,55 @@
     mark('L3 volcanic fields');
   }
   // L4 地表: AI, snow, soil, vegetation probability, biome
+  /* V3.4 (SPEC 6.3): five bedrock lithologies from the L1 history + large patches (15–40 km)
+       0 granite / felsic basement — cratons, inselbergs, old orogens (hard R)
+       1 basalt / mafic volcanic    — lava, volcanic bare ground, geothermal fields, rifts, monogenetic fields, ash
+       2 sedimentary / sandstone    — foreland basins, cuestas, badlands, plateaus, soft rock
+       3 limestone / carbonate      — platforms and cuesta / plateau tops in carbonate belts (patchy, a minority)
+       4 metamorphic / schist       — orogen cores (uplift, folds, compression), old orogen roots
+     Stored as weights D.rk0 … D.rk4 (sum 1) so the detail grid resamples them like any field. */
+  const ROCK_JP = ['花崗岩質（珪長質）', '玄武岩質（苦鉄質）', '堆積岩質（砂岩・赤色岩）', '石灰岩質（炭酸塩岩）', '変成岩質（片麻岩・片岩）'];
+  const VEG_JP = ['一年草・乾性草本', '多年草・湿性草本', '常緑広葉樹', '落葉広葉樹', '常緑針葉樹', '低木・灌木'];
+  function rockLayer(D) {
+    // patch noise (≈ 25 km, at least 5 cells) sampled on a half-resolution lattice and interpolated — 8× fewer noise calls
+    const nz = Lab.Noise(D.seed + 6161), f = Math.min(D.km / 25, 0.2), LW = (GW >> 1) + 2, LH = (GH >> 1) + 2;
+    const L1n = new Float32Array(LW * LH), L2n = new Float32Array(LW * LH), L3n = new Float32Array(LW * LH);
+    for (let v = 0; v < LH; v++) for (let u = 0; u < LW; u++) {
+      const x = u * 2, y = v * 2, k = v * LW + u;
+      L1n[k] = nz.n2(x * f, y * f); L2n[k] = nz.n2(x * f + 17.3, y * f - 9.7); L3n[k] = nz.n2(x * f * 0.7 + 31.7, y * f * 0.7 - 8.1);
+    }
+    const lat2 = (A, x, y) => { const u = x >> 1, v = y >> 1, fx = (x & 1) * 0.5, fy = (y & 1) * 0.5, k = v * LW + u; return A[k] * (1 - fx) * (1 - fy) + A[k + 1] * fx * (1 - fy) + A[k + LW] * (1 - fx) * fy + A[k + LW + 1] * fx * fy; };
+    const rk0 = new Float32Array(N), rk1 = new Float32Array(N), rk2 = new Float32Array(N), rk3 = new Float32Array(N), rk4 = new Float32Array(N);
+    const Z0 = new Float32Array(N), A = (a) => a || Z0; // missing feature fields read as 0 (monomorphic loop)
+    const cr = A(D.craton), ins = A(D.featInsel), old = A(D.oldOrog), geo = A(D.geo), mono = A(D.featMonoVolc), maar = A(D.featMaar), ign = A(D.featIgnimbrite);
+    const rift = A(D.featRift), fore = A(D.fore), cue = A(D.featCuesta), bad = A(D.featBadland), plat = A(D.plat), bf = A(D.basinFill), fold = A(D.featFold), Ut = A(D.Ut);
+    const lava = D.lava, vb = D.vbare, ash = D.ash, Rr = D.R, Hh = D.H, sig = D.stress;
+    const tropY = Float32Array.from({ length: GH }, (_, y) => smooth(34, 22, Math.abs(latAt(D, y))));
+    const p15 = (v) => (v > 0 ? v * Math.sqrt(v) : 0);
+    for (let i = 0; i < N; i++) {
+      const x = i % GW, y = (i / GW) | 0, R = Rr[i], ut = Math.max(0, Ut[i]) / ZU, c = cr[i], pl = plat[i], oo = old[i], cu = cue[i] > 0 ? 1 : 0;
+      let w0 = 0.15 + c * (0.6 + 0.6 * R) + 0.8 * ins[i] + 0.45 * oo + 0.3 * smooth(0.7, 0.95, R);
+      let w1 = 0.05 + 1.4 * Math.max(lava[i], vb[i], 0.8 * geo[i], 0.5 * ash[i], mono[i] > 0 ? 0.7 : 0, maar[i] > 0 ? 0.8 : 0, 0.6 * ign[i], rift[i] > 0 ? 0.5 : 0);
+      let w2 = 0.2 + 0.9 * fore[i] + 0.7 * cu + (bad[i] > 0 ? 0.8 : 0) + 0.45 * pl + 0.4 * (1 - R) + 0.5 * smooth(0, 0.004, bf[i]);
+      // carbonate platforms: shelf / lowland sediments, mostly in the warm belt (|φ| < 30°), in patches
+      let w3 = (0.1 + 0.5 * pl + 0.45 * cu + 0.7 * smooth(0.15, 0.03, Hh[i]) * (0.3 + 0.7 * tropY[y]) * (1 - 0.7 * c)) * smooth(0.05, 0.45, lat2(L3n, x, y));
+      // metamorphic: exhumed orogenic cores (deep uplift × compression), folds, old orogens
+      let w4 = 0.06 + 1.1 * smooth(0.35, 0.9, ut) * smooth(0.1, 0.6, Math.max(0, sig[i])) + 0.6 * fold[i] + 0.35 * oo;
+      // oceanic islands / arcs without continental crust: basaltic basement
+      w1 += 0.3 * (1 - c) * (1 - pl) * (1 - fore[i]) * (1 - oo) * smooth(0.6, 0.2, ut);
+      // two noise fields shared by the five weights (±, sum), then ^1.5 and normalisation
+      const n1 = lat2(L1n, x, y), n2 = lat2(L2n, x, y);
+      w0 = p15(w0 * (1 + 0.55 * n1)); w1 = p15(w1 * (1 + 0.55 * n2)); w2 = p15(w2 * (1 - 0.55 * n1)); w3 = p15(w3 * (1 - 0.55 * n2)); w4 = p15(w4 * (1 + 0.4 * (n1 + n2)));
+      const t = w0 + w1 + w2 + w3 + w4 || 1;
+      rk0[i] = w0 / t; rk1[i] = w1 / t; rk2[i] = w2 / t; rk3[i] = w3 / t; rk4[i] = w4 / t;
+    }
+    const rk = [rk0, rk1, rk2, rk3, rk4];
+    D.rk0 = rk[0]; D.rk1 = rk[1]; D.rk2 = rk[2]; D.rk3 = rk[3]; D.rk4 = rk[4];
+  }
   function L4_surface(D, mark) {
     D.swe = Array.from({ length: MONTHS }, () => new Float32Array(N));
+    rockLayer(D);
+    mark('L4 rock');
     classify(D, D);
     mark('L4 surface');
   }
@@ -4658,7 +4782,7 @@
   // drainage-area threshold are added here.
   function* detailGen(D, rx0, ry0, rw, rh, fw, fh) {
     const n = fw * fh, cs = rw / fw;
-    const FS = { w: fw, h: fh, x0: rx0, y0: ry0, cs, detail: true, kz: D.kz, km: D.km };
+    const FS = { w: fw, h: fh, x0: rx0, y0: ry0, cs, detail: true, kz: D.kz, km: D.km, phiC: D.phiC, latSpan: D.latSpan, seed: D.seed };
     const nzA = Lab.Noise(D.seed + 4242), nzB = Lab.Noise(D.seed + 4343);
     const nOct = clamp(Math.floor(Math.log2(2 / (2.2 * cs))) + 1, 1, 7);
     const bxs = new Float32Array(fw), bys = new Float32Array(fh);
@@ -4683,7 +4807,7 @@
       }
       return s;
     };
-    const fields = ['R', 'lakeF', 'saltF', 'lagF', 'WET', 'S', 'U', 'RVm', 'ash', 'lava', 'vbare', 'cliff', 'beach', 'fan', 'expo', 'Q', 'delta', 'sand', 'levee', 'dune', 'terF', 'bswF', 'reefF', 'rlagF', 'barF', 'tidF', 'playF', 'owF', 'idF'];
+    const fields = ['R', 'lakeF', 'saltF', 'lagF', 'WET', 'S', 'U', 'RVm', 'ash', 'lava', 'vbare', 'cliff', 'beach', 'fan', 'expo', 'Q', 'delta', 'sand', 'levee', 'dune', 'terF', 'bswF', 'reefF', 'rlagF', 'barF', 'tidF', 'playF', 'owF', 'idF', 'rk0', 'rk1', 'rk2', 'rk3', 'rk4'];
     for (const f of fields) FS[f] = new Float32Array(n);
     const H = new Float32Array(n), Hb = new Float32Array(n), CI = new Uint8Array(n), ZL = new Float32Array(n);
     const deltaF = Float32Array.from(D.delta), sandF = Float32Array.from(D.sand);
@@ -5021,5 +5145,5 @@
     return A;
   }
 
-  Lab.MapSim = { GW, GH, N, CF, CW, CH, NC: CN, ZU, ZTOP, STRIDE, MONTHS, ANNUAL, MJP, MSEASON, B, BIOMES, BT, BT_JP, WT, TTYPE_JP, TTYPES, SOIL_JP, PFT_JP, LMAP, L0_space, generate, toContract, detail, detailGen, appearance, windAt, windHiAt, circAt, currentAt, samp, cubic, slopeDeg, petM, latAt, latAtXY, sHemi, corF, betaOf, blur };
+  Lab.MapSim = { GW, GH, N, CF, CW, CH, NC: CN, ZU, ZTOP, STRIDE, MONTHS, ANNUAL, MJP, MSEASON, B, BIOMES, BT, BT_JP, WT, TTYPE_JP, TTYPES, SOIL_JP, PFT_JP, ROCK_JP, VEG_JP, LMAP, L0_space, generate, toContract, detail, detailGen, appearance, windAt, windHiAt, circAt, currentAt, samp, cubic, slopeDeg, petM, latAt, latAtXY, sHemi, corF, betaOf, blur };
 })();

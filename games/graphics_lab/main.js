@@ -2,7 +2,7 @@
 (function () {
   'use strict';
   const $ = (id) => document.getElementById(id);
-  const stage = $('stage'), tabs = $('tabs'), ctrl = $('controls'), panel = $('panel');
+  const stage = $('stage'), ctrl = $('controls'), panel = $('panel');
   const busyEl = $('busy'), fpsEl = $('fps'), seedEl = $('seed'), pfixC = $('pfixc');
   let active = null;
 
@@ -164,10 +164,10 @@
     if (!s || s === active) return;
     if (active) {
       active.hide();
-      active._tab.classList.remove('on');
+      if (active._tab) active._tab.classList.remove('on');
     }
     active = s;
-    s._tab.classList.add('on');
+    if (s._tab) s._tab.classList.add('on');
     // scenes with their own UI (ownUI) hide the shared panel / FPS read-out and skip the generic controls
     panel.style.display = fpsEl.style.display = s.ownUI ? 'none' : '';
     const ctlFor = (sc) => { if (!sc.ownUI) buildControls(sc); };
@@ -192,13 +192,7 @@
     history.replaceState(null, '', '#' + s.id);
   }
 
-  Lab.scenes.forEach((s, i) => {
-    const b = document.createElement('button');
-    b.innerHTML = `<span class="n">0${i + 1}</span>${s.tab}`;
-    b.onclick = () => select(i);
-    tabs.appendChild(b);
-    s._tab = b;
-  });
+  // V3.4: one scene (01 架空地図) — the scene-switch tabs of the former 02 2D風景 are removed
 
   $('regen').onclick = () => {
     if (!active) return;
@@ -256,7 +250,7 @@
     panel.classList.add('folded');
     $('pfold').textContent = '+';
   }
-  // #map / #landscape pick a scene; unknown or retired hashes (e.g. old #ink, #material) fall back to the first
+  // #map picks the scene; unknown or retired hashes (e.g. old #landscape, #ink, #material) fall back to the first
   const fromHash = () => {
     const idx = Lab.scenes.findIndex((s) => s.id === location.hash.slice(1));
     if (idx < 0) history.replaceState(null, '', '#' + Lab.scenes[0].id);

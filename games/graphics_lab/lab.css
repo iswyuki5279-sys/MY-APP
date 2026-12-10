@@ -26,15 +26,6 @@ button { font: inherit; color: inherit; cursor: pointer; }
 .back:hover { color: var(--cy); }
 .brand { font-weight: 700; letter-spacing: 0.22em; font-size: 12px; white-space: nowrap; color: var(--ink); }
 .brand b { color: var(--cy); margin-left: 0.4em; }
-#tabs { display: flex; gap: 4px; overflow-x: auto; scrollbar-width: none; margin-left: auto; }
-#tabs::-webkit-scrollbar { display: none; }
-#tabs button {
-  border: 1px solid transparent; background: transparent; padding: 6px 12px; border-radius: 7px;
-  color: var(--dim); white-space: nowrap; letter-spacing: 0.04em; transition: background 0.15s, color 0.15s;
-}
-#tabs button:hover { color: var(--ink); background: rgba(255, 255, 255, 0.05); }
-#tabs button.on { color: #04121a; background: var(--cy); font-weight: 600; }
-#tabs button .n { opacity: 0.6; margin-right: 6px; font-variant-numeric: tabular-nums; }
 
 #panel {
   position: fixed; top: 64px; right: 10px; width: 262px; z-index: 9;
@@ -107,8 +98,6 @@ button { font: inherit; color: inherit; cursor: pointer; }
 
 @media (max-width: 720px) {
   .brand { display: none; }
-  #tabs button { padding: 6px 9px; }
-  #tabs button .n { display: none; }
   #panel { top: auto; bottom: 36px; left: 10px; right: 10px; width: auto; max-height: 42vh; }
 }
 
