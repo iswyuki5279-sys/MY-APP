@@ -3358,13 +3358,16 @@
      0–2 ground r g b (soil + herb layer, no tree crowns) | 3 tree cover | 4 desert | 5 rock | 6 snow | 7 wet pools |
      8 autumn variegation | 9 frozen water | 10–12 crown r g b | 13 conifer share | 14 dominant rock type (0–4) |
      15 σ of the sub-grid snow pack (log-normal, from the CV) | 16 snow drift / shelter / cornice | 17 wind direction (rad) |
-     18 mean SWE (mm) | 19 snow load on the crowns (0–1) | 20 snow freshness (0 old … 1 new) | 21 leafless share of the crowns
+     18 mean SWE (mm) | 19 snow load on the crowns (0–1) | 20 snow freshness (0 old … 1 new) | 21 leafless share of the crowns |
+     V3.4.1a: 22 aspect sensitivity of the vegetation (water-limited climates) | 23 alpine / arctic share (above the
+     treeline: warmest month < 7.5…11 °C) | 24 glacier share (land) | 25 valley floor (low topographic position, gentle
+     slope) | 26 glacial flour (water: glacier ice within ≈ 8 km)
      V3.4 (SPEC 6.4): crowns are drawn by L6 as discrete opaque elements whose spacing follows the tree cover, so the
      ground colour no longer contains the crowns. Vegetation in six types (annual grasses, perennial grasses / meadows,
      evergreen broadleaf, deciduous broadleaf, evergreen conifer, shrubs) mixed by climate × soil × slope and a
      multi-scale mosaic (15–40 / 3–8 / 0.5–2 km patches); the biome is only the prior. Southern-hemisphere phenology:
      the seasonal phase is shifted by 6 months with weight ½(1 − tanh(φ/12°)) (Zhang et al. 2003). */
-  const STRIDE = 22;
+  const STRIDE = 27;
   const PAL = {
     ice: [224, 230, 238], rock: [124, 114, 104], desert: [196, 170, 126], rain: [30, 62, 34], lava: [58, 52, 52], scoria: [104, 84, 74],
     taiga: [[40, 58, 48], [34, 58, 42], [38, 56, 46], [44, 56, 52]],
@@ -3408,6 +3411,17 @@
     const FC = [0, 0, 0], HC = [0, 0, 0], SC = [0, 0, 0], RC = [0, 0, 0];
     const MOS = mosaic(FS), cs = FS.cs || 1, y0 = FS.y0 || 0;
     const vegT = new Uint8Array(n), rockT = new Uint8Array(n);
+    // V3.4.1a (SPEC 6.4): topographic position (H − mean H within ≈ 2.5 km) → valley floors; glacier ice blurred over
+    // ≈ 8 km → milky glacial-flour water in fjords and lakes next to glaciers (an approximation of the meltwater supply)
+    const cellKmA = cs * (FS.km || 1);
+    if (!FS._tpi) {
+      const rT = Math.max(1, Math.round(2.5 / cellKmA)), rG = Math.max(1, Math.round(8 / cellKmA));
+      FS._tpi = blur(FS.H, fw, FS.h, rT, 2);
+      const gl = new Float32Array(n);
+      for (let k = 0; k < n; k++) gl[k] = FS.H[k] > 0 ? Math.min(1, smooth(0.5, 0.9, FS.perm[k] / 255) + (FS.bio && FS.bio[k] === B.ICE ? 1 : 0)) : 0;
+      FS._glB = blur(gl, fw, FS.h, rG, 2);
+    }
+    const TPI = FS._tpi, GLB = FS._glB;
     const phase = (m) => (m >= 2 && m <= 6 ? 0 : m >= 7 && m <= 10 ? 1 : 2); // NH: 0 green-up / summer, 1 senescence, 2 dormancy
     let wN = 1, mos = 0, sp1 = 0, sp2 = 0, sp3 = 0, slpC = 0, sunF = 0, distC = 0;
     // deciduous crown colour for a phase (T: this month's temperature)
@@ -3509,6 +3523,7 @@
       const o = i * STRIDE;
       if (FS.H[i] <= 0) {
         const lk = FS.lake[i] > 0.5;
+        out[o + 26] = smooth(0.01, 0.12, GLB[i]);
         if (mi < 12) {
           const Tl = (FS.Ts[mi][i] + FS.Ts[(mi + 11) % 12][i]) / 2; // ice lags the air temperature
           out[o + 9] = lk ? smooth(0, -3, Tl) : smooth(-6, -10, Tl);
@@ -3587,6 +3602,14 @@
       out[o + 8] = acc[3] * veg;
       out[o + 10] = acc[4]; out[o + 11] = acc[5]; out[o + 12] = acc[6]; out[o + 13] = acc[7];
       out[o + 14] = rbest;
+      // V3.4.1a (SPEC 6.4): ① aspect sensitivity — in water-limited climates (AI ≈ 0.15–0.9) the insolation of the slope
+      // decides forest vs grass (pole-facing forest, equator-facing grass); mountains add a little (cold limit)
+      out[o + 22] = clamp(smooth(0.1, 0.28, ai) * smooth(1.15, 0.55, ai) + 0.3 * smooth(800, 2500, FS.H[i] * ZU) * smooth(1.6, 0.9, ai), 0, 1) * (1 - w[B.ICE]);
+      // ② above the treeline (warmest month < 7.5…11 °C): bare rock on steep slopes and crests, scree below
+      out[o + 23] = smooth(11, 7.5, tw + dT);
+      // ③ glacier ice / firn, ④ valley floor: ≥ 8–40 m below the surrounding mean and gentle
+      out[o + 24] = Math.max(w[B.ICE], smooth(0.5, 0.9, perennial));
+      out[o + 25] = smooth(8, 40, (TPI[i] - FS.H[i]) * ZU) * smooth(7, 2, slp) * (1 - out[o + 24]);
       let vb = 0;
       for (let k = 1; k < 6; k++) if (W6[k] > W6[vb]) vb = k;
       vegT[i] = vb; rockT[i] = rbest;

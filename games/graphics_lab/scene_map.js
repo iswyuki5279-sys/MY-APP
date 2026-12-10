@@ -27,7 +27,7 @@
   const seasonIdx = (m) => (MSEASON[m] + ((D ? D.phiC : st.lat) < 0 ? 2 : 0)) % 4;
   const seasonOf = (m) => (m >= 12 ? '年' : ['春', '夏', '秋', '冬'][seasonIdx(m)]);
   // V3.4 (SPEC 10): the version shown at the end of the top-left status (2D and 3D, every screen size) and in the 3D HUD
-  const APP_VER = 'v3.4.1';
+  const APP_VER = 'v3.4.1a';
   const monthLabel = (m) => (m >= 12 ? '年平均' : `${MJ[m]} · ${seasonOf(m)}`);
 
   /* ---------------- declarative registries — Layer 5 entries reserved with enabled:false ---------------- */
@@ -1731,9 +1731,12 @@
     // hillshade uses a softened elevation (27°…45°) so the relief stays readable in every season
     const mN = mi(), declS = mN < 12 ? 23.44 * Math.sin((2 * Math.PI * (284 + 15 + 30.44 * mN)) / 365) : 0;
     const AZL = Math.hypot(0.5, 0.62), AZX = -0.5 / AZL, AZY = -0.62 / AZL, DEG = Math.PI / 180;
-    let lx = 0, ly = 0, lz = 1, lxT = 0, lyT = 0, lzT = 1, Lsh = 1;
+    let lx = 0, ly = 0, lz = 1, lxT = 0, lyT = 0, lzT = 1, Lsh = 1, cotA = 1, cotM = 1, sgnE = 1;
     const sunRow = (byB) => {
       const phi = clamp(D.phiC + (0.5 - (byB + 0.5) / GH) * D.latSpan, -85, 85), hN = 90 - Math.abs(phi - declS);
+      // V3.4.1a: noon sun towards the equator — annual mean (vegetation) and this month (snow) for the slope insolation
+      sgnE = phi >= 0 ? 1 : -1;
+      cotA = 1 / Math.tan(clamp(90 - Math.abs(phi), 15, 85) * DEG); cotM = 1 / Math.tan(clamp(hN, 8, 85) * DEG);
       const hT = clamp(0.8 * hN, 10, 62), hH = clamp(0.55 * hT + 17, 27, 45);
       lz = Math.sin(hH * DEG); lx = AZX * Math.cos(hH * DEG); ly = AZY * Math.cos(hH * DEG);
       lzT = Math.sin(hT * DEG); lxT = AZX * Math.cos(hT * DEG); lyT = AZY * Math.cos(hT * DEG);
@@ -1758,12 +1761,68 @@
     const farmLod = smooth(2.5, 5, 260 / mPerPx), urbLod = smooth(2.5, 5, 90 / mPerPx);
     // crowns (V3.4.1, SPEC 8.4): real-size single crowns (Ø ≈ 10 m broadleaf / 6 m conifer) where they reach ≥ 1.8–3.2 px,
     // else the Li–Strahler four-component mix (sunlit / shaded crown, sunlit / shaded ground) of the stand
-    const CX = new Float32Array(25), CY = new Float32Array(25), CR = new Float32Array(25), CH3 = new Float32Array(25), CC = new Uint8Array(25), CHt = new Float32Array(25);
+    const CX = new Float32Array(25), CY = new Float32Array(25), CR = new Float32Array(25), CH3 = new Float32Array(25), CC = new Uint8Array(25), CHt = new Float32Array(25), CK = new Float32Array(25);
     const Phi = (x) => 1 / (1 + Math.exp(-1.702 * x));
     const FAVG = (winter || autumn ? FIELDW : FIELD).reduce((a, c) => [a[0] + c[0], a[1] + c[1], a[2] + c[2]], [0, 0, 0]).map((v) => v / (winter || autumn ? FIELDW : FIELD).length);
     const Hh = FS.H, GXa = FS.GX, GYa = FS.GY, LK = FS.lakeF, SA = FS.saltF, Ua = FS.U, LDa = FS.LD, WDa = FS.WD;
     const csB = rw / fw; // base cells per FS cell
     const bw = isDetail ? Math.max(0.07, csB * 1.6) : 1; // beach width (base cells)
+    // V3.4.1a (SPEC 8.4): sub-grid erosion relief — gullies that run down the fall line of the surface so far (macro
+    // slope + coarser octaves, so they branch like a drainage net), 6 octaves 6 km … 38 m, each a 2 × 2 blend of
+    // cosine stripes across the fall line with random phases on a rotated lattice; amplitude ∝ octave length × slope.
+    // Octaves the pixel cannot resolve, or the grid already holds (> 8 cells), drop out. Outputs: the height gradient
+    // (tan units, for the hillshade and the insolation) and κ = − height / amplitude (+ gullies / hollows, − crests)
+    const EOCT = [6000, 2400, 900, 320, 110, 38], EAMP = [0.075, 0.07, 0.065, 0.058, 0.05, 0.042];
+    const fsCellM = csB * cellM, EW = EOCT.map((L) => smooth(1.3, 3, L / mPerPx) * smooth(8, 3, L / fsCellM));
+    const ECS = EOCT.map((_, k) => Math.cos(0.7 + 1.3 * k)), ESN = EOCT.map((_, k) => Math.sin(0.7 + 1.3 * k));
+    const eAct = Math.min(1, EW.reduce((a, b) => a + b, 0) / 2);
+    let Egx = 0, Egy = 0, Ek = 0;
+    const eros = (x, y, gx0, gy0) => {
+      let e = 0, ex = 0, ey = 0, an = 0;
+      const sl = Math.min(1.2, Math.hypot(gx0, gy0));
+      Egx = Egy = Ek = 0;
+      if (sl < 0.004) return;
+      for (let k = 0; k < 6; k++) {
+        const wk = EW[k];
+        if (wk < 0.05) continue;
+        const L = EOCT[k];
+        let tx = gx0 + ex, ty = gy0 + ey;
+        const tl = Math.hypot(tx, ty) || 1;
+        const qx = -ty / tl, qy = tx / tl; // across the fall line
+        const Lc = 3.5 * L; // lattice 3.5 × the wavelength: each gully runs ≈ 3 wavelengths before the next cell takes over
+        const u = (x * ECS[k] - y * ESN[k]) / Lc + 17.3 * k - 0.5, v = (x * ESN[k] + y * ECS[k]) / Lc - 9.1 * k - 0.5;
+        const iu = Math.floor(u), iv = Math.floor(v), fu = u - iu, fv = v - iv;
+        let s = 0, sd = 0, sw = 0;
+        for (let c = 0; c < 4; c++) {
+          const du = c & 1, dv = c >> 1, w0 = (du ? fu : 1 - fu) * (dv ? fv : 1 - fv), wt = w0 * w0 * w0;
+          if (wt <= 0) continue;
+          sw += wt;
+          const ph = hash2(iu + du + 131 * k, iv + dv - 71 * k) * 6.2832;
+          // lattice → world offset from this cell's centre, projected across the fall line
+          const ou = (fu - du) * Lc, ov = (fv - dv) * Lc, ox = ou * ECS[k] + ov * ESN[k], oy = -ou * ESN[k] + ov * ECS[k];
+          const a = (6.2832 * (ox * qx + oy * qy)) / L + ph;
+          s += wt * Math.cos(a); sd -= wt * Math.sin(a);
+        }
+        s /= sw; sd /= sw;
+        const A = L * EAMP[k] * sl * wk, dA = (A * 6.2832) / L;
+        e += A * s; ex += dA * sd * qx; ey += dA * sd * qy; an += A;
+      }
+      Egx = ex; Egy = ey; Ek = an > 0 ? clamp(-e / (0.7 * an), -1.5, 1.5) : 0;
+    };
+    // stripes across a local direction (dx, dy): blended over a lattice of local origins (spacing Lc), so the phase stays
+    // coherent when the direction turns (world-absolute coordinates × a turning direction would scramble it)
+    const stripe = (x, y, dx, dy, lam, Lc, sd) => {
+      const u = x / Lc, v = y / Lc, iu = Math.floor(u), iv = Math.floor(v), fu = u - iu, fv = v - iv;
+      let s = 0;
+      for (let c = 0; c < 4; c++) {
+        const du = c & 1, dv = c >> 1, w = (du ? fu : 1 - fu) * (dv ? fv : 1 - fv);
+        s += w * Math.sin(((x - (iu + du) * Lc) * dx + (y - (iv + dv) * Lc) * dy) / lam + hash2(iu + du + sd, iv + dv) * 6.2832);
+      }
+      return s;
+    };
+    const ROCKG = [[150, 146, 142], [80, 78, 80], [146, 128, 110], [184, 180, 170], [108, 114, 114]];
+    const AU4 = [124, 108, 54], TURQ = [84, 146, 148];
+    const summer = ms === 1;
     // V3.3 fields of the new hydrological / coastal landforms (L3 masks → optical blends only) and world-space noise
     const PL = FS.playF, OW = FS.owF, ID = FS.idF, TD = FS.tidF, RF = FS.reefF, RL = FS.rlagF, BA = FS.barF;
     const cnz = Lab.Noise(D.seed + 909), aaC = rw / MW; // base cells per output pixel
@@ -1811,12 +1870,76 @@
           let r, g, b;
           if (h > 0 && lk < 0.5) {
             col[0] = ap(0); col[1] = ap(1); col[2] = ap(2);
-            const wF = ap(3), wD = ap(4), wR = ap(5), wS = ap(6), wW = ap(7), wAu = ap(8);
+            let wF = ap(3), wR = ap(5);
+            const wD = ap(4), wS = ap(6), wW = ap(7), wAu = ap(8);
             const gxv = bl(GXa), gyv = bl(GYa);
             const tone = 0.9 + gr * 0.12 + m1 * 0.05;
             col[0] *= tone; col[1] *= tone; col[2] *= tone;
             let cA = 0, sVis = 0, sTot = 0;
             const xmW = (rx0 + fxc * csB) * cellM, ymW = gyBase * cellM; // world metres
+            // V3.4.1a (SPEC 8.4) — terrain-bound surface: micro relief, slope insolation, aspect-controlled vegetation,
+            // valley floors, alpine rock / scree band, landslide scars, tundra ponds
+            const gmx = gxv * FS.kz, gmy = gyv * FS.kz;
+            eros(xmW, ymW, gmx, gmy);
+            const kap = Ek, Gx = gmx + Egx, Gy = gmy + Egy, tanT = Math.hypot(Gx, Gy), tanM = Math.hypot(gmx, gmy), nrmT = 1 / Math.sqrt(1 + tanT * tanT);
+            const dIv = (1 - Gy * sgnE * cotA) * nrmT - 1; // insolation of the slope − 1 (annual noon sun)
+            const dIs = (1 - Gy * sgnE * cotM) * nrmT - (1 - gmy * sgnE * cotM) / Math.sqrt(1 + tanM * tanM); // sub-grid part only (L4 has the rest)
+            const aS = ap(22), alp = ap(23), glac = ap(24), vfl = ap(25);
+            if (wF > 0.005 || aS > 0.02) {
+              const shd = Math.max(0, -dIv);
+              wF = clamp(wF * Math.exp(-2.4 * aS * dIv + 0.9 * aS * kap) * (1 + 0.8 * aS * vfl) * (1 - 0.3 * vfl * (1 - aS)), 0, 1);
+              if (wS < 0.5) {
+                const kd = aS * smooth(0.04, 0.4, dIv), kw = aS * smooth(0.04, 0.4, shd) + 0.5 * vfl;
+                col[0] *= 1 + 0.16 * kd - 0.1 * kw; col[1] *= 1 + 0.03 * kd + 0.03 * kw; col[2] *= 1 - 0.18 * kd - 0.12 * kw;
+              }
+            }
+            // above the treeline: steep slopes and crests bare grey rock, gentler gullies below them scree; crags anywhere
+            const rkA = alp * Math.max(smooth(0.32, 0.7, tanT), smooth(0.1, 0.5, -kap) * smooth(0.15, 0.4, tanT)) + 0.6 * smooth(1, 1.5, tanT) * (1 - alp);
+            const scr = alp * smooth(0.12, 0.3, tanT) * (1 - smooth(0.45, 0.75, tanT)) * smooth(0.05, 0.5, kap) * 0.85;
+            const rkv = Math.min(1, rkA * (1 - 0.8 * glac)), scv = scr * (1 - glac);
+            if (rkv > 0.01 || scv > 0.01) {
+              const r0 = app[(fx < 0.5 ? (fy < 0.5 ? ia : ic) : fy < 0.5 ? ib : id) + 14], RG = ROCKG[r0] || ROCKG[0];
+              const v = 0.86 + 0.22 * gr + 0.1 * m1;
+              mc(RG[0] * v, RG[1] * v, RG[2] * v, rkv * 0.85);
+              if (scv > 0.01) {
+                const rs8 = smooth(1.5, 4, 8 / mPerPx), st2 = rs8 > 0 ? rs8 * stripe(xmW, ymW, -Gy / (tanT + 1e-6), Gx / (tanT + 1e-6), 6, 150, 77) : 0;
+                const v2 = 1.02 + 0.08 * st2 + 0.08 * gr;
+                mc(156 * v2, 152 * v2, 144 * v2, scv * 0.7);
+              }
+              wR = Math.max(wR, rkv);
+              wF *= 1 - 0.95 * Math.max(rkv, scv);
+            }
+            // landslide scars on steep forested slopes (fans down the fall line, 120–380 m long)
+            if (wF > 0.15 && tanM > 0.42 && mPerPx < 60) {
+              const G = 600, cu = Math.floor(xmW / G), cv0 = Math.floor(ymW / G), dlx = -Gx / (tanT + 1e-6), dly = -Gy / (tanT + 1e-6);
+              let scar = 0;
+              for (let q = 0; q < 9; q++) {
+                const au = cu + (q % 3) - 1, av = cv0 + ((q / 3) | 0) - 1;
+                const hh = hash2(au * 7 + 3, av * 13 + 5);
+                if (hh > 0.1) continue;
+                const hx = (au + 0.2 + 0.6 * hash2(au, av + 41)) * G, hy = (av + 0.2 + 0.6 * hash2(au + 17, av)) * G;
+                const Ls = 120 + 260 * hash2(au - 9, av + 3), rx = xmW - hx, ry = ymW - hy;
+                const a = rx * dlx + ry * dly, c2 = Math.abs(-rx * dly + ry * dlx);
+                if (a < 0 || a > Ls) continue;
+                const t = a / Ls, hw = 0.22 * Ls * (0.6 + 0.6 * hh * 10) * (0.35 + 0.65 * Math.sqrt(t)) * (1 - 0.35 * t);
+                scar = Math.max(scar, clamp((hw - c2) / Math.max(mPerPx, 2) + 0.5, 0, 1) * smooth(0, 0.08, t) * (1 - smooth(0.85, 1, t)));
+              }
+              scar *= smooth(0.42, 0.65, tanM);
+              if (scar > 0.01) {
+                const v = 0.9 + 0.18 * gr + 0.25 * clamp(-kap, -0.6, 0.6);
+                mc(140 * v, 130 * v, 114 * v, scar * 0.9);
+                wF *= 1 - 0.95 * scar; wR = Math.max(wR, 0.6 * scar);
+              }
+            }
+            // tundra / alpine plateau ponds (ice-scoured hollows): flat, above the treeline, no glacier
+            const pPot = alp * smooth(0.1, 0.025, tanT) * (1 - glac) * (1 - 0.7 * aS);
+            if (pPot > 0.02) {
+              const rP = smooth(1, 2.5, 120 / mPerPx);
+              const pn = 0.7 * cnz.n2(xmW / 380 + 71.1, ymW / 380 - 13.4) + 0.45 * cnz.n2(xmW / 120 - 3.3, ymW / 120 + 27.9) * rP;
+              const pd = smooth(0.36, 0.42, pn) * rP + 0.1 * (1 - rP);
+              mc(24, 36, 46, pd * pPot * 0.95);
+              wF *= 1 - pd * pPot;
+            }
             // deserts: dune ripples, dry strata, cracked pans
             if (wD > 0.02) {
               const rip = Math.sin(px * 0.55 + py * 0.22 + m1 * 14) * 0.5 + 0.5;
@@ -1891,23 +2014,42 @@
             // Tarboton 2004) — cover = Φ((ln(SWE/8 mm) − σ²/2 + k·σ·z) / (σ·√(1 − k²))); k = the share of the variability
             // the pixel resolves (drift features ≈ 70–240 m), z a world-space noise + sastrugi streaks along the wind. Coarse
             // views show the expected cover (k → 0), close views the patches — the snow-covered fraction is the same
+            // glacier outline follows the terrain too (ice tongues in the valleys, rock ribs between)
+            const gS = glac > 0.02 ? smooth(0.35, 0.75, glac + 0.12 * clamp(1.7 * kap - 3 * dIs, -2, 2)) * (1 - smooth(0.7, 1.2, tanT)) : 0;
             if (wS > 0.02) {
               const sig = Math.max(0.08, ap(15)), drf = ap(16), swe = ap(18), fresh = ap(20);
-              const kR = smooth(0.7, 2.5, 120 / mPerPx);
+              // V3.4.1a: the sub-grid snow distribution follows the terrain — gullies / hollows (κ > 0), shaded sub-grid
+              // slopes and the lee keep the snow, crests and sunny faces melt out; only a weak isotropic noise remains
+              const kR = clamp(0.35 * smooth(1.3, 3, 2400 / mPerPx) + 0.25 * smooth(1.3, 3, 900 / mPerPx) + 0.15 * smooth(1.3, 3, 320 / mPerPx) + 0.15 * smooth(0.7, 2.5, 120 / mPerPx), 0, 0.9);
               let z = 0;
               if (kR > 0.01) {
                 const ang = app[(fx < 0.5 ? (fy < 0.5 ? ia : ic) : fy < 0.5 ? ib : id) + 17], ca = Math.cos(ang), sa = Math.sin(ang);
                 const al = (xmW * ca + ymW * sa) / 25, pe = (-xmW * sa + ymW * ca) / 6;
                 const streak = Math.sin(pe + 2.2 * Math.sin(al * 0.18 + m1 * 3) + m1 * 7) * smooth(0.3, 0.75, sig) * smooth(1.5, 4, 6 / mPerPx);
                 const zn = (0.75 * cnz.n2(xmW / 240 + 50.3, ymW / 240 - 21.1) + 0.5 * cnz.n2(xmW / 70 - 9.7, ymW / 70 + 40.2) * smooth(0.7, 2.5, 35 / mPerPx)) / 0.21;
-                z = clamp(0.85 * zn + 0.9 * streak + (gr - 0.5) * 0.4, -3.5, 3.5);
+                z = clamp(1.7 * kap - 3 * dIs - 1.8 * smooth(0.55, 1.05, tanT) + 0.6 * (drf - 0.3) + 0.35 * zn + 0.6 * streak + (gr - 0.5) * 0.3, -3.5, 3.5); // steep faces shed their snow
               }
               const mu = Math.log(Math.max(swe, 0.05) / (8 * (1 - 0.4 * drf))) - 0.5 * sig * sig;
-              const sn = Math.max(Phi((mu + kR * sig * z) / (sig * Math.sqrt(Math.max(0.0025, 1 - kR * kR)))), smooth(0.8, 0.95, wS));
+              const sn = Math.max(Phi((mu + kR * sig * z) / (sig * Math.sqrt(Math.max(0.0025, 1 - kR * kR)))), gS);
               // albedo: fresh snow bright and cool white, old snow (melt, dust) duller (≈ 0.85 → 0.6 in the visible)
-              const v = (0.85 + 0.13 * fresh + 0.03 * drf) * (0.97 + gr * 0.05);
+              const v = (0.9 + 0.1 * fresh + 0.03 * drf) * (0.97 + gr * 0.05);
               mc(SNOW[0] * v * (1.01 - 0.03 * fresh), SNOW[1] * v, SNOW[2] * v * (1 + 0.02 * fresh), sn);
               sVis = sn;
+            }
+            // V3.4.1a glaciers: debris (moraine) at the margin, crevasses across the flow on steeper ice,
+            // blue melt ponds on the flat ablation zone in summer
+            if (glac > 0.05) {
+              const dlx = -Gx / (tanT + 1e-6), dly = -Gy / (tanT + 1e-6);
+              const mm = smooth(0.02, 0.2, gS) * (1 - smooth(0.25, 0.55, gS)) * smooth(0.2, 0.5, glac);
+              mc(112 * (0.9 + 0.2 * gr), 106 * (0.9 + 0.2 * gr), 100 * (0.9 + 0.2 * gr), mm * 0.5);
+              const gi = smooth(0.5, 0.9, gS);
+              const rc = smooth(1.2, 3, 45 / mPerPx);
+              const crev = rc > 0 ? smooth(0.14, 0.02, Math.abs(stripe(xmW + 40 * cnz.n2(xmW / 300 + 5.5, ymW / 300 - 2.2), ymW, dlx, dly, 14, 400, 313))) * smooth(0.2, 0.45, tanT) * rc : 0;
+              if (crev > 0.01) mc(72, 94, 114, crev * gi * 0.75);
+              if (summer && tanT < 0.08) {
+                const pn = cnz.n2(xmW / 150 + 8.8, ymW / 150 + 1.9) + 0.4 * cnz.n2(xmW / 50, ymW / 50 - 6);
+                mc(70, 140, 188, smooth(0.42, 0.5, pn) * smooth(0.08, 0.03, tanT) * gi * (1 - ap(20)) * smooth(1, 2.5, 60 / mPerPx) * 0.85);
+              }
             }
             // V3.4.1 (SPEC 8.4): trees after the ground (soil, rock, sand, wetland, farmland, ground snow).
             // ① the stand: tree cover → local cover pc with gaps / groves from world-space noise (110 m and 30 m octaves,
@@ -1919,11 +2061,16 @@
             if (wF > 0.01) {
               const con = ap(13), bareF = ap(21), cload = ap(19);
               const dC = 10 - 4 * con, HtM = 18 + 4 * con; // crown diameter / tree height (m)
-              const clump = 1 - smooth(0.35, 0.8, wF), wn0 = 0.3 + 0.3 * clump, wn1 = 0.4 + 0.5 * clump, wn2 = 0.6 - 0.35 * clump;
+              const clump = 1 - smooth(0.35, 0.8, wF), wn0 = 0.22 + 0.38 * clump, wn1 = 0.15 + 0.75 * clump, wn2 = 0.3 + 0.15 * clump; // V3.4.1a: closed stands smoother
               const a0 = smooth(1.2, 3, 400 / mPerPx) * wn0, a1 = smooth(1.2, 3, 110 / mPerPx) * wn1, a2 = smooth(1.2, 3, 30 / mPerPx) * wn2;
               const res = (a0 + a1 + a2) / (wn0 + wn1 + wn2), nrmN = 1.6 / Math.sqrt(a0 * a0 + a1 * a1 + a2 * a2 + 1e-9), e = 0.1 + 0.12 * (1 - clump);
+              // V3.4.1a: the 110 m groves are domain-warped (ragged, no worm-shaped clearings) and follow the terrain (trees
+              // in the hollows, openings on the crests)
+              const kT = 0.5 * clamp(kap, -1, 1);
               const pAt = (x, y) => {
-                const g0 = 0.5 + nrmN * (a0 * cnz.n2(x / 400 - 7.3, y / 400 + 3.9) + (a1 ? a1 * cnz.n2(x / 110, y / 110) : 0) + (a2 ? a2 * cnz.n2(x / 30 + 31.7, y / 30 - 17.3) : 0));
+                let x1 = x, y1 = y;
+                if (a1) { x1 += 60 * cnz.n2(x / 75 + 3.3, y / 75 - 1.7); y1 += 60 * cnz.n2(x / 75 - 8.1, y / 75 + 6.2); }
+                const g0 = 0.5 + nrmN * (a0 * cnz.n2(x / 400 - 7.3, y / 400 + 3.9) + (a1 ? a1 * (0.8 * cnz.n2(x1 / 110, y1 / 110) + kT) : 0) + (a2 ? a2 * cnz.n2(x1 / 30 + 31.7, y1 / 30 - 17.3) : 0));
                 return wF + (smooth(1 - wF - e, 1 - wF + e, g0) - wF) * res;
               };
               // stand tone (age classes, species patches, canopy roughness) at 1.5 km / 400 m — visible even in closed forest
@@ -1933,9 +2080,12 @@
               const pu = res > 0.01 ? clamp(pAt(xmW + AZX * Lm, ymW + AZY * Lm), 0, 1) * aC : C;
               const Kg = (1 - C) * Math.pow(1 - clamp(0.5 * (C + pu), 0, 0.97), 0.85 / lzT), Kz = Math.max(0, 1 - C - Kg);
               const grn = smooth(0.4, 1.5, dC / mPerPx);
-              const kc = clamp(0.5 * (1 + lzT) * (1 - 0.35 * C * (1 - lzT)) * (1 - 0.15 * con) * (1 + (canopy[ti] - 0.5) * 0.8 * grn) * (1 + 0.45 * tn), 0.1, 0.95);
+              const kc = clamp(0.5 * (1 + lzT) * (1 - 0.35 * C * (1 - lzT)) * (1 - 0.15 * con) * (1 + (canopy[ti] - 0.5) * 0.8 * grn) * (1 + 0.25 * tn), 0.1, 0.95);
               // crown colour: autumn variegation, snow held on the crowns (conifers most, leafless twigs little)
-              let fr = ap(10) * (1 + 0.12 * tn), fg = ap(11) * (1 + 0.1 * tn), fb = ap(12) * (1 + 0.06 * tn);
+              // V3.4.1a: darker, less saturated canopy (stand tone ±6 %, saturation −15 %)
+              let fr = ap(10) * (1 + 0.06 * tn), fg = ap(11) * (1 + 0.05 * tn), fb = ap(12) * (1 + 0.03 * tn);
+              { const lu = 0.3 * fr + 0.59 * fg + 0.11 * fb; fr = lu + (fr - lu) * 0.85; fg = lu + (fg - lu) * 0.85; fb = lu + (fb - lu) * 0.85; }
+              const fr0 = fr, fg0 = fg, fb0 = fb, aAu = wAu > 0.02 ? clamp(wAu / Math.max(ap(3), 0.05), 0, 1) * (1 - con) : 0;
               if (wAu > 0.02) {
                 const a = clamp(wAu / Math.max(wF, 0.05), 0, 1) * (1 - con), hv = clamp(canopy[ti] * 0.6 + m1 * 0.8 - 0.2, 0, 1);
                 const A = hv < 0.33 ? AU1 : hv < 0.66 ? AU2 : AU3, k = a * (0.45 + 0.35 * grn * gr);
@@ -1945,28 +2095,32 @@
               if (ld > 0) { fr += (SNOW[0] - fr) * ld; fg += (SNOW[1] - fg) * ld; fb += (SNOW[2] - fb) * ld; }
               // shade colours: crowns' core shadow, cast shadow on the ground (cooler on snow: sky light)
               const sT = 0.36 + 0.3 * bareF, sR = sT * (0.92 - 0.12 * sVis), sG = sT * (1 - 0.06 * sVis), sB = sT * (1.16 + 0.12 * sVis);
-              const g0r = col[0], g0g = col[1], g0b = col[2];
+              // V3.4.1a: the forest floor in gaps and between crowns is shaded by the stand around it (understorey, side shade)
+              const fdk = 1 - 0.3 * smooth(0.3, 0.85, wF) * (1 - sVis);
+              const g0r = col[0] * fdk, g0g = col[1] * fdk, g0b = col[2] * fdk * 0.97;
               const kL = C * kc, kS = C - kL;
-              col[0] = kL * fr * 1.1 + kS * fr * 0.5 + Kg * g0r + Kz * g0r * sR;
-              col[1] = kL * fg * 1.1 + kS * fg * 0.55 + Kg * g0g + Kz * g0g * sG;
-              col[2] = kL * fb * 1.1 + kS * fb * 0.66 + Kg * g0b + Kz * g0b * sB;
+              col[0] = kL * fr * 0.96 + kS * fr * 0.42 + Kg * g0r + Kz * g0r * sR;
+              col[1] = kL * fg * 0.96 + kS * fg * 0.47 + Kg * g0g + Kz * g0g * sG;
+              col[2] = kL * fb * 0.96 + kS * fb * 0.58 + Kg * g0b + Kz * g0b * sB;
               cA = C;
               const wI = smooth(1.8, 3.2, dC / mPerPx);
               if (wI > 0) {
                 // single crowns on a world grid with spacing = crown diameter
                 const uC = xmW / dC, vC = ymW / dC, eW = mPerPx / dC, q = Math.min(1, pc / 0.82), jit = 0.8 - 0.45 * smooth(0.6, 0.9, wF), HtC = HtM / dC;
                 const iu = Math.floor(uC), iv = Math.floor(vC), sdx = -AZX, sdy = -AZY;
+                const pGap = 0.05 + 0.22 * (1 - wF) + 0.25 * smooth(0.2, 0.7, -kap) * (1 - wF); // windthrow / ridge gaps of 1–3 crowns
                 let nC = 0, best = -1, bk = -1;
                 for (let dv = -3; dv <= 1; dv++) for (let du = -3; du <= 1; du++) { // up-sun crowns can shade this pixel
                   const cu = iu + du, cv2 = iv + dv;
                   if (hash2(cu * 3 + 1, cv2 * 5 + 2) >= q) continue;
+                  if (hash2(Math.floor((cu + 0.5 * hash2(cv2, 3)) / 3) + 101, Math.floor((cv2 + 0.5 * hash2(cu, 7)) / 3) - 57) < pGap && hash2(cu - 3, cv2 + 3) < 0.85) continue;
                   const h3 = hash2(cu + 911, cv2 - 377), isC = hash2(cu - 51, cv2 + 13) < con ? 1 : 0;
                   const zz = (h3 + hash2(cu + 5, cv2 + 61) + hash2(cu - 77, cv2 - 9) - 1.5) * 2; // ≈ N(0, 1)
                   const emg = !isC && hash2(cu + 301, cv2 + 7) < 0.04 ? 1 : 0;
                   const ccx = cu + 0.5 + jit * (hash2(cu + 17, cv2) - 0.5), ccy = cv2 + 0.5 + jit * (hash2(cu, cv2 + 29) - 0.5);
                   const rr = Math.min(1.1, 0.5 * (0.85 + 0.15 * wF) * Math.exp(0.3 * zz) * (emg ? 1.45 : 1) * (isC ? 0.8 : 1));
                   const ex = uC - ccx, ey = vC - ccy;
-                  CX[nC] = ex; CY[nC] = ey; CR[nC] = rr; CH3[nC] = h3; CC[nC] = isC;
+                  CX[nC] = ex; CY[nC] = ey; CR[nC] = rr; CH3[nC] = h3; CC[nC] = isC; CK[nC] = hash2(cu - 233, cv2 + 91);
                   CHt[nC] = HtC * (0.9 + 0.12 * zz) * (emg ? 1.3 : 1);
                   const cov = rr - Math.sqrt(ex * ex + ey * ey);
                   if (cov > -eW && CHt[nC] + cov * 0.3 > best) { best = CHt[nC] + cov * 0.3; bk = nC; } // the higher crown is on top
@@ -1993,11 +2147,21 @@
                 if (cI > 0) {
                   const bh = CH3[bk];
                   const ndl = clamp(-(nxC * lxT + nyC * lyT) * 0.9 + Math.sqrt(nz2) * lzT * 1.1, 0, 1.2);
-                  let lit = 0.45 + 0.75 * ndl;
+                  let lit = 0.43 + 0.72 * ndl;
                   if (isCon) lit *= 0.8 + 0.35 * Math.sqrt(nz2);
                   lit *= (1 - 0.1 * smooth(0.7, 1, Math.hypot(nxC, nyC))) * (0.88 + 0.24 * bh) * (1 - 0.45 * shad);
-                  let cr = fr, cg = fg, cb = fb;
-                  if (isCon) { cr *= 0.86; cg *= 0.94; cb *= 0.92; }
+                  // V3.4.1a: colour per crown — species hue (yellow-green … blue-green), autumn colour per deciduous crown
+                  let cr = fr0, cg = fg0, cb = fb0;
+                  const hk = CK[bk], uh = hk - 0.5;
+                  if (isCon) { cr *= 0.86 + 0.1 * uh; cg *= 0.94 + 0.08 * uh; cb *= 0.92; }
+                  else {
+                    cr *= 1.1 + 0.26 * uh; cg *= 1.12 + 0.09 * uh; cb *= 1.06 - 0.22 * uh;
+                    if (aAu > 0 && hash2(Math.floor(hk * 9973), 5) < aAu) {
+                      const A = [AU1, AU2, AU3, AU4][(hash2(Math.floor(hk * 7919), 9) * 4) | 0], k3 = 0.85;
+                      cr += (A[0] - cr) * k3; cg += (A[1] - cg) * k3; cb += (A[2] - cb) * k3;
+                    }
+                  }
+                  if (ld > 0) { cr += (SNOW[0] - cr) * ld; cg += (SNOW[1] - cg) * ld; cb += (SNOW[2] - cb) * ld; }
                   const k2 = cI * aC;
                   ir += (cr * lit - ir) * k2; ig += (cg * lit - ig) * k2; ib2 += (cb * lit - ib2) * k2;
                 }
@@ -2026,7 +2190,7 @@
             const clf = smooth(0.15, 0.5, clv) * (1 - smooth(1.2 * bw, 2.6 * bw, ldv)) * (1 - 0.85 * cA);
             if (clf > 0.01) { const v = 0.8 + (strata[ti] * 0.5 + 0.5) * 0.35; mc(CLIFF[0] * v, CLIFF[1] * v, CLIFF[2] * v, clf * 0.85); }
             // relief shading: macro gradient + micro bump from the detail textures
-            const wRg = wR * (1 - cA), bump = 0.8 + wRg * 3.2 + clf * 3; // rock micro-relief only where rock shows
+            const wRg = wR * (1 - cA), bump = (0.8 + wRg * 3.2 + clf * 3) * (1 - 0.7 * eAct * smooth(0.02, 0.15, tanM)); // rock micro-relief only where rock shows; V3.4.1a: the screen-space bump yields to the erosion relief
             const ddx = (mid[rb | ((px + 1) & 255)] - mid[rb | ((px - 1) & 255)]) * bump + (strata[rb | ((px + 1) & 255)] - strata[rb | ((px - 1) & 255)]) * wRg * 0.12;
             const ddy = (mid[rD | (px & 255)] - mid[rU | (px & 255)]) * bump + (strata[rD | (px & 255)] - strata[rU | (px & 255)]) * wRg * 0.12;
             // V3.4: shading after snow — a snow pack smooths the micro relief and its edge (thick lee / thin crest) reads as
@@ -2043,17 +2207,21 @@
               const kS = (0.6 / csB) * Math.min(1, csB / 0.25) * (1 - sA * 0.5);
               sgx *= kS; sgy *= kS;
             }
-            const nx = -gxv * Z - ddx * (1 - 0.6 * sA) - sgx, ny = -gyv * Z - ddy * (1 - 0.6 * sA) - sgy;
+            const Zm = ((0.75 * Z) / FS.kz) * (1 - 0.5 * sA) * (1 - 0.4 * cA); // V3.4.1a sub-grid relief, softened under snow / canopy
+            const nx = -gxv * Z - ddx * (1 - 0.6 * sA) - sgx - Egx * Zm, ny = -gyv * Z - ddy * (1 - 0.6 * sA) - sgy - Egy * Zm;
             const diff = Math.max(0, (nx * lx + ny * ly + lz) / Math.sqrt(nx * nx + ny * ny + 1));
             const sh = clamp(0.3 + 0.74 * (diff / lz), 0.3, 1.28);
-            r = col[0] * sh; g = col[1] * sh; b = col[2] * sh;
+            const ao = 1 - 0.14 * clamp(kap, 0, 1.2); // V3.4.1a: gullies / hollows sit in their own shade (sky-view)
+            // V3.4.1a: snow in the shade keeps ≈ 55–65 % of its brightness (sky light on a high albedo), not the 30 % of soil
+            const shE = sh + (Math.max(sh, 0.5 + 0.5 * sh) - sh) * clamp(sTot, 0, 1);
+            r = col[0] * shE * ao; g = col[1] * shE * ao; b = col[2] * shE * ao;
             // V3.4.1: snow in the shade is lit by the blue sky (cool), sunlit snow slightly warm
             if (sTot > 0.02) {
               const t = sTot * clamp((1.02 - sh) / 0.55, 0, 1), wm = sTot * smooth(1.02, 1.25, sh) * 0.04;
-              r *= 1 - 0.2 * t + wm; g *= 1 - 0.08 * t; b *= 1 + 0.07 * t - wm;
+              r *= 1 - 0.14 * t + wm; g *= 1 - 0.05 * t; b *= 1 + 0.05 * t - wm;
             }
             const lum = r * 0.3 + g * 0.59 + b * 0.11;
-            r += (lum - r) * 0.12; g += (lum - g) * 0.12; b += (lum - b) * 0.12;
+            r += (lum - r) * 0.18; g += (lum - g) * 0.18; b += (lum - b) * 0.18;
           } else if (lk >= 0.5) {
             // lakes (salt pans in arid basins), frozen in cold seasons
             const fr = ap(9), sa = bl(SA);
@@ -2062,6 +2230,7 @@
             const lgv = bl(LG);
             if (lgv > 0.2) mc(LAG[0], LAG[1], LAG[2], smooth(0.2, 0.6, lgv));
             if (sa > 0.3) mc(SALT[0] * (0.94 + gr * 0.08), SALT[1] * (0.94 + gr * 0.08), SALT[2] * (0.94 + gr * 0.08), smooth(0.3, 0.7, sa) * (0.75 + 0.25 * m1));
+            mc(TURQ[0], TURQ[1], TURQ[2], ap(26) * 0.6 * (1 - fr)); // V3.4.1a glacial flour (milky turquoise)
             mc(ICEW[0], ICEW[1], ICEW[2], fr * 0.9);
             const tone = 1 + gr * 0.04 + m1 * 0.05;
             r = col[0] * tone; g = col[1] * tone; b = col[2] * tone;
@@ -2071,6 +2240,8 @@
             mc(DEEP[0], DEEP[1], DEEP[2], smooth(0.05, 0.6, -h));
             mc(SHAL[0], SHAL[1], SHAL[2], Math.exp(-wd * 0.5) * 0.9);
             mc(COAST[0], COAST[1], COAST[2], Math.exp(-wd * 1.6) * 0.7);
+            const gfl = ap(26);
+            if (gfl > 0.02) mc(TURQ[0] * 0.85, TURQ[1] * 0.85, TURQ[2] * 0.85, gfl * 0.5 * (1 - ap(9)) * Math.exp(-wd * 0.15)); // V3.4.1a glacial flour
             // V3.3 tidal flats & creeks, lagoons, coral reefs (+ atoll islets), barrier islands, river-mouth plumes
             const tdv = TD ? bl(TD) : 0, rfv = RF ? bl(RF) : 0, rlv = RL ? bl(RL) : 0, bav = BA ? bl(BA) : 0;
             const gxw = rx0 + fxc * csB, gyw = gyBase;
