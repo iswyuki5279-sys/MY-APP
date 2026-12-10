@@ -3316,13 +3316,14 @@
 
   /* 12-month appearance: per cell colour + texture weights (stride 15):
      0–2 ground r g b (soil + herb layer, no tree crowns) | 3 tree cover | 4 desert | 5 rock | 6 snow | 7 wet pools |
-     8 autumn variegation | 9 frozen water | 10–12 crown r g b | 13 conifer share | 14 dominant rock type (0–4)
+     8 autumn variegation | 9 frozen water | 10–12 crown r g b | 13 conifer share | 14 dominant rock type (0–4) |
+     15 snow patchiness (wind scour × thin snowfall) | 16 snow drift / fresh-snow load | 17 wind direction (rad, nearest cell)
      V3.4 (SPEC 6.4): crowns are drawn by L6 as discrete opaque elements whose spacing follows the tree cover, so the
      ground colour no longer contains the crowns. Vegetation in six types (annual grasses, perennial grasses / meadows,
      evergreen broadleaf, deciduous broadleaf, evergreen conifer, shrubs) mixed by climate × soil × slope and a
      multi-scale mosaic (15–40 / 3–8 / 0.5–2 km patches); the biome is only the prior. Southern-hemisphere phenology:
      the seasonal phase is shifted by 6 months with weight ½(1 − tanh(φ/12°)) (Zhang et al. 2003). */
-  const STRIDE = 15;
+  const STRIDE = 18;
   const PAL = {
     ice: [224, 230, 238], rock: [124, 114, 104], desert: [196, 170, 126], rain: [30, 62, 34], lava: [58, 52, 52], scoria: [104, 84, 74],
     taiga: [[40, 58, 48], [34, 58, 42], [38, 56, 46], [44, 56, 52]],
@@ -3337,21 +3338,25 @@
   const ROCKC = [[176, 164, 158], [64, 60, 62], [164, 128, 96], [214, 206, 184], [98, 110, 110]];
   const mixc = (o, a, b, t) => { o[0] = a[0] + (b[0] - a[0]) * t; o[1] = a[1] + (b[1] - a[1]) * t; o[2] = a[2] + (b[2] - a[2]) * t; return o; };
   const SOILC = { fert: [104, 86, 64], wetSoil: [84, 72, 56], gravel: [150, 140, 118] };
-  // multi-scale mosaic noise (cached per field set): 0 moisture patches, 1–3 tree-species patches, 4 rock-type noise
+  // multi-scale mosaic noise (cached per field set): 0 moisture patches, 1–3 tree-species patches, 4 rock-type noise,
+  // 5 disturbance, 6 local climate jitter
   function mosaic(FS) {
     if (FS._mos) return FS._mos;
     const n = FS.w * FS.h, fw = FS.w, cs = FS.cs || 1, x0 = FS.x0 || 0, y0 = FS.y0 || 0, km = FS.km || 1, cellKm = cs * km;
-    const nz = Lab.Noise((FS.seed || 1) + 8181), out = new Float32Array(n * 5);
+    const nz = Lab.Noise((FS.seed || 1) + 8181), out = new Float32Array(n * 7);
     // an octave the grid cannot resolve fades to its mean (no aliasing on the coarse whole-map grid)
     const res = (L) => 1 - smooth(2.2, 0.9, L / cellKm);
     const gL = res(25), gM = res(5), gS = res(1.1);
     const fL = km / 25, fM = km / 5, fS = km / 1.1;
     for (let i = 0; i < n; i++) {
-      const bx = x0 + ((i % fw) + 0.5) * cs - 0.5, by = y0 + (((i / fw) | 0) + 0.5) * cs - 0.5, o = i * 5;
+      const bx = x0 + ((i % fw) + 0.5) * cs - 0.5, by = y0 + (((i / fw) | 0) + 0.5) * cs - 0.5, o = i * 7;
       const wx = bx + 0.6 * gM * nz.n2(bx * fM + 3.1, by * fM), wy = by + 0.6 * gM * nz.n2(bx * fM, by * fM + 7.7); // domain warp
       out[o] = 0.55 * gL * nz.n2(wx * fL, wy * fL) + 0.3 * gM * nz.n2(wx * fM + 11, wy * fM) + 0.25 * gS * nz.n2(wx * fS - 4, wy * fS + 9);
       for (let k = 1; k < 4; k++) out[o + k] = 0.6 * gM * nz.n2(wx * fM * 0.8 + 37 * k, wy * fM * 0.8 - 13 * k) + 0.4 * gL * nz.n2(wx * fL + 21 * k, wy * fL);
       out[o + 4] = 0.6 * gM * nz.n2(wx * fM * 1.3 - 51, wy * fM * 1.3) + 0.4 * gS * nz.n2(wx * fS + 77, wy * fS - 3);
+      // 5 disturbance (fire / windthrow / landslide scars, 3–8 km patches with ragged edges), 6 local climate jitter
+      out[o + 5] = 0.7 * gM * nz.n2(wx * fM * 1.1 + 91, wy * fM * 1.1 - 44) + 0.3 * gS * nz.n2(wx * fS * 0.8 - 17, wy * fS * 0.8 + 61);
+      out[o + 6] = 0.65 * gL * nz.n2(wx * fL * 0.9 - 63, wy * fL * 0.9 + 25) + 0.35 * gM * nz.n2(wx * fM * 0.7 + 5, wy * fM * 0.7 + 83);
     }
     FS._mos = out;
     return out;
@@ -3363,7 +3368,7 @@
     const MOS = mosaic(FS), cs = FS.cs || 1, y0 = FS.y0 || 0;
     const vegT = new Uint8Array(n), rockT = new Uint8Array(n);
     const phase = (m) => (m >= 2 && m <= 6 ? 0 : m >= 7 && m <= 10 ? 1 : 2); // NH: 0 green-up / summer, 1 senescence, 2 dormancy
-    let wN = 1, mos = 0, sp1 = 0, sp2 = 0, sp3 = 0, slpC = 0;
+    let wN = 1, mos = 0, sp1 = 0, sp2 = 0, sp3 = 0, slpC = 0, sunF = 0, distC = 0;
     // deciduous crown colour for a phase (T: this month's temperature)
     const tempCol = (o, ph, T) => {
       if (ph === 0) return T < 13 ? mixc(o, PAL.tBare, PAL.tFresh, smooth(5, 11, T)) : mixc(o, PAL.tFresh, PAL.tDeep, smooth(13, 19, T));
@@ -3379,11 +3384,11 @@
       const grow = smooth(2, 10, T) * smooth(0.25, 0.85, ais);
       const senes = wN * (phN === 1 ? 1 : 0) + (1 - wN) * (phS === 1 ? 1 : 0); // autumn of this hemisphere
       // ---- tree crowns: evergreen broadleaf / deciduous broadleaf / conifer, species patches from the mosaic
-      const warm = smooth(2, 8, tc) * smooth(12, 16, ta); // laurel / subtropical evergreen forest
+      const warm = smooth(2, 8, tc + 2.5 * sp1) * smooth(12, 16, ta + 2 * sp1); // laurel / subtropical evergreen forest (fuzzy, patchy limit)
       const poor = smooth(0.45, 0.15, FS.fert[i]) + 0.6 * smooth(22, 35, slpC);
-      let eb = (w[B.RAINFOREST] + w[B.TEMPERATE] * warm + 0.35 * w[B.SAVANNA]) * (1 + 0.5 * sp1);
-      let db = w[B.TEMPERATE] * (1 - warm) * (1 + 0.5 * sp2);
-      let co = (w[B.TAIGA] + 0.35 * w[B.TEMPERATE] * (1 - warm) * Math.min(1, poor)) * (1 + 0.5 * sp3);
+      let eb = (w[B.RAINFOREST] + w[B.TEMPERATE] * warm + 0.35 * w[B.SAVANNA]) * Math.exp(1.3 * sp1);
+      let db = (w[B.TEMPERATE] * (1 - warm) + 0.25 * w[B.TAIGA] * distC) * Math.exp(1.3 * sp2); // birch / aspen pioneers on burns
+      let co = (w[B.TAIGA] + (0.35 * Math.min(1, poor) + 0.45 * Math.max(0, -sunF)) * w[B.TEMPERATE] * (1 - warm)) * Math.exp(1.3 * sp3);
       eb = Math.max(0, eb); db = Math.max(0, db); co = Math.max(0, co);
       let fs = eb + db + co;
       if (fs < 0.05) { // trees that seeded in from neighbouring forest (ecotone): the regional forest type by climate
@@ -3405,7 +3410,8 @@
       let ag = (w[B.GRASS] * (0.25 + 0.75 * dry) + w[B.SAVANNA] + 0.15 * forestW * dry) * (1 + 0.6 * mos);
       let pg = (w[B.GRASS] * (1 - dry) + 0.6 * forestW * (1 - 0.5 * dry) + 0.5 * w[B.TUNDRA] + 0.04) * (1 - 0.6 * mos);
       let sh = 0.9 * w[B.TUNDRA] + 0.7 * w[B.DESERT] + 0.6 * smooth(0.1, 0.4, ai) * smooth(0.75, 0.4, ai) * (1 - forestW) + 0.35 * smooth(18, 34, slpC) + 0.5 * w[B.TAIGA] * smooth(1, -3, ta);
-      sh *= 1 + 0.5 * sp3;
+      sh = (sh + 0.9 * distC * (1 - dry * 0.5)) * Math.exp(0.9 * sp3);
+      ag += 0.5 * distC * (0.4 + dry);
       const wet = w[B.WETLAND] * 1.5;
       ag = Math.max(0, ag); pg = Math.max(0, pg); sh = Math.max(0, sh);
       const hs = ag + pg + sh + wet || 1;
@@ -3430,6 +3436,25 @@
       // dominant vegetation type (for the inspector): trees where the cover is high, else the herb / shrub layer
       W6[0] = ag * hcov * (1 - veg); W6[1] = (pg + wet) * hcov * (1 - veg); W6[2] = (eb / fs) * veg; W6[3] = (db / fs) * veg; W6[4] = (co / fs) * veg; W6[5] = sh * hcov * (1 - veg) / Math.max(0.3, hs / (ag + pg + sh + wet + 1e-6));
     };
+    // V3.4.0b (SPEC 6.4): how the snow lies — wind scour (strong wind on windward slopes / crests: thin, patchy, rock
+    // showing through, sastrugi streaks along the wind), lee drift and heavy snowfall (thick, smooth, bright)
+    const WND = FS.wind || (FS.D0 && FS.D0.wind), WAN = FS.windAnn || (FS.D0 && FS.D0.windAnn);
+    const snowWind = (i, m, psn, o) => {
+      const W = m < 12 ? WND && WND[m] : WAN;
+      let u = 0, v = 0;
+      if (W) {
+        const bx = (FS.x0 || 0) + ((i % fw) + 0.5) * cs - 0.5, by = y0 + (((i / fw) | 0) + 0.5) * cs - 0.5;
+        const cx = (bx + 0.5) / CF - 0.5, cy = (by + 0.5) / CF - 0.5;
+        u = samp(W.u, CW, CH, cx, cy); v = samp(W.v, CW, CH, cx, cy);
+      }
+      const sp = Math.hypot(u, v) + 1e-6, sw = ((u * FS.GX[i] + v * FS.GY[i]) / sp) * kz; // + windward
+      const exposed = smooth(0, 0.05, sw), lee = smooth(0, 0.05, -sw);
+      const heavy = smooth(8, 110, psn);
+      const scour = smooth(4, 13, sp) * (0.35 + 0.65 * exposed);
+      out[o + 15] = clamp(0.85 * scour + 0.45 * (1 - heavy) - 0.35 * lee * smooth(3, 9, sp), 0, 1);
+      out[o + 16] = clamp(0.6 * heavy + 0.6 * lee * smooth(3, 9, sp) - 0.3 * scour, 0, 1);
+      out[o + 17] = Math.atan2(v, u);
+    };
     for (let i = 0; i < n; i++) {
       const o = i * STRIDE;
       if (FS.H[i] <= 0) {
@@ -3452,11 +3477,21 @@
       const ai = FS.AI[i] * (1 + 0.25 * FS.ash[i]);
       const wetn = wetnessOf(FS.S[i], FS.WET[i], slp, FS.H[i] * ZU, FS.AI[i]);
       const perennial = FS.perm[i] / 255;
-      memberships(w, ta, tw, tc, tw - tc, ai, slp, wetn, Math.max(FS.lava[i], FS.vbare[i] * 0.85), perennial);
-      const mo = i * 5;
+      const mo = i * 7;
       mos = MOS[mo]; sp1 = MOS[mo + 1]; sp2 = MOS[mo + 2]; sp3 = MOS[mo + 3];
       const phi = clamp(FS.phiC + (0.5 - (y0 + (((i / fw) | 0) + 0.5) * cs) / GH) * FS.latSpan, -85, 85);
       wN = 0.5 + 0.5 * Math.tanh(phi / 12);
+      // V3.4.0b randomizer (SPEC 6.2): the biome is only a prior — the vegetation sees a jittered local climate:
+      // ① a smooth ±1.6 °C temperature / ±40 % moisture field (cold-air pools, fog belts, rain shadows below the grid),
+      // ② slope aspect: equator-facing slopes warmer and drier, pole-facing slopes cooler and moister (conifers),
+      // ③ disturbance patches (fire, windthrow, landslides) that open the canopy into shrub / grass succession,
+      // ④ species dominance per stand (log-normal weights) instead of a fixed share per biome
+      const gxk = FS.GX[i] * kz, gyk = FS.GY[i] * kz, gl = Math.hypot(gxk, gyk);
+      sunF = gl > 1e-6 ? clamp((-gyk / gl) * Math.sign(phi || 1), -1, 1) * smooth(4, 25, slp) : 0;
+      const dT = 1.6 * MOS[mo + 6] + 0.9 * sunF;
+      const aiJ = ai * (1 + 0.4 * clamp(mos - 0.6 * MOS[mo + 6], -1, 1)) * (1 - 0.22 * sunF);
+      distC = smooth(0.28, 0.55, MOS[mo + 5]);
+      memberships(w, ta + dT, tw + dT, tc + dT, tw - tc, aiJ, slp, wetn, Math.max(FS.lava[i], FS.vbare[i] * 0.85), perennial);
       // bedrock lithology: weights × local noise → colour mix and the dominant type
       let rbest = 0, rbw = -1; RC[0] = RC[1] = RC[2] = 0;
       if (FS.rk0) {
@@ -3471,7 +3506,7 @@
         if (!rt) { RC[0] = PAL.rock[0]; RC[1] = PAL.rock[1]; RC[2] = PAL.rock[2]; }
       } else { RC[0] = PAL.rock[0]; RC[1] = PAL.rock[1]; RC[2] = PAL.rock[2]; }
       // tree cover with the mosaic: groves / clearings on top of the L4 probability (cover stays in 0…1)
-      const veg = clamp(FS.veg[i] * (1 + 0.35 * mos) , 0, 1) * (1 - w[B.ICE]);
+      const veg = clamp(FS.veg[i] * (1 + 0.35 * mos + 0.2 * MOS[mo + 6]) * (1 - 0.8 * distC) + 0.12 * MOS[mo + 2] * FS.veg[i] * (1 - FS.veg[i]) * 4, 0, 1) * (1 - w[B.ICE]);
       // herb cover: climate (water) × soil (fertility, water-holding), thinned on rock / scree and fresh lava; the
       // moisture mosaic opens dry gravel patches and closes wet swards
       const herbPot = (w[B.GRASS] + w[B.SAVANNA] + w[B.TUNDRA] + w[B.WETLAND] + 0.9 * (w[B.TAIGA] + w[B.TEMPERATE] + w[B.RAINFOREST]) + 0.35 * w[B.DESERT]) / Math.max(0.05, 1 - w[B.ICE]);
@@ -3479,15 +3514,17 @@
       acc.fill(0);
       let snow, leaf;
       if (mi < 12) {
-        one(mi, i, veg, hcov, ta, tc, ai);
+        one(mi, i, veg, hcov, ta + dT, tc + dT, aiJ);
         snow = Math.max(w[B.ICE] * 0.9, FS.snow[mi][i] / 255);
         leaf = smooth(2, 8, FS.Ts[mi][i]);
+        if (snow > 0.01) snowWind(i, mi, FS.Ps[mi][i] * smooth(1.5, -1.5, FS.Ts[mi][i]), o);
       } else {
-        for (const m of [0, 3, 6, 9]) one(m, i, veg, hcov, ta, tc, ai);
+        for (const m of [0, 3, 6, 9]) one(m, i, veg, hcov, ta + dT, tc + dT, aiJ);
         for (let k = 0; k < 8; k++) acc[k] /= 4;
         acc[3] = 0;
         snow = Math.max(w[B.ICE] * 0.9, perennial);
         leaf = 1;
+        if (snow > 0.01) snowWind(i, mi, FS.Pann[i] / 12, o);
       }
       const decid = w[B.TEMPERATE] / Math.max(0.05, w[B.TEMPERATE] + w[B.TAIGA] + w[B.RAINFOREST]);
       const bare = (1 - veg) * (1 - hcov);
@@ -4782,7 +4819,7 @@
   // drainage-area threshold are added here.
   function* detailGen(D, rx0, ry0, rw, rh, fw, fh) {
     const n = fw * fh, cs = rw / fw;
-    const FS = { w: fw, h: fh, x0: rx0, y0: ry0, cs, detail: true, kz: D.kz, km: D.km, phiC: D.phiC, latSpan: D.latSpan, seed: D.seed };
+    const FS = { w: fw, h: fh, x0: rx0, y0: ry0, cs, detail: true, kz: D.kz, km: D.km, phiC: D.phiC, latSpan: D.latSpan, seed: D.seed, wind: D.wind, windAnn: D.windAnn };
     const nzA = Lab.Noise(D.seed + 4242), nzB = Lab.Noise(D.seed + 4343);
     const nOct = clamp(Math.floor(Math.log2(2 / (2.2 * cs))) + 1, 1, 7);
     const bxs = new Float32Array(fw), bys = new Float32Array(fh);
