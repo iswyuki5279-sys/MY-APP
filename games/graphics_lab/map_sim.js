@@ -1661,7 +1661,35 @@
   // response to discharge and slope: W = 1.83·Q^0.55·S^−0.3 m (Q ≥ 0.05, S ∈ [1e-4, 0.5], W ≤ 3000 m). It equals the
   // V3.3 law 4.6·Q^0.5·S^−0.2 at Q = 100, S = 1e-3; a steep headwater is now ≈ 13× narrower than the same discharge
   // on a plain (was ≈ 5.5×) and the trunk widens faster downstream.
-  const chanW = (Q, S) => Math.min(3000, 1.83 * Math.pow(Math.max(0.05, Q), 0.55) * Math.pow(clamp(S, 1e-4, 0.5), -0.3));
+  const chanW0 = (Q, S) => 1.83 * Math.pow(Math.max(0.05, Q), 0.55) * Math.pow(clamp(S, 1e-4, 0.5), -0.3);
+  // V3.3.5 (SPEC 5.7): large-basin scale factor. The base law keeps its Q / S response (gorges stay narrow), but on
+  // maps beyond ~250 km the headwaters are narrowed and the largest trunk widened toward real big-river widths:
+  //   F(Q) = F_h · (max(Q, Q_h) / Q_h)^γ,  F_h = W_h(L) / chanW0(Q_h, S_h),  F(Q_max) = W_t(L) / chanW0(Q_max, S_t)
+  // (Q_h, S_h: median discharge / slope at the channel heads; Q_max: the map's largest river). W_h / W_t are
+  // log-interpolated in the map length L (km); below 120 km F ≡ 1 (the island scale is kept). W ≤ 5.5 km.
+  // The factor is a function of Q only (per map), so the wide view and the detail grid share one width law.
+  const WSC_L = [120, 330, 1750, 4800], WSC_H = [8, 10, 15, 25], WSC_T = [160, 260, 900, 3600];
+  const lerpLog = (L, xs, ys) => {
+    const l = Math.log(clamp(L, xs[0], xs[xs.length - 1]));
+    for (let k = 1; k < xs.length; k++) if (l <= Math.log(xs[k])) {
+      const t = (l - Math.log(xs[k - 1])) / (Math.log(xs[k]) - Math.log(xs[k - 1]));
+      return Math.exp(Math.log(ys[k - 1]) + t * (Math.log(ys[k]) - Math.log(ys[k - 1])));
+    }
+    return ys[ys.length - 1];
+  };
+  function widthScale(D, Qh, Sh, Qm, Sm) {
+    const L = D.Lx, w = smooth(Math.log(120), Math.log(250), Math.log(L));
+    if (w <= 0 || !(Qm > Qh * 1.5)) return { Fh: 1, g: 0, Qh: 1 };
+    const Fh = Math.exp(w * Math.log(lerpLog(L, WSC_L, WSC_H) / chanW0(Qh, Sh)));
+    const Fm = Math.exp(w * Math.log(lerpLog(L, WSC_L, WSC_T) / chanW0(Qm, Sm)));
+    return { Fh, g: clamp(Math.log(Fm / Fh) / Math.log(Qm / Qh), -0.3, 2.6), Qh };
+  }
+  const chanWD = (D, Q, S) => {
+    const c = D.wsc || { Fh: 1, g: 0, Qh: 1 };
+    const W0 = chanW0(Q, S);
+    if (c.Fh === 1 && c.g === 0) return Math.min(3000, W0);
+    return Math.min(5500, W0 * c.Fh * Math.pow(Math.max(Q, c.Qh) / c.Qh, c.g));
+  };
 
   /* ======================= L3 水文・地形形成: hydrology, fluvial & coastal landforms ======================= */
   const NB8 = [1, -1, GW, -GW, GW + 1, GW - 1, -GW + 1, -GW - 1];
@@ -2076,7 +2104,7 @@
       for (let k = 0; k < r.length; k += 2) {
         const [x, y, W] = r[k];
         if (W < 8) continue;
-        const dep = (1.2 * Math.sqrt(W) + 2) / ZU, R = Math.max(0.6, (3 * W) / cellM), Rc = Math.ceil(R);
+        const dep = Math.min(60, 1.2 * Math.sqrt(W) + 2) / ZU, R = Math.max(0.6, (3 * W) / cellM), Rc = Math.ceil(R);
         const dl = ce ? ce[k] * cellM : 1e9, Lm = Math.max(3000, 20 * W);
         for (let yy = Math.max(0, Math.round(y) - Rc); yy <= Math.min(GH - 1, Math.round(y) + Rc); yy++)
           for (let xx = Math.max(0, Math.round(x) - Rc); xx <= Math.min(GW - 1, Math.round(x) + Rc); xx++) {
@@ -2113,7 +2141,9 @@
         const i = yi * GW + xi;
         if (!land[i] || lake[i]) continue;
         const sl = Sr[i] * D.kz, f = smooth(0.02, 0.002, sl);
-        const B = W * (3 + 22 * f); // corridor (floodplain / valley floor) width, widened in v10
+        // corridor (floodplain / valley floor) width, widened in v10; V3.3.5: sub-linear beyond W = 600 m so the
+        // km-wide continental trunks get 20–50 km floodplains (not 100 km)
+        const B = W * (3 + 22 * f) * Math.min(1, Math.sqrt(600 / W));
         const up = Math.max(0, D.Ut[i]);
         // terrace step: tectonic uplift per aggradation–incision cycle, or (inland reaches above ≈ 60 m) the climatic
         // cycles of glacial aggradation and interglacial down-cutting (≈ 6–10 m per cycle)
@@ -2231,7 +2261,7 @@
       if (budget < 40) break;
       const r = rivers[cd.ri], W = cd.W;
       const S0 = clamp(D.SL[clamp(Math.round(r[cd.a][1]), 0, GH - 1) * GW + clamp(Math.round(r[cd.a][0]), 0, GW - 1)] * D.kz, 2e-4, 0.012);
-      const Bw = W * clamp(5 + 400 * S0, 5, 10); // braid-plain width (m)
+      const Bw = Math.min(20000, W * clamp(5 + 400 * S0, 5, 10)); // braid-plain width (m; V3.3.5: ≤ 20 km)
       const c = Bw / NX; // local cell (m)
       // resample the reach axis every c metres (≤ NYM rows)
       const ax = [], ay = [];
@@ -2374,6 +2404,9 @@
       let ex = 0, sed = 0;
       for (let oy = -2; oy <= 2; oy++) for (let ox = -2; ox <= 2; ox++) { const j = clamp(yi + oy, 0, GH - 1) * GW + clamp(xi + ox, 0, GW - 1); ex = Math.max(ex, D.expo[j] || 0); sed = Math.max(sed, D.mouthSed[j]); }
       if (ex > 0.6) continue; // wave-dominated: no delta (an estuary or a cuspate mouth instead)
+      // V3.3.5 (SPEC 5.7): a km-wide trunk with a small sediment yield at the mouth is tide-dominated — it keeps a
+      // Savenije funnel estuary (Río de la Plata / Amazon type) instead of building a delta
+      if (W >= 800 && sed < 0.015) continue;
       const rd = Math.min(40000, 70 * W * (1 - 0.65 * ex) * (0.6 + 0.4 * smooth(0, 0.04, sed)));
       const c = Math.max(2.6 * rd, 30 * W) / NG, cu = c / kmU; // local cell (m, base units)
       used.push([mx, my]);
@@ -2669,7 +2702,20 @@
     const Sr = blur(Float32Array.from(D.SL, (v) => v * D.kz), GW, GH, 1, 2);
     // W = chanW(Q, S) = 1.83·Q^0.55·S^(−0.3) m (V3.3.1: stronger Q / S sensitivity than Finnegan's 3/8, −3/16 — narrow
     // steep headwaters, wide lower reaches), the same function as the detail streams below
-    const Wof = (i) => chanW(acc[i], Sr[i]);
+    {
+      const hq = [], hs = [];
+      let im = -1;
+      for (let i = 0; i < N; i++) if (RV[i] && land[i] && !lake[i]) {
+        if (!up[i]) { hq.push(acc[i]); hs.push(Sr[i]); }
+        if (im < 0 || acc[i] > acc[im]) im = i;
+      }
+      const med = (a) => { const b = Float64Array.from(a).sort(); return b.length ? b[b.length >> 1] : 1; };
+      // trunk slope: the median slope over the lower half of the largest river's discharge range
+      const st = [];
+      if (im >= 0) for (let i = 0; i < N; i++) if (RV[i] && land[i] && acc[i] > 0.3 * acc[im]) st.push(Sr[i]);
+      D.wsc = im >= 0 && hq.length ? widthScale(D, Math.max(0.05, med(hq)), med(hs), acc[im], Math.sqrt(med(st) * Sr[im])) : { Fh: 1, g: 0, Qh: 1 };
+    }
+    const Wof = (i) => chanWD(D, acc[i], Sr[i]);
     // vector rivers = streamlines of the D∞ flow field from every channel head (highest first). A line ends at the
     // sea (one point past the shore, clipped exactly at render time), passes through lakes along the dominant
     // receivers, or joins the first river that already occupies the cell it enters (confluence vertex shared).
@@ -2772,7 +2818,7 @@
     deltaPlains(D, rivers, land, lake);
     D.deltas = deltaRCM(D, rivers);
     // estuaries (Savenije 2005): every sea mouth without a DeltaRCM delta gets an exponential funnel
-    //   W(x) = W_r + (W_m − W_r)·exp(−x / L_b), W_m = 2.9 W_r, L_b = 0.3 L_e, L_e = max(6 km, 25 W_r)
+    //   W(x) = W_r + (W_m − W_r)·exp(−x / L_b), W_m = 3.4 W_r (V3.3.5; 2.9 before), L_b = 0.3 L_e, L_e = max(6 km, 25 W_r)
     // used for the drawn channel and carved below sea level where the detail grid resolves it
     D.estuaries = [];
     for (let ri = 0; ri < rivers.length; ri++) {
@@ -4661,7 +4707,7 @@
         // falls below sea level, linearly over L_m = max(2 km, 12 W): the river opens into the sea in the terrain
         const W = r[k][2];
         if (W < 8) continue;
-        const dep = (1.2 * Math.sqrt(W) + 2) / ZU, Rc = Math.max(0.6, (0.5 * W) / cellM0), Rv = clamp((3 * W) / cellM0, Rc + 0.5, 14);
+        const dep = Math.min(60, 1.2 * Math.sqrt(W) + 2) / ZU, Rc = Math.max(0.6, (0.5 * W) / cellM0), Rv = clamp((3 * W) / cellM0, Rc + 0.5, 14);
         const dl = r.ce ? r.ce[k] * D.km * 1000 : 1e9, Lm = Math.max(3000, 20 * W), mouth = dl < Lm;
         const zt = mouth ? -dep * (1 - dl / Lm) + 0.0006 * (dl / Lm) : 9;
         const sp = Math.max(0.7, Rv / 3), ns = Math.max(1, Math.ceil(Math.hypot(bx - ax, by - ay) / sp)), Ri = Math.ceil(Rv);
@@ -4687,7 +4733,7 @@
       for (let k = r.length - 1; k >= 0; k--) {
         const dl = ce[k] * kmU;
         if (dl > 0.64 * E.Le) break;
-        const f = Math.exp(-dl / Lb), R = (E.W * (1 + 1.9 * f)) / 2 / cellM0; // half-width (fine cells)
+        const f = Math.exp(-dl / Lb), R = (E.W * (1 + 2.4 * f)) / 2 / cellM0; // half-width (fine cells)
         const cx = (r[k][0] + 0.5 - rx0) / cs - 0.5, cy = (r[k][1] + 0.5 - ry0) / cs - 0.5, Rc = Math.ceil(R);
         if (cx < -Rc - 1 || cy < -Rc - 1 || cx > fw + Rc || cy > fh + Rc) continue;
         for (let yy = Math.max(0, Math.floor(cy - Rc)); yy <= Math.min(fh - 1, Math.ceil(cy + Rc)); yy++)
@@ -4847,7 +4893,7 @@
     const Pt = (x, y, a) => {
       const bx = rx0 + (x + 0.5) * cs - 0.5, by = ry0 + (y + 0.5) * cs - 0.5;
       const Qs = Math.max(0.005, a * 0.019), Sl = clamp(samp(D.SL, GW, GH, bx, by) * D.kz, 1e-4, 0.5);
-      return [bx, by, chanW(Qs, Sl), 1];
+      return [bx, by, chanWD(D, Qs, Sl), 1];
     };
     for (const k of ord) {
       if (!isS[k] || upc[k] || owner[k] >= 0) continue;

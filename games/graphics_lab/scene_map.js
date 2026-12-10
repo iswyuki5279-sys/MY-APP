@@ -41,7 +41,7 @@
     { id: 'habit', label: '居住適性', enabled: false }, // Layer 5 (reserved)
   ];
   const VECTOR_OVERLAY_REGISTRY = [
-    { id: 'wind', label: '気流', enabled: true, def: false, anim: true, styles: ['aerial'], tip: '選択月の気流。地表付近の風（貿易風・偏西風・季節風）と、粒子の約3割は上空の風（反対貿易風・ジェット気流）。明るさ＝空気の流れる高度（低い＝暗いスレート色、高い＝白。上空の風は白をやや淡く）、太さ＝風速。' },
+    { id: 'wind', label: '気流', enabled: true, def: false, anim: true, styles: ['aerial'], tip: '選択月の気流を3次元の粒子で表示。粒子は高度に応じて地表の風（貿易風・偏西風・季節風）と上空の風（反対貿易風・ジェット気流）の間で乗り換え、山の風上で上昇・風下で下降、ITCZ や前線で上昇、亜熱帯高圧帯で下降します。低い粒子＝暖色の白・細く遅い、高い粒子＝氷青〜白・太く速く、右下に影が伸びます（高いほど影が遠い）。' },
     { id: 'curr', label: '海流', enabled: true, def: false, anim: true, styles: ['aerial'], tip: '選択月の海流（西岸強化の暖流・寒流＋前月の風によるエクマン流）。暖流＝赤／寒流＝青の流線。' },
     { id: 'crust', label: '地殻・火山', enabled: true, def: false, styles: ['aerial'], tip: '境界記号（赤▲収束・青｜発散・緑⇀横ずれ）、黒破線＝断層、火山（▲成層・◆楯状・◎カルデラ、赤＝活動的）。' },
     { id: 'contour', label: '等高線', enabled: true, def: false, styles: ['aerial'], tip: '海岸線 0 m（白）、±1000 m 毎の等高線・等深線と −200 m（大陸棚外縁）。湖は湖面で平ら。' },
@@ -1470,8 +1470,8 @@
     run.flare = new Float32Array(n).fill(1);
     run.mix = new Float32Array(n);
     for (let i = 0; i < n; i++) {
-      // Savenije (2005): W(x) = W_r + (W_m − W_r)·exp(−x / L_b), W_m ≈ 2.9 W_r (the same funnel is carved into the bed)
-      run.flare[i] = 1 + (isDelta ? 0.25 : 1.9) * Math.exp(-dl[i] / (Le * 0.3));
+      // Savenije (2005): W(x) = W_r + (W_m − W_r)·exp(−x / L_b), W_m ≈ 3.4 W_r (1.35 W_r on a delta; V3.3.5) — the same funnel is carved into the bed
+      run.flare[i] = 1 + (isDelta ? 0.35 : 2.4) * Math.exp(-dl[i] / (Le * 0.3));
       run.mix[i] = 0.75 * smooth(Le * 1.3, 0, dl[i]);
     }
   }
@@ -2002,9 +2002,15 @@
     // V3.3.3 (SPEC 5.1): drawn width emphasises the differences in discharge — W_v = W·clamp((W/30 m)^0.6, 0.3, 3)
     // (a 2× discharge step ≈ 1.46× W becomes ≈ 1.84× drawn), and the hairline floor spans 0.3–2.2 px over W 1 m–1.6 km,
     // so thin rivers too differ in width and a channel visibly widens below every confluence. Display only.
+    // V3.3.5 (SPEC 5.1): with the large-basin widths (10 m headwaters … 5.5 km trunks, 22 km estuaries) the floor
+    // h(W) = 0.32 + 2.2·smoothstep(1, 3.5, log10 W)^1.3 px (10–40 m → 0.32–0.55 px, ≥ 1.5 km → ≈ 2.4 px) and the
+    // emphasis E = clamp((W/30)^0.6, 0.3, 3) fades to max(1, 3·√(1 km / W)) above 1 km, so at whole-map view thin
+    // tributaries are hairlines and continental trunks / mouths 2.5–6 px. The estuary flare enters as a width in
+    // metres (wpx(W·flare)), so funnels are true-scale on zoom and not tripled on the wide view. Same rule at every zoom.
     const wpx = (wm0) => {
-      const wm = wm0 * clamp(Math.pow(Math.max(wm0, 0.1) / 30, 0.6), 0.3, 3);
-      const h = 0.3 + 1.9 * smooth(0.3, 3.2, Math.log10(Math.max(1, wm0))), a = wm * mpx;
+      let E = clamp(Math.pow(Math.max(wm0, 0.1) / 30, 0.6), 0.3, 3);
+      if (wm0 > 1000) E = Math.max(1, Math.min(E, 3 * Math.sqrt(1000 / wm0)));
+      const h = 0.32 + 2.2 * Math.pow(smooth(1, 3.5, Math.log10(Math.max(1, wm0))), 1.3), a = wm0 * E * mpx;
       return Math.sqrt(a * a + h * h);
     };
     const WATER = [40, 54, 50], ICE = 'rgb(176,194,206)';
@@ -2163,7 +2169,7 @@
     // self-intersection, no spikes, no twisted ribbon). Thinner channels keep the anti-aliased line.
     const ribbon = (run, skip) => {
       const p = run.pts, n = p.length, tp = run.taper;
-      const W = (i) => wpx(p[i][2]) * (run.flare ? run.flare[i] : 1) * (tp ? tp[i] : 1);
+      const W = (i) => wpx(p[i][2] * (run.flare ? run.flare[i] : 1)) * (tp ? tp[i] : 1);
       let i = 1;
       while (i < n) {
         if (skip(i)) { i++; continue; }
@@ -2288,7 +2294,7 @@
         for (let i = 1; i < n; i++) {
           const ax = X(p[i - 1][0]), ay = Y(p[i - 1][1]), bx = X(p[i][0]), by = Y(p[i][1]);
           if (Math.max(ax, bx) < -40 || Math.min(ax, bx) > MW + 40 || Math.max(ay, by) < -40 || Math.min(ay, by) > MH + 40) continue;
-          const fl = run.flare ? run.flare[i] : 1, w = wpx(p[i][2]) * fl * (run.taper ? run.taper[i] : 1);
+          const fl = run.flare ? run.flare[i] : 1, w = wpx(p[i][2] * fl) * (run.taper ? run.taper[i] : 1);
           if (pass >= 1 && pass <= 3 && p[i][4] >= 2 && p[i - 1][4] >= 2) {
             // braided reach: the Murray–Paola threads replace the single channel once the plain is a few px wide
             const B = D.braids[p[i][4] - 2];
@@ -3383,7 +3389,120 @@
   }
 
   /* ---- animated layers (気流 / 海流 together or alone): white wind streaks; warm / cold current streamlines ---- */
-  let particles = null, trail = null, trailCtx = null, scr = null, trailClear = true, curMax = 0, curMaxD = null;
+  let particles = null, windP = null, trail = null, trailCtx = null, scr = null, trailClear = true, curMax = 0, curMaxD = null;
+
+  /* ---- V3.3.5 (SPEC 8.5): 3D Lagrangian wind tracers ----
+     Each tracer has a map position (x, y; base cells) and an altitude z (m, H_s … Z_trop = 12 km), kept in typed
+     arrays and integrated in place. Horizontal wind: W = (1 − α_z)·W_low + α_z·W_high, α_z = smoothstep(600, 4500,
+     h_AGL), h_AGL = z − H_s (H_s: smoothed relief). Vertical velocity (display rate, m per display second):
+       w = (1 − 0.75 α_z)·(V·∇H_s)                        orographic: the tracer follows the terrain envelope (rises on
+                                                         windward slopes, sinks in the lee) — scale-free, V = its own
+                                                         map velocity
+         + K_c·(w_merid + 0.35·(1 − α_z)·windW)·sin(π·clamp(z/Z_trop, 0.05, 0.95))   L2 circulation (Hadley / ITCZ /
+                                                         fronts ascent, subtropical-high descent), K_c = 700 m/s
+         − w_s                                           slow settling 15–35 m/s (per tracer)
+     ascent fades to 0 over the 2.5 km below Z_trop. Respawn when z ≤ H_s, at the end of life or off screen; new
+     tracers: 60 % low (h_AGL 100–1800 m), 40 % mid / high (2000–9500 m). Drawing never offsets (x, y): tracers are
+     drawn in ascending z (8 z-layers), each with a drop shadow offset (d_s, d_s), d_s = clamp(h_AGL / 1600, 0, 6.5) px,
+     rgba(6,10,16, 0.28 α_z); colour / alpha / width follow α_z (warm amber-white #ffe6bd, α 0.48–0.62, 0.85–1.1 px →
+     ice blue #ccf4ff → white, α 0.82–0.95, 1.4–2.1 px); screen speed × (0.8 + 0.55 α_z) (motion parallax: high
+     tracers glide faster and leave longer trails). */
+  const ZTROP = 12000, NZL = 8, NAC = 8; // z-layers × α_z colour classes (× 2 speed classes)
+  function windSet(n) {
+    const P = { n, x: new Float32Array(n), y: new Float32Array(n), z: new Float32Array(n), age: new Float32Array(n), life: new Float32Array(n), ax: new Float32Array(n), ay: new Float32Array(n), ws: new Float32Array(n), fresh: new Uint8Array(n) };
+    P.age.fill(0); P.init = true;
+    return P;
+  }
+  function windStep(P, dt, m, x0, y0, ww, hh, pxC, zf, VIS_W, VIS_WMIN, t) {
+    const S = Lab.MapSim, CF = S.CF, CW = S.CW, CH = S.CH;
+    const Wl = m < 12 ? D.wind[m] : D.windAnn, Ww = m < 12 ? D.windW[m] : D.windWAnn;
+    const Wh = D.windHi ? (m < 12 ? D.windHi[m] : D.windHiAnn) : Wl, Wm = D.wmerid ? (m < 12 ? D.wmerid[m] : D.wmeridAnn) : null;
+    const AH = D._airH, GX = D._airGx, GY = D._airGy;
+    // bilinear sampler on the climate grid (base cell → climate coords), inlined for speed
+    let si = 0, sfx = 0, sfy = 0;
+    const cset = (x, y) => {
+      let cx = (x + 0.5) / CF - 0.5, cy = (y + 0.5) / CF - 0.5;
+      cx = cx < 0 ? 0 : cx > CW - 1.001 ? CW - 1.001 : cx; cy = cy < 0 ? 0 : cy > CH - 1.001 ? CH - 1.001 : cy;
+      const ix = cx | 0, iy = cy | 0; si = iy * CW + ix; sfx = cx - ix; sfy = cy - iy;
+    };
+    const cs = (a) => (a[si] * (1 - sfx) + a[si + 1] * sfx) * (1 - sfy) + (a[si + CW] * (1 - sfx) + a[si + CW + 1] * sfx) * sfy;
+    let bi = 0, bfx = 0, bfy = 0;
+    const bset = (x, y) => {
+      x = x < 0 ? 0 : x > GW - 1.001 ? GW - 1.001 : x; y = y < 0 ? 0 : y > GH - 1.001 ? GH - 1.001 : y;
+      const ix = x | 0, iy = y | 0; bi = iy * GW + ix; bfx = x - ix; bfy = y - iy;
+    };
+    const bs = (a) => (a[bi] * (1 - bfx) + a[bi + 1] * bfx) * (1 - bfy) + (a[bi + GW] * (1 - bfx) + a[bi + GW + 1] * bfx) * bfy;
+    const spawnW = (k, initAge) => {
+      const x = x0 + Math.random() * ww, y = y0 + Math.random() * hh;
+      bset(x, y);
+      const hs = bs(AH), lo = Math.random() < 0.6;
+      P.x[k] = x; P.y[k] = y;
+      P.z[k] = Math.min(ZTROP - 200, hs + (lo ? 100 + Math.random() * 1700 : 2000 + Math.random() * 7500));
+      P.life[k] = 1.2 + Math.random() * 2.6;
+      P.age[k] = initAge ? Math.random() * P.life[k] : 0;
+      P.ws[k] = 15 + Math.random() * 20;
+      P.fresh[k] = 1;
+    };
+    if (P.init) { for (let k = 0; k < P.n; k++) spawnW(k, true); P.init = false; }
+    // batches: layer (by z) × colour class (by α_z) × speed class → line paths and shadow paths
+    const NB = NZL * NAC * 2;
+    if (!P.lp || P.lp.length !== NB) { P.lp = new Array(NB); P.sp = new Array(NB); }
+    const LP = P.lp, SP = P.sp;
+    for (let b = 0; b < NB; b++) { LP[b] = null; SP[b] = null; }
+    const sc = pxC * zf; // screen px per base cell × zoom factor
+    const vx0 = view.x * GW - 0.5, vy0 = view.y * GH - 0.5, zs = (rect.w / GW) * view.z * dpr, zsy = (rect.h / GH) * view.z * dpr; // toScr inlined (device px)
+    const rx = rect.x * dpr, ry = rect.y * dpr;
+    for (let k = 0; k < P.n; k++) {
+      let x = P.x[k], y = P.y[k], z = P.z[k];
+      bset(x, y);
+      const hs = bs(AH), h = z - hs;
+      const az = h <= 600 ? 0 : h >= 4500 ? 1 : ((h - 600) / 3900) ** 2 * (3 - 2 * ((h - 600) / 3900));
+      cset(x, y);
+      let u = 0, v = 0, wl = 0;
+      if (az < 0.999) { u = (1 - az) * cs(Wl.u); v = (1 - az) * cs(Wl.v); wl = cs(Ww); }
+      if (az > 0.001) { u += az * cs(Wh.u); v += az * cs(Wh.v); }
+      const s = Math.sqrt(u * u + v * v);
+      if (s < 0.05) { spawnW(k, false); continue; }
+      const px = Math.max(VIS_WMIN, VIS_W * Math.pow(s, 0.75)) * (0.8 + 0.55 * az), kk = (px * zf) / pxC / s;
+      const cu = u * kk, cv = v * kk; // base cells per display second
+      // vertical: orographic (terrain envelope) + L2 circulation × sin envelope − settling; damped below Z_trop
+      const zr = z / ZTROP, env = Math.sin(Math.PI * (zr < 0.05 ? 0.05 : zr > 0.95 ? 0.95 : zr));
+      let w = (1 - 0.75 * az) * (cu * bs(GX) + cv * bs(GY)) + 700 * ((Wm ? cs(Wm) : 0) + 0.35 * (1 - az) * wl) * env;
+      if (w > 0) w *= z >= ZTROP ? 0 : z <= ZTROP - 2500 ? 1 : (ZTROP - z) / 2500;
+      w -= P.ws[k];
+      const nx = x + cu * dt, ny = y + cv * dt, nz = Math.min(ZTROP, z + w * dt);
+      P.age[k] += dt;
+      bset(nx, ny);
+      if (P.age[k] > P.life[k] || nx < x0 || ny < y0 || nx > x0 + ww || ny > y0 + hh || nz <= bs(AH)) { spawnW(k, false); continue; }
+      if (P.fresh[k]) { P.ax[k] = x; P.ay[k] = y; P.fresh[k] = 0; }
+      const ax = rx + (P.ax[k] - vx0) * zs, ay = ry + (P.ay[k] - vy0) * zsy, bx = rx + (nx - vx0) * zs, by = ry + (ny - vy0) * zsy;
+      if (Math.abs(bx - ax) + Math.abs(by - ay) >= 0.8 * dpr) {
+        const lz = Math.min(NZL - 1, ((nz / ZTROP) * NZL) | 0), ac = Math.min(NAC - 1, (az * NAC) | 0), sq = s >= 7 ? 1 : 0;
+        const b = (lz * NAC + ac) * 2 + sq;
+        const L = LP[b] || (LP[b] = new Path2D());
+        L.moveTo(ax, ay); L.lineTo(bx, by);
+        const ds = Math.min(6.5, Math.max(0, nz - hs) / 1600) * dpr;
+        if (ds > 0.3 * dpr && az > 0.02) { const Sh = SP[b] || (SP[b] = new Path2D()); Sh.moveTo(ax + ds, ay + ds); Sh.lineTo(bx + ds, by + ds); }
+        P.ax[k] = nx; P.ay[k] = ny;
+      }
+      P.x[k] = nx; P.y[k] = ny; P.z[k] = nz;
+    }
+    // draw in ascending z: per layer the shadows first, then the lines (low warm → high ice-blue / white)
+    const LO = [255, 230, 189], ICE = [204, 244, 255];
+    for (let lz = 0; lz < NZL; lz++) {
+      for (let b = lz * NAC * 2; b < (lz + 1) * NAC * 2; b++) if (SP[b]) {
+        const a = ((((b >> 1) % NAC) + 0.5) / NAC);
+        t.lineWidth = (0.85 + 0.75 * a + 0.25 * (b & 1)) * dpr; t.strokeStyle = `rgba(6,10,16,${(0.28 * a).toFixed(3)})`; t.stroke(SP[b]);
+      }
+      for (let b = lz * NAC * 2; b < (lz + 1) * NAC * 2; b++) if (LP[b]) {
+        const a = ((((b >> 1) % NAC) + 0.5) / NAC), sq = b & 1;
+        const c = a < 0.6 ? LO.map((v, i) => v + (ICE[i] - v) * (a / 0.6)) : ICE.map((v) => v + (255 - v) * ((a - 0.6) / 0.4));
+        const al = 0.48 + 0.14 * sq + (0.34 + 0.0 * sq) * a, lw = (0.85 + 0.25 * sq + (0.55 + 0.25 * sq) * a) * dpr;
+        if (a < 0.5) { t.lineWidth = lw + 0.9 * dpr; t.strokeStyle = `rgba(10,14,20,${(0.2 * (1 - a)).toFixed(3)})`; t.stroke(LP[b]); }
+        t.lineWidth = lw; t.strokeStyle = `rgba(${c[0] | 0},${c[1] | 0},${c[2] | 0},${Math.min(0.95, al).toFixed(3)})`; t.stroke(LP[b]);
+      }
+    }
+  }
   function drawAnim(dt) {
     if (!cache[baseKey()]) return;
     if (!scr || scr.width !== cv2.width || scr.height !== cv2.height) {
@@ -3427,8 +3546,9 @@
     if (!particles || particles.key !== key) {
       particles = [];
       particles.key = key;
-      // V3.3.4 (SPEC 8.5): 30 % of the wind particles ride the upper-level wind W_high (anti-trades / jet)
-      for (const kd of kinds) for (let i = 0, n = nOf(kd); i < n; i++) { const p = { k: kd, hi: kd === 'wind' && i % 10 < 3 }; spawn(p); p.age = Math.random() * p.life; particles.push(p); }
+      // currents: plain objects; wind: the typed-array 3D tracer set below (V3.3.5)
+      if (st.vec.curr) for (let i = 0, n = nOf('curr'); i < n; i++) { const p = { k: 'curr' }; spawn(p); p.age = Math.random() * p.life; particles.push(p); }
+      windP = st.vec.wind ? windSet(nOf('wind')) : null;
     }
     const t = trailCtx;
     t.globalCompositeOperation = 'destination-in';
@@ -3436,14 +3556,14 @@
     t.fillRect(0, 0, trail.width, trail.height);
     t.globalCompositeOperation = 'source-over';
     t.lineCap = 'round';
-    // paths: current 4 strength classes × 5 thermal classes (0–19); wind 5 vertical classes × 3 speed classes (20–34)
-    const paths = Array.from({ length: 44 }, () => new Path2D()); // + 40–43: upper-level wind (V3.3.4)
+    // paths: current 4 strength classes × 5 thermal classes (0–19)
+    const paths = Array.from({ length: 20 }, () => new Path2D());
     // DISPLAY coefficients only (the simulated fields are never changed): screen speed in CSS px/s, × z^0.25 when zoomed.
     //   wind     v_px = VIS_W·|W|^0.75, at least VIS_WMIN for any |W| ≥ 0.05 m/s  (1 m/s → 16, 2 → 27, 8 → 90, 15 → 152)
     //   current  v_px = VIS_C·(|C|/curMax)^0.6, at least VIS_CMIN for any |C| > 1 % of curMax  (curMax = p97 of the annual mean)
     const VIS_W = 16, VIS_WMIN = 10, VIS_C = 55, VIS_CMIN = 14;
-    // smoothed relief under the wind (m; box blur r ≈ 15 km, sea / lakes at their surface, ≥ 0) — air flows over the
-    // envelope of the terrain, not over every valley (cached per map)
+    // smoothed relief under the wind H_s (m; box blur r ≈ 15 km, sea / lakes at their surface, ≥ 0) — air flows over
+    // the envelope of the terrain, not over every valley — and its gradient (m per base cell); cached per map
     if (!D._airH) {
       const r = clamp(Math.round(15 / D.km), 2, 12), a0 = Float32Array.from(D.Hs || D.H, (v) => Math.max(0, v) * S.ZU), b0 = new Float32Array(GW * GH);
       for (let it = 0; it < 2; it++) {
@@ -3451,35 +3571,29 @@
         for (let x = 0; x < GW; x++) { let acc = 0; for (let y = -r; y <= r; y++) acc += b0[clamp(y, 0, GH - 1) * GW + x]; for (let y = 0; y < GH; y++) { a0[y * GW + x] = acc / (2 * r + 1); acc += b0[clamp(y + r + 1, 0, GH - 1) * GW + x] - b0[clamp(y - r, 0, GH - 1) * GW + x]; } }
       }
       D._airH = a0;
+      const gx = new Float32Array(GW * GH), gy = new Float32Array(GW * GH);
+      for (let y = 0; y < GH; y++) for (let x = 0; x < GW; x++) {
+        const i = y * GW + x;
+        gx[i] = (a0[y * GW + Math.min(GW - 1, x + 1)] - a0[y * GW + Math.max(0, x - 1)]) / (x > 0 && x < GW - 1 ? 2 : 1);
+        gy[i] = (a0[Math.min(GH - 1, y + 1) * GW + x] - a0[Math.max(0, y - 1) * GW + x]) / (y > 0 && y < GH - 1 ? 2 : 1);
+      }
+      D._airGx = gx; D._airGy = gy;
     }
-    const airZ = (x, y) => S.samp(D._airH, GW, GH, x, y);
     const pxC = rect.w / ww, zf = Math.pow(view.z, 0.25); // screen px per base cell; zoom factor
     const dirSp = (u, v, s, px) => { const k = s > 1e-9 ? (px * zf) / pxC / s : 0; return [u * k, v * k]; }; // keep direction, set speed
     for (const p of particles) {
-      if (p.dead || (p.k === 'curr' && !sea(p.x, p.y))) { spawn(p); continue; }
+      if (p.dead || !sea(p.x, p.y)) { spawn(p); continue; }
       let u, v, bucket = 0;
-      const cur = p.k === 'curr';
-      if (cur) {
-        const r = S.currentAt(D, p.x, p.y, m);
-        // V3.3.1 (SPEC 8.5): s_norm = clamp(|C| / C_p97, 0, 1.6); below 0.06 the particle is not drawn (respawned)
-        const s = Math.hypot(r[0], r[1]), q = Math.min(1.6, s / curMax);
-        if (q < 0.06) { spawn(p); continue; }
-        [u, v] = dirSp(r[0], r[1], s, Math.max(VIS_CMIN, VIS_C * Math.pow(q, 0.6)));
-        const th = r[2] > 2 ? 2 : r[2] > 0.5 ? 1 : r[2] < -2 ? 4 : r[2] < -0.5 ? 3 : 0; // ΔT_sea of the month
-        bucket = 5 * (q >= 0.8 ? (q >= 1.15 ? 3 : 2) : q >= 0.3 ? 1 : 0) + th;
-      } else {
-        const hi = p.hi && D.windHi, w = hi ? S.windHiAt(D, m, p.x, p.y) : S.windAt(D, m, p.x, p.y), s = Math.hypot(w[0], w[1]), wz = hi ? 0 : w[2];
-        [u, v] = dirSp(w[0], w[1], s, s >= 0.05 ? Math.max(VIS_WMIN, VIS_W * Math.pow(s, 0.75)) : 0);
-        // V3.3.2 (SPEC 8.5): brightness = altitude of the moving air, z_air = smoothed relief + 700 m·windW
-        // (classes < 300 / 300–800 / 800–1500 / 1500–2500 / ≥ 2500 m); width = wind speed (< 2 / 2–5 / 5–9 / ≥ 9 m/s)
-        // V3.3.4: upper-level particles fly at z_air ≈ 9–12 km → always the highest (white) class
-        const za = hi ? 10000 : airZ(p.x, p.y) + 700 * clamp(wz, -1, 1.5);
-        const zc = za < 300 ? 0 : za < 800 ? 1 : za < 1500 ? 2 : za < 2500 ? 3 : 4;
-        bucket = (hi ? 40 : 20 + 4 * zc) + (s < 2 ? 0 : s < 5 ? 1 : s < 9 ? 2 : 3);
-      }
+      const r = S.currentAt(D, p.x, p.y, m);
+      // V3.3.1 (SPEC 8.5): s_norm = clamp(|C| / C_p97, 0, 1.6); below 0.06 the particle is not drawn (respawned)
+      const s = Math.hypot(r[0], r[1]), q = Math.min(1.6, s / curMax);
+      if (q < 0.06) { spawn(p); continue; }
+      [u, v] = dirSp(r[0], r[1], s, Math.max(VIS_CMIN, VIS_C * Math.pow(q, 0.6)));
+      const th = r[2] > 2 ? 2 : r[2] > 0.5 ? 1 : r[2] < -2 ? 4 : r[2] < -0.5 ? 3 : 0; // ΔT_sea of the month
+      bucket = 5 * (q >= 0.8 ? (q >= 1.15 ? 3 : 2) : q >= 0.3 ? 1 : 0) + th;
       const nx = p.x + u * dt, ny = p.y + v * dt;
       p.age += dt;
-      if (p.age > p.life || nx < x0 || ny < y0 || nx > x0 + ww || ny > y0 + hh || (cur && !sea(nx, ny))) { spawn(p); continue; }
+      if (p.age > p.life || nx < x0 || ny < y0 || nx > x0 + ww || ny > y0 + hh || !sea(nx, ny)) { spawn(p); continue; }
       // draw from the last drawn point once the particle has moved ≥ 0.8 px (slow flow still leaves a line;
       // calm spots leave no round-cap dots)
       if (p.ax === null) { p.ax = p.x; p.ay = p.y; } // anchor kept in map cells (survives pan / zoom)
@@ -3491,24 +3605,7 @@
       }
       p.x = nx; p.y = ny;
     }
-    // wind (V3.3.2, SPEC 8.5): lightness = altitude of the moving air (low → dark slate, high → white), width =
-    //   wind speed (0.7 / 1.1 / 1.6 / 2.2 px). Dark low-level particles get a faint light under-stroke, bright ones a
-    //   dark one, so both read on sea and land.
-    const WZ = ['64,78,96', '104,120,140', '160,176,194', '212,222,234', '255,255,255'], WA = [0.78, 0.8, 0.82, 0.86, 0.92], WSW = [0.7, 1.1, 1.6, 2.2];
-    for (let zc = 0; zc < 5; zc++) {
-      for (let sc = 0; sc < 4; sc++) {
-        const P = paths[20 + 4 * zc + sc], w = WSW[sc], a = Math.min(0.96, WA[zc] + 0.03 * sc);
-        t.lineWidth = (w + 1.2) * dpr; t.strokeStyle = zc < 2 ? `rgba(226,232,240,${(0.22 * a).toFixed(2)})` : `rgba(8,12,18,${(0.42 * a).toFixed(2)})`; t.stroke(P);
-        t.lineWidth = w * dpr; t.strokeStyle = `rgba(${WZ[zc]},${a.toFixed(2)})`; t.stroke(P);
-      }
-    }
-    // V3.3.4 (SPEC 8.5): upper-level particles — the highest brightness class (white, z_air ≥ 2500 m) like any high air,
-    //   the same speed widths, but α × 0.7 and a lighter under-stroke so the surface flow beneath stays readable
-    for (let sc = 0; sc < 4; sc++) {
-      const P = paths[40 + sc], w = WSW[sc], a = 0.7 * Math.min(0.96, WA[4] + 0.03 * sc);
-      t.lineWidth = (w + 1) * dpr; t.strokeStyle = `rgba(8,12,18,${(0.3 * a).toFixed(2)})`; t.stroke(P);
-      t.lineWidth = w * dpr; t.strokeStyle = `rgba(${WZ[4]},${a.toFixed(2)})`; t.stroke(P);
-    }
+    if (windP) windStep(windP, dt, m, x0, y0, ww, hh, pxC, zf, VIS_W, VIS_WMIN, t);
     // currents (V3.3.1, SPEC 8.5): width / alpha by s_norm class — 0.06–0.3: 0.9 px α 0.42 | 0.3–0.8: 1.9 px α 0.72 |
     //   0.8–1.15: 2.6 px α 0.92 | ≥ 1.15: 3.4 px α 0.92; colour warm #ff9f43 → #ff5e3a, cold #00d2ff → #2e86de, neutral pale
     const CC = ['232,238,244', '255,159,67', '255,94,58', '0,210,255', '46,134,222'], CWD = [[0.9, 0.42], [1.9, 0.72], [2.6, 0.92], [3.4, 0.92]];
@@ -3903,7 +4000,7 @@
     hexInfo = { cols, rows, totW, totH, HT, TY, S3, clear: st.seaClear };
     tagVer = -1;
     if (st.seaClear) buildClearSea(cols, rows, hv, HT, TY, data, nb);
-    sysEl.innerHTML = `<b>TERRAIN ANALYSIS OS</b> &nbsp;v3.3.4<br>SECTOR ${D.seed.toString(16).toUpperCase().padStart(8, '0')} · HEX ${cols}×${rows} · ${D.Lx} KM<br>ELEV MODEL PLATES+ISOSTASY+DINF+DELTARCM · LAT ${Math.abs(D.phiC).toFixed(1)}${D.phiC >= 0 ? 'N' : 'S'}<br>MONTH ${mi() < 12 ? String(mi() + 1).padStart(2, '0') : 'ANNUAL'} · SNOW CELLS MARKED · SEA ${st.seaClear ? 'CLEAR DIORAMA' : 'BATHYMETRY'}<br>MMB / SHIFT+DRAG: PAN FOCUS`;
+    sysEl.innerHTML = `<b>TERRAIN ANALYSIS OS</b> &nbsp;v3.3.5<br>SECTOR ${D.seed.toString(16).toUpperCase().padStart(8, '0')} · HEX ${cols}×${rows} · ${D.Lx} KM<br>ELEV MODEL PLATES+ISOSTASY+DINF+DELTARCM · LAT ${Math.abs(D.phiC).toFixed(1)}${D.phiC >= 0 ? 'N' : 'S'}<br>MONTH ${mi() < 12 ? String(mi() + 1).padStart(2, '0') : 'ANNUAL'} · SNOW CELLS MARKED · SEA ${st.seaClear ? 'CLEAR DIORAMA' : 'BATHYMETRY'}<br>MMB / SHIFT+DRAG: PAN FOCUS`;
   }
   // V3.1 clear sea: opaque columns (land / lakes / rivers / sea floor) from the common base, + transparent water columns
   function buildClearSea(cols, rows, hv, HT, TY, data, nb) {
