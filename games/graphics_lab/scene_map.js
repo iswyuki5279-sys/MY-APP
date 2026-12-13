@@ -27,7 +27,7 @@
   const seasonIdx = (m) => (MSEASON[m] + ((D ? D.phiC : st.lat) < 0 ? 2 : 0)) % 4;
   const seasonOf = (m) => (m >= 12 ? '年' : ['春', '夏', '秋', '冬'][seasonIdx(m)]);
   // V3.4 (SPEC 10): the version shown at the end of the top-left status (2D and 3D, every screen size) and in the 3D HUD
-  const APP_VER = 'v3.4.2a';
+  const APP_VER = 'v3.4.2b';
   const monthLabel = (m) => (m >= 12 ? '年平均' : `${MJ[m]} · ${seasonOf(m)}`);
 
   /* ---------------- declarative registries — Layer 5 entries reserved with enabled:false ---------------- */
@@ -98,7 +98,7 @@
 
   const scene = {
     id: 'map', tab: '架空地図', name: '架空地図シミュレーター ver 3.4', desc: '', controls: [], ownUI: true,
-    _dbg: () => ({ D, A, view, st, det, places, rect, mode, go: (kx, ky, z) => { view.z = z; view.x = kx / D.Lx - 0.5 / z; view.y = ky / (D.km * GH) - 0.5 / z; clampView(); }, runs: (FS) => riverRuns(FS || D, riverZ(FS || D), FS ? FS.x0 : 0, FS ? FS.y0 : 0, FS ? FS.w * FS.cs : GW, FS ? FS.h * FS.cs : GH) }),
+    _dbg: () => ({ D, A, view, st, det, places, rect, mode, go: (kx, ky, z) => { view.z = z; view.x = kx / D.Lx - 0.5 / z; view.y = ky / (D.km * GH) - 0.5 / z; clampView(); }, rc: () => rivCache && { nc: rivCache.ops.nc, nn: rivCache.ops.nn, nobj: rivCache.ops.obj.length, nq: rivCache.r.length, bytes: rivCache.ops.code.byteLength + rivCache.ops.num.byteLength + rivCache.q.byteLength + rivCache.r.byteLength, objCanvasPx: rivCache.ops.obj.reduce((a, o) => a + (o && o.width ? o.width * o.height * 4 : o && o.tiles ? o.tiles.reduce((b, t) => b + (t.width ? t.width * t.height * 4 : 0), 0) : 0), 0), objCanvases: rivCache.ops.obj.filter((o) => o && (o.width || o.tiles)).length, uniqStr: new Set(rivCache.ops.obj.filter((o) => typeof o === 'string')).size, rcHits: rcHits, rcMiss: rcMiss, rcSeg: rcSeg }, runs: (FS) => riverRuns(FS || D, riverZ(FS || D), FS ? FS.x0 : 0, FS ? FS.y0 : 0, FS ? FS.w * FS.cs : GW, FS ? FS.h * FS.cs : GH) }),
     init(stage) {
       host = stage;
       cv2 = document.createElement('canvas');
@@ -144,23 +144,94 @@
     },
     set() {},
     onKey(e) { return onKey(e); },
-    sleeping() { return !isHex() && !animOn() && !st.play && !needDraw && !job && !bjob; },
+    sleeping() { if (ui.hq && ui.hq._on && !bjob) hqBadge(); return !isHex() && !animOn() && !st.play && !needDraw && !job && !bjob; },
     frame(t, dt) {
+      if (!D) return;
+      hqBadge();
       if (st.play) autoplay(dt);
       if (isHex()) return drawHex(t, dt);
-      if (!runBase(10)) runJob(9);
+      if (!runBase(bjob && bjob.hq ? (bjob.stage === 1 ? 40 : 14) : 10)) runJob(9);
       if (animOn()) { drawAnim(dt); return; }
       if (needDraw) draw2D();
     },
   };
   Lab.register(scene);
 
+  /* V3.4.2b (SPEC 10 / 11.1): generation runs off the main thread in map_worker.js ('mapsim-gen', which spreads the
+     12-month L2 sections over a pool of sub-workers). D comes back with its ArrayBuffers transferred (zero copy);
+     toContract runs here. A newer request supersedes an older one: the generation worker is terminated (its pool
+     with it) and a fresh one started. If a Worker cannot be created or fails, the same generate() runs here. */
+  const Gen = (() => {
+    // sub-workers: min(4, cores) − 1 (the generation worker computes one month chunk itself); 0 → all months inline
+    const NSUB = Math.min(4, Math.max(1, (typeof navigator !== 'undefined' && navigator.hardwareConcurrency) || 4)) - 1;
+    const URL_W = './map_worker.js?v=' + APP_VER.slice(1);
+    let w = null, ok = typeof Worker !== 'undefined', cur = null, seq = 0, poolN = 0;
+    function drop() { if (w) { try { w.terminate(); } catch (_) {} } w = null; }
+    function fail(why) {
+      console.warn('[map] generation worker unavailable → main thread', why);
+      ok = false; drop();
+      const c = cur; cur = null;
+      if (c) c.rej({ fallback: true });
+    }
+    function spawn() {
+      try { w = new Worker(URL_W, { name: 'mapsim-gen' }); } catch (e) { fail(e); return false; }
+      w.onmessage = (e) => {
+        const d = e.data;
+        if (d.type === 'ready') { poolN = d.pool; return; }
+        if (!cur || d.id !== cur.id) return;
+        const c = cur; cur = null;
+        if (d.type === 'done') { poolN = d.pool; c.res(d); } else { console.error('[map] worker', d.msg); c.rej({ fallback: true }); }
+      };
+      w.onerror = (e) => { if (e && e.preventDefault) e.preventDefault(); fail((e && e.message) || 'worker script failed to load'); };
+      w.onmessageerror = () => fail('messageerror');
+      w.postMessage({ type: 'init', nsub: NSUB });
+      return true;
+    }
+    return {
+      get pool() { return poolN; },
+      get busy() { return !!cur; },
+      prewarm() { if (ok && !w) spawn(); },
+      run(seed, opt) {
+        return new Promise((res, rej) => {
+          if (cur) { const c = cur; cur = null; drop(); c.rej({ cancelled: true }); } // supersede: kill the stale run
+          if (!ok || (!w && !spawn())) { rej({ fallback: true }); return; }
+          cur = { id: ++seq, res, rej };
+          w.postMessage({ type: 'gen', id: cur.id, seed, opt, nsub: NSUB, month: isAer() ? mi() : -1 });
+        });
+      },
+    };
+  })();
+  Gen.prewarm();
+  let genSeq = 0, genT0 = 0;
   function regenerate(keepView) {
+    const id = ++genSeq, seed = seedNow, opt = { terrain: st.terrains.slice(), dyn: st.dyn, latDeg: st.lat };
+    genT0 = performance.now();
+    if (!D) bootBusy(true); // first map only: nothing to interact with yet (the spinner keeps turning: no main-thread block)
+    updateStatus();
+    Gen.run(seed, opt).then(
+      (r) => { if (id === genSeq) adopt(r.D, keepView, r.genMs, 'worker×' + (r.pool + 1)); },
+      (e) => {
+        if (!e || !e.fallback || id !== genSeq) return; // cancelled: a newer request owns the screen
+        Lab.busy(() => { if (id !== genSeq) return; const t0 = performance.now(); const D2 = S.generate(seed, opt); adopt(D2, keepView, performance.now() - t0, 'main'); });
+      }
+    );
+  }
+  function hqBadge() {
+    const on = !!(bjob && bjob.hq && bjob.stage === 2 && isAer() && !isHex());
+    if (!ui.hq || on === !!ui.hq._on) return;
+    ui.hq._on = on;
+    if (on) { ui.hq.style.left = Math.round(rect.x + 8) + 'px'; ui.hq.style.top = Math.round(rect.y + rect.h - 26) + 'px'; }
+    ui.hq.classList.toggle('on', on);
+  }
+  function bootBusy(on) { const b = document.getElementById('busy'); if (b) b.classList.toggle('on', on); }
+  function adopt(D2, keepView, genMs, how) {
+    bootBusy(false);
     cancelDetail();
     const t0 = performance.now();
-    D = S.generate(seedNow, { terrain: st.terrains.slice(), dyn: st.dyn, latDeg: st.lat });
+    D = D2;
     A = S.toContract(D);
-    A.genMs = performance.now() - t0;
+    A.genMs = genMs; A.genHow = how; A.readyMs = performance.now() - genT0;
+    genT0 = 0;
     if (!keepView) { view.z = 1; view.x = view.y = 0; }
     TX = null;
     resetPlaces(true);
@@ -171,15 +242,15 @@
     scheduleDetail(0);
     particles = null;
     syncUI();
-    console.info('[map] generated', D.type, D.Lx + ' km', D.tect.style, Math.round(A.genMs) + ' ms', D.timing);
+    console.info('[map] generated', D.type, D.Lx + ' km', D.tect.style, Math.round(A.genMs) + ' ms', how, 'ready ' + Math.round(A.readyMs) + ' ms', 'adopt ' + Math.round(performance.now() - t0) + ' ms', D.timing);
     wake();
   }
   function rebuildWith(seed) {
     seedNow = seed >>> 0;
     if (Lab.setSeed) Lab.setSeed(scene, seedNow);
-    Lab.busy(() => regenerate(false));
+    regenerate(false);
   }
-  function regenKeepSeed() { Lab.busy(() => regenerate(true)); }
+  function regenKeepSeed() { regenerate(true); }
   function resetPlaces(silent) {
     places = D ? D.places0.map((p, i) => ({ ...p, id: i + 1 })) : [];
     selPlace = null;
@@ -268,6 +339,7 @@
     const tl = el('div', 'mp-hud mp-tl', null, root);
     mkSeg([['old', '古地図'], ['aerial', '航空写真'], ['hex', '3Dヘックス']], () => st.style, setStyle, tl, 'mp-style');
     ui.status = el('div', 'mp-status', null, tl);
+    ui.hq = el('div', 'mp-hq', 'BAKING HQ…', root); // V3.4.2b: stage-2 bake in progress (pointer-transparent)
     // ---- top-right: month ring dock (pill ↔ ring) + autoplay
     buildRing();
     // ---- bottom-left: legend (only with a base layer)
@@ -494,12 +566,14 @@
     const scs = mode === 'phone' ? (sc >= 1e6 ? (sc / 1e6).toFixed(1) + 'M' : Math.round(sc / 1e3) + 'k') : sc.toLocaleString('en-US');
     const typ = TTYPE_JP[A.type] || A.type;
     let busy = '';
-    if (bjob) busy = '季節を再ベイク中…';
+    if (genT0) busy = '生成中…';
+    else if (bjob && bjob.hq) busy = bjob.stage === 1 ? 'プレビュー描画中…' : '高解像度ベイク中…';
+    else if (bjob) busy = '季節を再ベイク中…';
     else if (job) busy = detStatus === 'SIMULATING' ? '細密グリッド再計算中…' : detStatus === 'OLDHI' ? '高精細再描画中…' : '再ベイク中…';
     else if (isAer() && det && det.FS && view.z >= 1.5) busy = `細密 ${(det.FS.cs * D.km * 1000).toFixed(0)} m/格子`;
     else if (isOld() && oldHi && oldHi.z > view.z * 0.7 && oldHi.z < view.z * 1.5) busy = '高精細';
     ui.status.textContent = (isHex() ? `${fmtLat(A.lat)} · ${Math.round(G.L_map_km)} km · ${typ}` : `1:${scs} · ${fmtLat(A.lat)} · ${Math.round(G.L_map_km)} km · ${typ}`) + ` · ${APP_VER}` + (busy && mode !== 'phone' ? ` · ${busy}` : '');
-    ui.status.classList.toggle('busy', !!(job || bjob));
+    ui.status.classList.toggle('busy', !!(job || bjob || genT0));
     ui.zLbl.textContent = '×' + view.z.toFixed(view.z < 10 ? 1 : 0);
   }
 
@@ -672,12 +746,15 @@
   }
 
   /* ======================= view: zoom & pan, pointer input, keyboard ======================= */
+  const hqView = { z: 1, x: 0, y: 0 };
   function clampView() {
     view.z = clamp(view.z, 1, ZMAX);
     const m = 1 - 1 / view.z;
     view.x = clamp(view.x, 0, m);
     view.y = clamp(view.y, 0, m);
     trailClear = true; needDraw = true;
+    if (bjob && bjob.hq && (view.z !== hqView.z || view.x !== hqView.x || view.y !== hqView.y)) pauseHQ();
+    hqView.z = view.z; hqView.x = view.x; hqView.y = view.y;
     updateStatus();
     scheduleDetail();
     wake();
@@ -1066,7 +1143,7 @@
   const ovKey = () => 'ov_' + st.base + (st.base === 'elev' || st.base === 'tect' || st.base === 'soil' ? '' : '_' + mi()); // static layers: one bake
   const OV_RASTER = { elev: 1, tect: 1, soil: 1, temp: 1, prec: 1, sst: 1, biome: 1 };
   const cache = {};
-  function dropBakes() { for (const q in cache) delete cache[q]; bjob = null; lastAer = null; oldHi = null; if (det) det = null; job = null; }
+  function dropBakes() { for (const q in cache) delete cache[q]; bjob = null; preview = null; lastAer = null; oldHi = null; if (det) det = null; job = null; }
   function ensureStyle() {
     if (!D) return;
     const key = baseKey();
@@ -1077,9 +1154,35 @@
         const cv = Lab.canvas(Math.round(GW * k), Math.round(GH * k));
         const shown = Object.keys(cache).some((q) => q.startsWith('aerial'));
         if (!shown) {
-          const g = renderAerialGen(D, S.appearance(D, mi()), cv, 0, 0, GW, GH, false);
-          while (!g.next().done);
-          cache[key] = cv;
+          // V3.4.2b (SPEC 8.4): progressive bake. Stage 1: the same renderer on a ½-scale canvas (¼ of the pixels,
+          // river layer cache bypassed) is shown at once; stage 2: the full-resolution bake runs in ~14 ms slices
+          // (runBase) and replaces it — that bake is the unchanged v3.4.2a one, so its pixels are identical.
+          // Month / view / seed / style changes cancel stage 2 (a new preview or a restart replaces it).
+          if (!bjob || bjob.key !== key) {
+            const m = mi(), D0 = D;
+            const g = (function* () {
+              let pr = preview && preview.key === key && preview.D === D0 ? preview : null;
+              if (!pr) {
+                // stage 1 (½ scale, sliced at ~40 ms; the appearance of the month comes precomputed from the worker)
+                const pre = D0._appPre;
+                const app = pre && pre.m === m ? pre.app : S.appearance(D0, m);
+                if (pre) delete D0._appPre;
+                yield;
+                const pv = Lab.canvas(Math.max(1, Math.round(GW * k * 0.5)), Math.max(1, Math.round(GH * k * 0.5)));
+                yield* renderAerialGen(D0, app, pv, 0, 0, GW, GH, false, true, true);
+                pr = preview = { key, D: D0, cv: pv, app };
+                needDraw = true;
+                bjob.stage = 2;
+                yield;
+              }
+              // stage 2 (full resolution, ~14 ms slices) — the unchanged v3.4.2a bake
+              bjob.stage = 2;
+              yield* renderAerialGen(D0, pr.app, cv, 0, 0, GW, GH, false, true);
+              cache[key] = cv;
+              if (preview === pr) preview = null;
+            })();
+            bjob = { key, g, hq: true, stage: preview && preview.key === key && preview.D === D ? 2 : 1 };
+          }
         } else if (!bjob || bjob.key !== key) {
           // another month is already on screen: bake this one in slices across frames (UI stays live)
           const g = (function* () { const app = S.appearance(D, mi()); yield; yield* renderAerialGen(D, app, cv, 0, 0, GW, GH, false, true); cache[key] = cv; })();
@@ -1088,6 +1191,7 @@
       }
       if (st.base !== 'none' && OV_RASTER[st.base] && !cache[ovKey()]) cache[ovKey()] = dataImage(D, st.base, mi());
     } else if (isHex() && voxDirty) buildHex();
+    if (!isAer() && bjob && bjob.hq) bjob = null; // style change: stop stage 2 (restarted on return to aerial)
     trimCache();
   }
   // bounded bake cache: keep the most recent bakes (insertion order), never the ones on screen or the fallback
@@ -1103,7 +1207,15 @@
     }
   }
   /* ======================= sliced jobs + viewport detail re-simulation (aerial) ======================= */
-  let job = null, detTimer = 0, det = null, detStatus = '', bjob = null, lastAer = null;
+  let job = null, detTimer = 0, det = null, detStatus = '', bjob = null, lastAer = null, preview = null, hqTimer = 0;
+  // V3.4.2b: a view change (zoom / pan) stops the stage-2 full-resolution bake at once; it restarts from the start
+  // once the view has been still for 350 ms (the ½-scale preview stays on screen meanwhile)
+  function pauseHQ() {
+    if (!bjob || !bjob.hq) return;
+    bjob = null;
+    clearTimeout(hqTimer);
+    hqTimer = setTimeout(() => { if (D && isAer()) { ensureStyle(); wake(); } }, 350);
+  }
   function runBase(budget) {
     if (!bjob) return false;
     const t0 = performance.now();
@@ -1202,7 +1314,9 @@
   function draw2D(target) {
     let key = baseKey();
     let base = cache[key];
+    if (!base && isAer() && preview && preview.key === key && preview.D === D) base = preview.cv; // V3.4.2b: ½-scale stage 1
     if (!base && isAer() && lastAer && cache[lastAer]) { key = lastAer; base = cache[key]; } // previous month while the new one bakes
+    if (!base && !target && isAer() && bjob && bjob.hq && bjob.stage === 1) return; // V3.4.2b: keep the last frame until stage 1 is ready
     const c = target || c2;
     const prev = c2;
     c2 = c;
@@ -1739,14 +1853,39 @@
   // into the raster ('multiply' / 'overlay' soft layers), so it is not cached as pixels but as its exact canvas
   // command list: recorded on the first draw, replayed onto the new month's raster when the view, the map and the
   // river freeze state (winter flag + every cold() answer the draw asked for) are unchanged → identical pixels.
-  let rivCache = null;
+  let rivCache = null, rcHits = 0, rcMiss = 0, rcSeg = 0;
   // compact command list: one Int32 per call (method index | argc << 8 | non-number-arg mask << 12), the numeric
   // arguments as Float64 (exact), other arguments (strings, canvases, gradients) and property names in a side list
   const RF = [], RFI = new Map(); // method functions by index; index -1 (0xff) = property set
-  function cmdList() { return { code: new Int32Array(1 << 16), nc: 0, num: new Float64Array(1 << 17), nn: 0, obj: [] }; }
+  function cmdList() { return { code: new Int32Array(1 << 16), nc: 0, num: new Float64Array(1 << 17), nn: 0, obj: [], sm: new Map() }; }
+  // V3.4.2b (SPEC 11): memory of the one cache entry — equal strings (colours) are stored once (interned while
+  // recording), and a full-size layer composited by drawImage(layer, dx, dy) at the identity transform is kept as its
+  // non-empty 64 × 64 tiles only (a fully transparent source pixel leaves the destination unchanged under every
+  // composite mode used, so drawing the tiles at their positions gives the same pixels as drawing the layer)
+  const TILE = 64;
+  function tileSnap(src) {
+    // occupancy is read from a 1:1 copy in a read-optimised canvas (the layer itself is left as it is)
+    const W = src.width, H = src.height, rb = Lab.canvas(W, H), rg = rb.getContext('2d', { willReadFrequently: true });
+    rg.drawImage(src, 0, 0);
+    const a = rg.getImageData(0, 0, W, H).data, tiles = [];
+    for (let ty = 0; ty < H; ty += TILE)
+      for (let tx = 0; tx < W; tx += TILE) {
+        const tw = Math.min(TILE, W - tx), th = Math.min(TILE, H - ty);
+        let any = false;
+        for (let y = ty; y < ty + th && !any; y++) for (let o = (y * W + tx) * 4 + 3, e = o + tw * 4; o < e; o += 4) if (a[o]) { any = true; break; }
+        if (!any) continue;
+        const t = Lab.canvas(tw, th);
+        t.getContext('2d').drawImage(src, tx, ty, tw, th, 0, 0, tw, th); // 1:1 copy onto transparent = exact
+        tiles.push(t, tx, ty);
+      }
+    return { tiles };
+  }
+  function sparseDraw(snap, dx, dy) { const T = snap.tiles; for (let k = 0; k < T.length; k += 3) this.drawImage(T[k], dx + T[k + 1], dy + T[k + 2]); }
+  const isLayer = (v) => v && typeof v.width === 'number' && typeof v.getContext === 'function' && v.width * v.height >= 65536;
   function cmdOp(L, word) { if (L.nc === L.code.length) { const t = new Int32Array(L.nc * 2); t.set(L.code); L.code = t; } L.code[L.nc++] = word; }
   function cmdArg(L, v) {
     if (typeof v === 'number') { if (L.nn === L.num.length) { const t = new Float64Array(L.nn * 2); t.set(L.num); L.num = t; } L.num[L.nn++] = v; return 0; }
+    if (typeof v === 'string') { const u = L.sm.get(v); if (u !== undefined) v = u; else L.sm.set(v, v); }
     L.obj.push(Array.isArray(v) ? v.slice() : v); return 1;
   }
   function recordingCtx(ctx, L) {
@@ -1756,6 +1895,19 @@
         if (typeof v !== 'function') return v;
         let fi = RFI.get(v);
         if (fi === undefined) { fi = RF.length; RF.push(v); RFI.set(v, fi); }
+        if (v === t.drawImage) return (...a) => {
+          if (a.length === 3 && isLayer(a[0]) && Number.isInteger(a[1]) && Number.isInteger(a[2]) && t.getTransform().isIdentity) {
+            let si = RFI.get(sparseDraw);
+            if (si === undefined) { si = RF.length; RF.push(sparseDraw); RFI.set(sparseDraw, si); }
+            cmdArg(L, tileSnap(a[0])); cmdArg(L, a[1]); cmdArg(L, a[2]);
+            cmdOp(L, si | (3 << 8) | (1 << 12));
+          } else {
+            let mask = 0;
+            for (let q = 0; q < a.length; q++) mask |= cmdArg(L, a[q]) << q;
+            cmdOp(L, fi | (a.length << 8) | (mask << 12));
+          }
+          return v.apply(t, a);
+        };
         return (...a) => {
           let mask = 0;
           for (let q = 0; q < a.length; q++) mask |= cmdArg(L, a[q]) << q;
@@ -1766,10 +1918,10 @@
       set(t, k, v) { L.obj.push(k); cmdOp(L, 0xff | (cmdArg(L, v) << 12)); t[k] = v; return true; },
     });
   }
-  function replayCmds(ctx, L) {
+  function replayCmds(ctx, L, i0 = 0, i1 = L.nc, pn0 = 0, po0 = 0) {
     const code = L.code, num = L.num, obj = L.obj, a = [];
-    let pn = 0, po = 0;
-    for (let i = 0; i < L.nc; i++) {
+    let pn = pn0, po = po0;
+    for (let i = i0; i < i1; i++) {
       const w = code[i], fi = w & 0xff;
       if (fi === 0xff) { const k = obj[po++]; ctx[k] = (w >> 12) & 1 ? obj[po++] : num[pn++]; continue; }
       const n = (w >> 8) & 15, mask = w >> 12;
@@ -1778,7 +1930,7 @@
       RF[fi].apply(ctx, a);
     }
   }
-  function* renderAerialGen(FS, app, cv, rx0, ry0, rw, rh, isDetail, sliced) {
+  function* renderAerialGen(FS, app, cv, rx0, ry0, rw, rh, isDetail, sliced, noRC) {
     const c = cv.getContext('2d'), MW = cv.width, MH = cv.height;
     const fw = FS.w, fh = FS.h, sxF = fw / MW, syF = fh / MH;
     // V3.4.1 (SPEC 8.4): the sun follows the latitude and the month — the azimuth stays at the cartographic upper left
@@ -1851,8 +2003,9 @@
     let x0 = 0, fx = 0, i = 0, w00 = 0, w10 = 0, w01 = 0, w11 = 0, ia = 0, ib = 0, ic = 0, id = 0;
     const bl = (g) => g[i] * w00 + g[i + 1] * w10 + g[i + fw] * w01 + g[i + fw + 1] * w11;
     const ap = (ch) => app[ia + ch] * w00 + app[ib + ch] * w10 + app[ic + ch] * w01 + app[id + ch] * w11;
-    for (let py0 = 0; py0 < MH; py0 += ROWS) {
-      const py1 = Math.min(MH, py0 + ROWS);
+    // V3.4.2b (SPEC 11.1): the rows of one slice run in a plain (non-generator) function — the pixel loop gets
+    // on-stack-replaced into optimised code on the first bake instead of after several (same operations, same order)
+    const rasterRows = (py0, py1) => {
       for (let py = py0; py < py1; py++) {
         const fyc = clamp((py + 0.5) * syF - 0.5, 0, fh - 1.001);
         const y0 = fyc | 0, fy = fyc - y0;
@@ -2197,6 +2350,10 @@
           d[o] = r; d[o + 1] = g; d[o + 2] = b; d[o + 3] = 255;
         }
       }
+    };
+    for (let py0 = 0; py0 < MH; py0 += ROWS) {
+      const py1 = Math.min(MH, py0 + ROWS);
+      rasterRows(py0, py1);
       c.putImageData(img, 0, 0, 0, py0, MW, py1 - py0);
       if (isDetail || sliced) yield;
     }
@@ -2207,19 +2364,48 @@
     const pc = MW / rw, X = (x) => (x + 0.5 - rx0) * pc, Y = (y) => (y + 0.5 - ry0) * pc;
     c.lineCap = c.lineJoin = 'round';
     const Tm = mi() < 12 ? D.Ts[mi()] : null, coldAt = (x, y) => !!(Tm && S.samp(Tm, GW, GH, x, y) < -2);
-    const cOut = c, useRC = !isDetail;
+    const cOut = c, useRC = !isDetail && !noRC;
     if (rivCache && rivCache.D !== D) rivCache = null;
-    let rcHit = false;
+    let rcHit = false, rcPrev = null;
     if (useRC && rivCache && rivCache.FS === FS && rivCache.MW === MW && rivCache.MH === MH && rivCache.rx0 === rx0 && rivCache.ry0 === ry0 && rivCache.rw === rw && rivCache.rh === rh && rivCache.winter === winter) {
       const q = rivCache.q, r = rivCache.r;
-      rcHit = true;
+      rcHit = true; rcPrev = rivCache;
       for (let k = 0, n = r.length; k < n; k++) if (coldAt(q[2 * k], q[2 * k + 1]) !== (r[k] === 1)) { rcHit = false; break; }
     }
+    if (useRC) { if (rcHit) rcHits++; else rcMiss++; }
     if (rcHit) replayCmds(cOut, rivCache.ops);
-    else {
+    else yield* (function* () {
+    // V3.4.2b (SPEC 8.4): sliced / detail bakes pause here between rivers every ~12 ms (per-call canvases only)
+    let tY = performance.now();
+    const pause = isDetail || sliced;
     const ops = useRC ? cmdList() : null, cq = useRC ? [] : null, cr = useRC ? [] : null;
     const c = useRC ? recordingCtx(cOut, ops) : cOut;
     const cold = useRC ? (x, y) => { const v = coldAt(x, y); cq.push(x, y); cr.push(v ? 1 : 0); return v; } : coldAt;
+    // V3.4.2b (SPEC 11): localized freeze check. The draw is 9 independent segments (misc water features, passes 0–4,
+    // braids, deltas, detail streams): each one's commands depend only on the map, the view, the winter flag and the
+    // cold() answers it asked for itself. When only some answers changed (same view / map / winter), a segment whose
+    // own answers all still hold is replayed from the previous entry (and copied into the new one); only the others
+    // run live. Same commands in the same order → identical pixels.
+    const SEGN = 9, seg = useRC ? new Int32Array(SEGN * 8) : null;
+    const segOK = (k) => {
+      const sp = rcPrev.seg, q = rcPrev.q, r = rcPrev.r;
+      for (let j = sp[k * 8 + 3], e = sp[k * 8 + 7]; j < e; j++) if (coldAt(q[2 * j], q[2 * j + 1]) !== (r[j] === 1)) return false;
+      return true;
+    };
+    const segLive = (k) => {
+      if (!useRC) return true;
+      seg[k * 8] = ops.nc; seg[k * 8 + 1] = ops.nn; seg[k * 8 + 2] = ops.obj.length; seg[k * 8 + 3] = cr.length;
+      if (!(rcPrev && rcPrev.seg && segOK(k))) return true;
+      const P = rcPrev.ops, sp = rcPrev.seg, b = k * 8;
+      replayCmds(cOut, P, sp[b], sp[b + 4], sp[b + 1], sp[b + 2]);
+      for (let i = sp[b]; i < sp[b + 4]; i++) cmdOp(ops, P.code[i]);
+      for (let i = sp[b + 1]; i < sp[b + 5]; i++) cmdArg(ops, P.num[i]);
+      for (let i = sp[b + 2]; i < sp[b + 6]; i++) ops.obj.push(P.obj[i]);
+      for (let j = sp[b + 3]; j < sp[b + 7]; j++) { cq.push(rcPrev.q[2 * j], rcPrev.q[2 * j + 1]); cr.push(rcPrev.r[j]); }
+      rcSeg++;
+      return false;
+    };
+    const segEnd = (k) => { if (useRC) { seg[k * 8 + 4] = ops.nc; seg[k * 8 + 5] = ops.nn; seg[k * 8 + 6] = ops.obj.length; seg[k * 8 + 7] = cr.length; } };
     const mpx = pc / (D.km * 1000); // px per metre
     const wide = pc < 2.6; // whole-map scale: generalise
     const maxO = D.maxOrder || 4;
@@ -2266,6 +2452,7 @@
     };
     const rgb = (a, t) => `rgb(${(WATER[0] + (a[0] - WATER[0]) * t) | 0},${(WATER[1] + (a[1] - WATER[1]) * t) | 0},${(WATER[2] + (a[2] - WATER[2]) * t) | 0})`;
     const zAt = riverZ(FS);
+    if (segLive(0)) {
     // V3.3 wadis (dry channels to the playas), tombolos (sand bars) and inland-delta distributaries
     for (const wl of D.wadis || []) {
       const wm = wl[wl.length - 1][2] * mpx;
@@ -2362,18 +2549,23 @@
         c.fill();
       }
     }
-    const runs = denseRuns(riverRuns(FS, zAt, rx0, ry0, rw, rh), clamp(3 / pc, 0.04, 0.5));
+    }
+    segEnd(0);
+    let runs = null; // built only if a pass runs live
     const slopeAt = (x, y) => S.samp(D.SL, GW, GH, x, y) * D.kz;
     // confluence taper (V3.3, shortened in V3.3.1): a tributary ends on the trunk's centre line. It keeps its full width
     // until it is HALF-WAY inside the trunk (distance to the end < W_main/4), then narrows smoothly to 35 % at the centre
     // line — the tip is always under the trunk's water, never stopping short of the bank, and never punches through
     // to the far bank (W_main: widest channel in the 3 × 3 base cells around the junction, drawn width)
+    const prepRuns = function* () {
+    runs = denseRuns(riverRuns(FS, zAt, rx0, ry0, rw, rh), clamp(3 / pc, 0.04, 0.5));
     if (!D._wmax) {
       const g = new Float32Array(GW * GH);
       for (const r of D.rivers) for (const q of r) { const k = clamp(Math.round(q[1]), 0, GH - 1) * GW + clamp(Math.round(q[0]), 0, GW - 1); if (q[2] > g[k]) g[k] = q[2]; }
       D._wmax = g;
     }
     for (const run of runs) {
+      if (pause && performance.now() - tY > 12) { yield; tY = performance.now(); }
       const p = run.pts, n = p.length;
       run.taper = null;
       if (n < 2 || p[n - 1][4] !== 1) continue;
@@ -2391,6 +2583,7 @@
       }
       run.taper = tp;
     }
+    };
     // channel colour key per vertex: ice, the estuary blend toward the coastal shallows (quantised), or river water
     const keyOf = (run, i) => {
       const q = run.pts[i];
@@ -2506,9 +2699,12 @@
       c.restore();
     };
     for (const pass of [0, 1, 2, 3, 4]) {
+      if (!segLive(1 + pass)) { segEnd(1 + pass); continue; }
+      if (!runs) yield* prepRuns();
       const soft = pass === 0 || pass === 1 || pass === 3, g = soft ? sg : c;
       if (soft) sg.clearRect(0, 0, MW, MH);
       for (const run of runs) {
+        if (pause && performance.now() - tY > 12) { yield; tY = performance.now(); }
         const p = run.pts, n = p.length;
         const minor = p[n - 1][3] < maxO - 1;
         if (pass === 2 && !(wide && minor)) {
@@ -2634,11 +2830,14 @@
         }
       }
       if (soft) softSand(pass);
+      segEnd(1 + pass);
     }
     // braided reaches (Murray–Paola cells) and delta distributary networks (DeltaRCM), drawn in their local frames
-    drawBraids(c, X, Y, mpx, pc, cold, winter);
-    drawDeltas(c, X, Y, mpx, pc, zAt, rgb, SHAL, winter);
-    if (FS.streams) {
+    if (segLive(6)) drawBraids(c, X, Y, mpx, pc, cold, winter);
+    segEnd(6);
+    if (segLive(7)) drawDeltas(c, X, Y, mpx, pc, zAt, rgb, SHAL, winter);
+    segEnd(7);
+    if (segLive(8) && FS.streams) {
       for (const r of FS.streams) {
         // detail tributaries: clipped at the coast as well
         // V3.3.1: stroked in short chunks with each chunk's own Finnegan width (the same wpx rule as the main rivers),
@@ -2658,8 +2857,9 @@
         }
       }
     }
-    if (useRC) rivCache = { D, FS, MW, MH, rx0, ry0, rw, rh, winter, q: Float64Array.from(cq), r: Uint8Array.from(cr), ops: (ops.code = ops.code.slice(0, ops.nc), ops.num = ops.num.slice(0, ops.nn), ops) };
-    }
+    segEnd(8);
+    if (useRC) rivCache = { D, FS, MW, MH, rx0, ry0, rw, rh, winter, seg, q: Float64Array.from(cq), r: Uint8Array.from(cr), ops: (ops.code = ops.code.slice(0, ops.nc), ops.num = ops.num.slice(0, ops.nn), ops.sm = null, ops) };
+    })();
     c.strokeStyle = 'rgba(160,154,140,0.5)';
     c.lineWidth = Math.max(0.7, Math.min(pc, 6) * 0.17);
     for (const r of D.roads) {

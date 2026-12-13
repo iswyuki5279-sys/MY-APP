@@ -1203,7 +1203,7 @@
      ③ SST anomaly ΔT_sea by semi-Lagrangian advection along C_m with thermal relaxation toward the zonal
         equilibrium T_eq(φ) = T0(φ) (70 steps), upwelling cooling, and basin-scale inflow anomalies at the open edges. */
   const RHO_A = 1.2, C_D = 1.3e-3, RHO_0 = 1025, H_0 = 1000, L_BASIN = 4.0e6, M_0 = 700;
-  function currents(D, P) {
+  function* currents(D, P) {
     const { km } = D, ck = CF * km, dx = ck * 1000, { W, H, n } = P;
     const lc = P.l;
     const rSm = clamp(Math.round(45 / ck), 1, 8);
@@ -1294,78 +1294,97 @@
     const STEPS = 70, DISP = clamp(W / 60, 1, 4), LAM = clamp((DISP * ck) / 1200, 0.004, 0.08), LAMU = 3.8 * LAM; // stagnant upwelling cell → −3.8·upw
     D.curM = []; D.dTseaM = []; D.dTxM = []; D.upwM = [];
     P.dTxM = []; P.dTseaM = []; P.upwM = [];
-    let T = new Float32Array(n), T2 = new Float32Array(n);
     const seaIdx = new Int32Array(n), teqR = fmap(phiR, (p) => T0(p));
     let nSea = 0;
     for (let j = 0; j < n; j++) if (!landM[j]) seaIdx[nSea++] = j;
-    const SW = new Float32Array(4 * n), SK = new Int32Array(4 * n), SC = new Float32Array(n);
+    // V3.4.2b (SPEC 11.1): the 12 months are independent — shared inputs K, per-month inputs KM[m], kernel curMonth;
+    // run inline (sync driver) or split over sub-workers (generation worker), results merged in month order
+    const K = { W, H, n, pX: P.pX, pY: P.pY, u0, v0, sR, feR, landM, cw, nX, nY, gam, open, phiR, DISP, nearSea, seaIdx: seaIdx.slice(0, nSea), teqR, dphi, LAM, LAMU, rx, den, STEPS };
+    const KM = [];
+    for (let m = 0; m < MONTHS; m++) { const Wp = P.wg[(m + 11) % 12]; KM.push({ wu: Wp.u, wv: Wp.v, wmu: Wp.mu, wmv: Wp.mv }); } // ② the ocean answers last month's wind
+    const RES = yield { kind: 'cur', K, KM };
     for (let m = 0; m < MONTHS; m++) {
-      const Wp = P.wg[(m + 11) % 12]; // ② the ocean answers last month's wind
-      const u = Float32Array.from(u0), v = Float32Array.from(v0), upw = new Float32Array(n);
-      for (let y = 0; y < H; y++) {
-        const s = sR[y], fe = feR[y];
-        for (let x = 0; x < W; x++) {
-          const j = y * W + x;
-          if (landM[j]) continue;
-          const wu = Wp.u[j] + Wp.mu[j], wv = Wp.v[j] + Wp.mv[j];
-          stress(wu, wv, tmp, j);
-          const mx = (s * -tmp[1][j]) / fe, my = (s * tmp[0][j]) / fe; // Ekman transport (kg m⁻¹ s⁻¹)
-          u[j] += 0.016 * -wv * s + 0.006 * wu; v[j] += 0.016 * wu * s + 0.006 * wv; // surface drift ≈ 2 % of the wind, turned by Ekman
-          if (cw[j] > 0) {
-            const up = clamp((mx * nX[j] + my * nY[j]) / M_0, 0, 1) * cw[j];
-            upw[j] = up;
-            u[j] += nX[j] * 0.08 * up; v[j] += nY[j] * 0.08 * up;
-          }
-        }
-      }
-      for (let j = 0; j < n; j++) if (gam[j] < 1) { u[j] *= gam[j]; v[j] *= gam[j]; upw[j] *= gam[j]; } // V3.3.1 inland / marginal seas
-      project(u, v, open, 55, W, H);
-      for (let j = 0; j < n; j++) if (!open[j]) u[j] = v[j] = 0;
-      // ③ SST anomaly: semi-Lagrangian advection + relaxation (70 steps)
-      // upstream stencil of each sea cell for this month (fixed C_m): 4 sea-only bilinear weights, or at the open edge
-      // the basin-scale inflow anomaly from ≈ 10° of meridional travel (warm poleward / cold equatorward currents)
-      for (let q2 = 0; q2 < nSea; q2++) {
-        const j = seaIdx[q2], x = j % W, y = (j / W) | 0, o = 4 * j, p = phiR[y];
-        SW[o] = SW[o + 1] = SW[o + 2] = SW[o + 3] = 0; SK[o] = SK[o + 1] = SK[o + 2] = SK[o + 3] = j;
-        const vy = clamp(v[j], -1.5, 1.5) * DISP, ux = clamp(u[j], -1.5, 1.5) * DISP, bx = x - ux, by = y - vy;
-        if (bx < 0 || by < 0 || bx > W - 1 || by > H - 1) {
-          const sp = hyp2(u[j], v[j]), s = sR[y];
-          SC[j] = sp < 1e-6 ? 0 : clamp(T0(p - (s * ((-v[j] * s) / sp) * 10 * Math.min(1, sp / 0.5))) - T0(p), -5, 5);
-          continue;
-        }
-        const x0 = Math.min(W - 2, bx | 0), y0 = Math.min(H - 2, by | 0), fx = bx - x0, fy = by - y0, k0 = y0 * W + x0;
-        let sw = 0;
-        if (!landM[k0]) { SW[o] = (1 - fx) * (1 - fy); SK[o] = k0; sw += SW[o]; }
-        if (!landM[k0 + 1]) { SW[o + 1] = fx * (1 - fy); SK[o + 1] = k0 + 1; sw += SW[o + 1]; }
-        if (!landM[k0 + W]) { SW[o + 2] = (1 - fx) * fy; SK[o + 2] = k0 + W; sw += SW[o + 2]; }
-        if (!landM[k0 + W + 1]) { SW[o + 3] = fx * fy; SK[o + 3] = k0 + W + 1; sw += SW[o + 3]; }
-        if (sw > 1e-6) { const r = 1 / sw; SW[o] *= r; SW[o + 1] *= r; SW[o + 2] *= r; SW[o + 3] *= r; }
-        else { SW[o] = 1; SK[o] = nearSea[Math.round(by) * W + Math.round(bx)]; } // upstream on land → nearest sea cell
-        SC[j] = T0(p - vy * dphi) - teqR[y]; // T_eq(φ_up) − T_eq(φ)
-      }
-      T.fill(0); T2.fill(0);
-      const K1 = 1 - LAM;
-      for (let st = 0; st < STEPS; st++) {
-        for (let q2 = 0; q2 < nSea; q2++) {
-          const j = seaIdx[q2], o = 4 * j;
-          T2[j] = clamp(K1 * (SC[j] + SW[o] * T[SK[o]] + SW[o + 1] * T[SK[o + 1]] + SW[o + 2] * T[SK[o + 2]] + SW[o + 3] * T[SK[o + 3]]) - LAMU * upw[j], -6, 6);
-        }
-        const sw = T; T = T2; T2 = sw;
-      }
-      const dTs = blur(T, W, H, 1, 2);
-      const num = blurOwn(fmap(dTs, (t, j) => clamp(t, -5, 5) * open[j]), W, H, rx, 2);
-      const dTx = new Float32Array(n);
-      for (let j = 0; j < n; j++) {
-        dTs[j] = clamp(dTs[j], -5, 5) * open[j];
-        dTx[j] = open[j] ? dTs[j] : den[j] > 0.01 ? num[j] / den[j] : 0; // carried ≈ 110 km inland
-      }
-      P.dTxM.push(dTx); P.dTseaM.push(dTs); P.upwM.push(upw);
-      D.curM.push({ u: P.crop(u), v: P.crop(v) });
-      D.dTseaM.push(P.crop(dTs)); D.dTxM.push(P.crop(dTx)); D.upwM.push(P.crop(upw));
+      const r = RES[m];
+      P.dTxM.push(r.dTx); P.dTseaM.push(r.dTs); P.upwM.push(r.upw);
+      D.curM.push({ u: r.cu, v: r.cv });
+      D.dTseaM.push(cropP(r.dTs, K)); D.dTxM.push(cropP(r.dTx, K)); D.upwM.push(cropP(r.upw, K));
     }
     const mean = (arr) => { const o = new Float32Array(CN); for (const a of arr) for (let j = 0; j < CN; j++) o[j] += a[j] / MONTHS; return o; };
     D.cur = { u: mean(D.curM.map((c) => c.u)), v: mean(D.curM.map((c) => c.v)) };
     D.dTsea = mean(D.dTseaM); D.upw = mean(D.upwM);
+  }
+  // V3.4.2b (SPEC 11.1): one month of the ocean surface layer (Ekman drift, upwelling, projection, SST anomaly
+  // advection) — a pure function of (K, km): the same operations in the same order as the V3.4.2a month loop.
+  const kScr = {};
+  function kBuf(name, T, len) { let b = kScr[name]; if (!b || b.length !== len || !(b instanceof T)) b = kScr[name] = new T(len); return b; }
+  function cropP(a, K) { const o = new Float32Array(CN), W = K.W, pX = K.pX, pY = K.pY; for (let y = 0; y < CH; y++) for (let x = 0; x < CW; x++) o[y * CW + x] = a[(y + pY) * W + x + pX]; return o; }
+  function curMonth(K, km, m) {
+    const { W, H, n, u0, v0, sR, feR, landM, cw, nX, nY, gam, open, phiR, DISP, nearSea, seaIdx, teqR, dphi, LAM, LAMU, rx, den, STEPS } = K;
+    const nSea = seaIdx.length;
+    const Wp = { u: km.wu, v: km.wv, mu: km.wmu, mv: km.wmv };
+    const tmp = [kBuf('cT0', Float32Array, n), kBuf('cT1', Float32Array, n)];
+    const stress = (wu, wv, out, j) => { const s = RHO_A * C_D * hyp2(wu, wv); out[0][j] = s * wu; out[1][j] = s * wv; };
+    const SW = kBuf('cSW', Float32Array, 4 * n), SK = kBuf('cSK', Int32Array, 4 * n), SC = kBuf('cSC', Float32Array, n);
+    let T = kBuf('cTa', Float32Array, n), T2 = kBuf('cTb', Float32Array, n);
+    const u = Float32Array.from(u0), v = Float32Array.from(v0), upw = new Float32Array(n);
+    for (let y = 0; y < H; y++) {
+      const s = sR[y], fe = feR[y];
+      for (let x = 0; x < W; x++) {
+        const j = y * W + x;
+        if (landM[j]) continue;
+        const wu = Wp.u[j] + Wp.mu[j], wv = Wp.v[j] + Wp.mv[j];
+        stress(wu, wv, tmp, j);
+        const mx = (s * -tmp[1][j]) / fe, my = (s * tmp[0][j]) / fe; // Ekman transport (kg m⁻¹ s⁻¹)
+        u[j] += 0.016 * -wv * s + 0.006 * wu; v[j] += 0.016 * wu * s + 0.006 * wv; // surface drift ≈ 2 % of the wind, turned by Ekman
+        if (cw[j] > 0) {
+          const up = clamp((mx * nX[j] + my * nY[j]) / M_0, 0, 1) * cw[j];
+          upw[j] = up;
+          u[j] += nX[j] * 0.08 * up; v[j] += nY[j] * 0.08 * up;
+        }
+      }
+    }
+    for (let j = 0; j < n; j++) if (gam[j] < 1) { u[j] *= gam[j]; v[j] *= gam[j]; upw[j] *= gam[j]; } // V3.3.1 inland / marginal seas
+    project(u, v, open, 55, W, H);
+    for (let j = 0; j < n; j++) if (!open[j]) u[j] = v[j] = 0;
+    // ③ SST anomaly: semi-Lagrangian advection + relaxation (70 steps)
+    // upstream stencil of each sea cell for this month (fixed C_m): 4 sea-only bilinear weights, or at the open edge
+    // the basin-scale inflow anomaly from ≈ 10° of meridional travel (warm poleward / cold equatorward currents)
+    for (let q2 = 0; q2 < nSea; q2++) {
+      const j = seaIdx[q2], x = j % W, y = (j / W) | 0, o = 4 * j, p = phiR[y];
+      SW[o] = SW[o + 1] = SW[o + 2] = SW[o + 3] = 0; SK[o] = SK[o + 1] = SK[o + 2] = SK[o + 3] = j;
+      const vy = clamp(v[j], -1.5, 1.5) * DISP, ux = clamp(u[j], -1.5, 1.5) * DISP, bx = x - ux, by = y - vy;
+      if (bx < 0 || by < 0 || bx > W - 1 || by > H - 1) {
+        const sp = hyp2(u[j], v[j]), s = sR[y];
+        SC[j] = sp < 1e-6 ? 0 : clamp(T0(p - (s * ((-v[j] * s) / sp) * 10 * Math.min(1, sp / 0.5))) - T0(p), -5, 5);
+        continue;
+      }
+      const x0 = Math.min(W - 2, bx | 0), y0 = Math.min(H - 2, by | 0), fx = bx - x0, fy = by - y0, k0 = y0 * W + x0;
+      let sw = 0;
+      if (!landM[k0]) { SW[o] = (1 - fx) * (1 - fy); SK[o] = k0; sw += SW[o]; }
+      if (!landM[k0 + 1]) { SW[o + 1] = fx * (1 - fy); SK[o + 1] = k0 + 1; sw += SW[o + 1]; }
+      if (!landM[k0 + W]) { SW[o + 2] = (1 - fx) * fy; SK[o + 2] = k0 + W; sw += SW[o + 2]; }
+      if (!landM[k0 + W + 1]) { SW[o + 3] = fx * fy; SK[o + 3] = k0 + W + 1; sw += SW[o + 3]; }
+      if (sw > 1e-6) { const r = 1 / sw; SW[o] *= r; SW[o + 1] *= r; SW[o + 2] *= r; SW[o + 3] *= r; }
+      else { SW[o] = 1; SK[o] = nearSea[Math.round(by) * W + Math.round(bx)]; } // upstream on land → nearest sea cell
+      SC[j] = T0(p - vy * dphi) - teqR[y]; // T_eq(φ_up) − T_eq(φ)
+    }
+    T.fill(0); T2.fill(0);
+    const K1 = 1 - LAM;
+    for (let st = 0; st < STEPS; st++) {
+      for (let q2 = 0; q2 < nSea; q2++) {
+        const j = seaIdx[q2], o = 4 * j;
+        T2[j] = clamp(K1 * (SC[j] + SW[o] * T[SK[o]] + SW[o + 1] * T[SK[o + 1]] + SW[o + 2] * T[SK[o + 2]] + SW[o + 3] * T[SK[o + 3]]) - LAMU * upw[j], -6, 6);
+      }
+      const sw = T; T = T2; T2 = sw;
+    }
+    const dTs = blur(T, W, H, 1, 2);
+    const num = blurOwn(fmap(dTs, (t, j) => clamp(t, -5, 5) * open[j]), W, H, rx, 2);
+    const dTx = new Float32Array(n);
+    for (let j = 0; j < n; j++) {
+      dTs[j] = clamp(dTs[j], -5, 5) * open[j];
+      dTx[j] = open[j] ? dTs[j] : den[j] > 0.01 ? num[j] / den[j] : 0; // carried ≈ 110 km inland
+    }
+    return { cu: cropP(u, K), cv: cropP(v, K), dTx, dTs, upw };
   }
   // V3.3.1 (SPEC 4.2 ④): open-ocean coupling γ_open ∈ [0, 1] of every sea cell of the padded grid.
   // Sea components (4-neighbour) that never touch the padded frame are closed inland seas: representative diameter
@@ -1505,7 +1524,7 @@
   }
 
   /* ======================= L2 大気・海洋 (d): local airflow, moisture transport & precipitation ======================= */
-  function windAndRain(D, P) {
+  function* windAndRain(D, P) {
     const { km, kz } = D, ck = CF * km, { W, H, n, pX, pY } = P;
     const hc = P.h, lc = P.l, geoC = P.g;
     const hs = blur(hc, W, H, clamp(Math.round(9 / ck), 1, 6), 2); // smoothed massif → blocking
@@ -1522,16 +1541,6 @@
     for (let j = 0; j < n; j++) landM[j] = lc[j] > 0.5 ? 1 : 0;
     { const sm = u8map(landM, (l) => 1 - l), d = Lab.distField(sm, W, H); for (let j = 0; j < n; j++) coastKm[j] = d[j] * ck; }
     D.wind = []; D.Ps = []; D.fog = [];
-    const STEPS = 150, AVG = 20, CAPR = 0.1, LK = 0.14, TB = 0.6, CONV_EVERY = 10, CONV_TOL = 1e-4;
-    const cw4 = (t) => [((-t + 2) * t - 1) * t * 0.5, ((3 * t - 5) * t * t + 2) * 0.5, ((-3 * t + 4) * t + 1) * t * 0.5, (t - 1) * t * t * 0.5];
-    const UXI = new Int32Array(GW * 4), UXW = new Float32Array(GW * 4), UYI = new Int32Array(GH * 4), UYW = new Float32Array(GH * 4);
-    for (let x = 0; x < GW; x++) { const f = clamp((x + 0.5) / CF - 0.5, 0, CW - 1), xi = Math.floor(f), w4 = cw4(f - xi); for (let k = 0; k < 4; k++) { UXI[x * 4 + k] = clamp(xi - 1 + k, 0, CW - 1); UXW[x * 4 + k] = w4[k]; } }
-    for (let y = 0; y < GH; y++) { const f = clamp((y + 0.5) / CF - 0.5, 0, CH - 1), yi = Math.floor(f), w4 = cw4(f - yi); for (let k = 0; k < 4; k++) { UYI[y * 4 + k] = clamp(yi - 1 + k, 0, CH - 1) * CW; UYW[y * 4 + k] = w4[k]; } }
-    const up = (a, x, y) => {
-      let s = 0;
-      for (let q = 0; q < 4; q++) { const r = UYI[y * 4 + q]; s += UYW[y * 4 + q] * (a[r + UXI[x * 4]] * UXW[x * 4] + a[r + UXI[x * 4 + 1]] * UXW[x * 4 + 1] + a[r + UXI[x * 4 + 2]] * UXW[x * 4 + 2] + a[r + UXI[x * 4 + 3]] * UXW[x * 4 + 3]); }
-      return s;
-    };
     const dzxC = P.crop(dzx), dzyC = P.crop(dzy);
     // V3.3.1: gradient of the smoothed massif H_s (≈ 80 km box blur, 2 passes): the forcing of the condensation and of
     // the vertical-flow field windW_m. On this scale a one-cell coastal ramp (sea 0 m → coastal land) is diluted,
@@ -1544,173 +1553,21 @@
         hsx[j] = ((hL[xr] - hL[xl]) / Math.max(1, xr - xl)) * sc;
         hsy[j] = ((hL[yd] - hL[yu]) / Math.max(1, (yd - yu) / W)) * sc;
       }
-    const cnv = new Float32Array(n), ww = new Float32Array(n), absS = new Float32Array(n), ut = new Float32Array(n), vt = new Float32Array(n), smp = new Float32Array((n >> 2) + 1);
     const bW = blurOwn(Float32Array.from(landM), W, H, 1, 2), bWS = blurOwn(fmap(landM, (l) => 1 - l), W, H, 1, 2);
     D.windW = [];
     // V3.3.4: wide land fraction (r = R_E ≈ 250 km, 2 passes) → "east coast" index eastN = smoothstep(0.05, 0.3, −∂x L·(2R_E+1))
     const RE = clamp(Math.round(250 / ck), 2, 20), LE = blurOwn(Float32Array.from(landM), W, H, RE, 2), wSea = blurOwn(fmap(landM, (l) => 1 - l), W, H, RE, 2);
     // and the mirror "west coast" index westN (sea to the west)
-    const eastN = new Float32Array(n), westN = new Float32Array(n), eastE = new Float32Array(n), msE = new Float32Array(n);
+    const eastN = new Float32Array(n), westN = new Float32Array(n);
     for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) { const j = y * W + x, xl = x > 0 ? j - 1 : j, xr = x < W - 1 ? j + 1 : j, g = ((LE[xr] - LE[xl]) / Math.max(1, xr - xl)) * (2 * RE + 1); eastN[j] = smooth(0.05, 0.3, -g); westN[j] = smooth(0.05, 0.3, g); }
-    // per-month scratch buffers, allocated once and reused for all 12 months (no GC churn)
-    const u = new Float32Array(n), v = new Float32Array(n), msat = new Float32Array(n), fog = new Float32Array(n);
-    const bi0 = new Int32Array(n), bfx = new Float32Array(n), bfy = new Float32Array(n), bin = new Float32Array(n);
-    const cKb = new Float32Array(n), cKo = new Float32Array(n), cEv = new Float32Array(n), cEt = new Float32Array(n);
-    const Pacc = new Float32Array(n), RH = new Float32Array(n), MA = new Float32Array(n), MB = new Float32Array(n), MS = new Float32Array(n);
-    const latR = new Float64Array(H), bhR = new Float64Array(H);
-    for (let m = 0; m < MONTHS; m++) {
-      const bm = beltM(m), G = P.wg[m], low = P.low[m], itz = P.itcz[m], wmr = P.wmer[m];
-      // ---- STEP 4b local airflow: blocking by the massifs, detour (Helmholtz projection), monsoon, land friction
-      for (let j = 0; j < n; j++) { const perm = 1 - 0.8 * smooth(0.08, 0.45, hs[j]); u[j] = G.u[j] * perm; v[j] = G.v[j] * perm; }
-      projectAll(u, v, 50, W, H);
-      for (let j = 0; j < n; j++) {
-        // monsoon kept out of the projection; damped by the massifs (≈ 480–2200 m: 1 − 0.72·smoothstep(0.12, 0.55, H_s))
-        const md = 1 - 0.72 * smooth(0.12, 0.55, hs[j]);
-        u[j] += G.mu[j] * md; v[j] += G.mv[j] * md;
-        const f = (1 - 0.32 * lc[j]) * (1 + 0.4 * smooth(0.25, 0.7, hc[j]));
-        u[j] *= f; v[j] *= f;
-      }
-      D.wind.push({ u: P.crop(u), v: P.crop(v) });
-      // V3.3.1 (SPEC 4.3.2): relative vertical flow windW_m = clamp((W·∇H_s + k_c·(−∇·W)) / p95, −1, 1)
-      // (+ = ascent: windward slopes, convergence; − = descent: lee slopes, divergence / high pressure).
-      // k_c = 0.3·p95(W·∇H_s) / p95(−∇·W) balances the two terms; p95 over the padded domain of this month.
-      for (let y = 0; y < H; y++)
-        for (let x = 0; x < W; x++) {
-          const j = y * W + x, xl = j - (x > 0 ? 1 : 0), xr = j + (x < W - 1 ? 1 : 0), yu = j - (y > 0 ? W : 0), yd = j + (y < H - 1 ? W : 0);
-          cnv[j] = -((u[xr] - u[xl]) / Math.max(1, xr - xl) + (v[yd] - v[yu]) / Math.max(1, (yd - yu) / W));
-        }
-      const p95 = (f, g) => { let k = 0; for (let j = 0; j < n; j += 4) smp[k++] = Math.abs(g ? g(j) : f[j]); const t = smp.subarray(0, k).sort(); return t[Math.floor(0.95 * (k - 1))] || 1e-6; };
-      const pL = p95(null, (j) => u[j] * hsx[j] + v[j] * hsy[j]), pC = p95(cnv);
-      const kcv = (0.3 * pL) / pC;
-      for (let j = 0; j < n; j++) ww[j] = u[j] * hsx[j] + v[j] * hsy[j] + kcv * cnv[j];
-      const pW = p95(ww);
-      for (let j = 0; j < n; j++) ww[j] = clamp(ww[j] / pW, -1, 1);
-      D.windW.push(P.crop(blur(ww, W, H, 1, 1)));
-      // ---- STEP 5 moisture transport (semi-Lagrangian on the padded domain)
-      const tc = padTemp(D, P, m), dTx = P.dTxM[m], dTsea = P.dTseaM[m], upw = P.upwM[m];
-      for (let j = 0; j < n; j++) msat[j] = esat(tc[j]) * 0.1;
-      let maxSp = 0.5;
-      // V3.3.1 (SPEC 4.4): moisture rides the lower-tropospheric (≈ 850 hPa) flow, which surface friction and massif
-      // blocking slow far less than the surface wind: transport wind W_t = W_m + 0.6·(W_G + W_mon − W_m) (W_G: the
-      // unblocked regional wind). The displayed / surface wind D.wind stays W_m.
-      for (let j = 0; j < n; j++) { ut[j] = u[j] + TB * (G.u[j] + G.mu[j] - u[j]); vt[j] = v[j] + TB * (G.v[j] + G.mv[j] - v[j]); }
-      for (let j = 0; j < n; j++) maxSp = Math.max(maxSp, hyp2(ut[j], vt[j]));
-      const dt = 0.9 / maxSp;
-      // V3.3.4 (SPEC 4.4): east-coast moistening E ∈ [0, 1] of the subtropical descent: an "east" coast (sea to the
-      // east within ≈ R_E = 250 km, from the x-gradient of the wide land fraction) with a warm current offshore
-      // (sea-normalised ΔT_sea ≥ 0.2 °C) or a summer sea→land monsoon; continental interiors and west coasts keep E = 0
-      for (let j = 0; j < n; j++) { absS[j] = landM[j] ? 0 : dTsea[j]; }
-      const wS = blur(absS, W, H, RE, 2);
-      // V3.4.2a (SPEC 11): latitude and the hemisphere-signed season of each padded row, once per row (not per cell)
-      for (let y = 0; y < H; y++) { latR[y] = P.latP(y); bhR[y] = bm * sHemi(latR[y]); }
-      for (let y = 0; y < H; y++) {
-        const onY = smooth(0.15, 0.6, bhR[y]);
-        for (let j = y * W; j < (y + 1) * W; j++) {
-          const warm = smooth(0.2, 1.8, wSea[j] > 0.03 ? wS[j] / wSea[j] : 0), on = onY * smooth(0.3, 1.5, hyp2(G.mu[j], G.mv[j]));
-          eastE[j] = eastN[j] * Math.max(0.4, warm, on); // (0.4: the moist western flank of the subtropical high on any east coast)
-        }
-      }
-      for (let y = 0; y < H; y++) {
-        const bh = bhR[y], latY = latR[y];
-        for (let x = 0; x < W; x++) {
-          const j = y * W + x, uu = ut[j], vv = vt[j];
-          // V3.3.4 (SPEC 4.4): belts relative to the thermal equator of this column; subtropical descent drying
-          // D_sub = max(smoothstep(19, 24, |Δφ|)·smoothstep(35, 30, |Δφ|)·clamp(−w_merid / 0.8, 0, 1),
-          //             westN·smoothstep(13, 18, |Δφ|)·smoothstep(36, 31, |Δφ|)) × (1 − 0.75·E)
-          // (the second term: the eastern flank of the subtropical high over a west coast — equatorward flow along
-          //  the cold, upwelling side — keeps the drying 6° closer to the thermal equator: no summer monsoon there)
-          const pe = Math.abs(latY - itz[x]);
-          const dsub = Math.max(smooth(19, 24, pe) * smooth(35, 30, pe) * clamp(-wmr[j] / 0.8, 0, 1), westN[j] * smooth(13, 18, pe) * smooth(36, 31, pe)) * (1 - 0.75 * eastE[j]);
-          const belt = 1 - 0.84 * dsub + 0.55 * smooth(38, 46, pe) * smooth(66, 56, pe) * (1 - 0.4 * bh) + 1.3 * smooth(15, 6, pe);
-          const bx = x - uu * dt, by = y - vv * dt;
-          if (bx < 0 || by < 0 || bx > W - 1.001 || by > H - 1.001) {
-            bi0[j] = -1;
-            const e = clamp(Math.round(by), 0, H - 1) * W + clamp(Math.round(bx), 0, W - 1);
-            bin[j] = msat[e] * (landM[e] ? 0.55 : 0.8);
-          } else {
-            const x0 = bx | 0, y0 = by | 0;
-            bi0[j] = y0 * W + x0; bfx[j] = bx - x0; bfy[j] = by - y0;
-          }
-          const kmS = hyp2(uu, vv) * dt * ck;
-          const lift = uu * hsx[j] + vv * hsy[j]; // V3.3.1: W·∇H_s (was the 1-cell slope dzx)
-          const stab = clamp(1 + 0.09 * dTx[j], 0.45, 1.3); // air over cold water is stable
-          let kb = 0.0042 * belt * (1 + 0.6 * clamp(low[j], -1, 1)) * stab;
-          if (lift < 0) kb *= Math.max(0.22, 1 + lift * 4); // descending air → rain shadow
-          // V3.3.1 (SPEC 4.4): the unconditional background / land-friction condensation over land is cut to 45 %;
-          // forced ascent (windward slopes, ×1.4) and convergence ascent (k_c·(−∇·W) / p95(W·∇H_s)) carry the rain
-          if (landM[j]) kb *= 0.45;
-          cKb[j] = kb * kmS;
-          // V3.3.4: subsidence opposes forced / convergence ascent (× 1 − 0.85·D_sub)
-          const asc = (LK * Math.max(0, lift) + 0.03 * clamp((kcv * cnv[j]) / pL, 0, 2)) * (1 - 0.85 * dsub);
-          // the trade inversion of the subtropical high caps the warm-air convection as well (× 1 − 0.75·D_sub)
-          cKo[j] = (asc + (0.006 * smooth(20, 28, tc[j]) * stab * (1 - 0.75 * dsub) + 0.004 * geoC[j]) * (lift < 0 ? 0.3 : 1)) * kmS;
-          cEv[j] = !landM[j] ? (kmS / (kmS + 25)) * clamp(1 + 0.07 * dTsea[j], 0.55, 1.45) : -(kmS / (kmS + 90));
-          cEt[j] = (!landM[j] ? 0.85 : 0.7 * (1 - 0.6 * dsub)) * msat[j];
-          msE[j] = msat[j] * (1 + 0.8 * dsub); // V3.3.4: subsiding air is warmed adiabatically → effective saturation × (1 + 0.8·D_sub) // V3.3.4: warm dry subsiding air → less recycling over land
-        }
-      }
-      let M = MA, M2 = MB;
-      for (let j = 0; j < n; j++) { M[j] = msat[j] * 0.6; Pacc[j] = RH[j] = 0; }
-      const rate = 1 / (dt * km);
-      // V3.4.2a (SPEC 4.6): convergence stop — every CONV_EVERY steps the largest change of M since the previous check
-      // is measured; below CONV_TOL the column field is stationary, so only the AVG recording steps are still run
-      let stop = STEPS, conv = false;
-      MS.set(M);
-      for (let s = 0; s < stop; s++) {
-        const rec = s >= stop - AVG;
-        for (let j = 0; j < n; j++) {
-          const i0 = bi0[j];
-          let mm;
-          if (i0 < 0) mm = bin[j];
-          else {
-            const fx = bfx[j], a = M[i0] + (M[i0 + 1] - M[i0]) * fx, b = M[i0 + W] + (M[i0 + W + 1] - M[i0 + W]) * fx;
-            mm = a + (b - a) * bfy[j];
-          }
-          const ev = cEv[j], tg = cEt[j];
-          if (ev > 0) mm += (tg - mm) * ev;
-          else if (mm < tg) mm -= (tg - mm) * ev;
-          const ms = msE[j], rh = mm / ms;
-          const t = clamp((rh - 0.2) / 0.6, 0, 1), sr = t * t * (3 - 2 * t);
-          const x2 = cKb[j] * sr + cKo[j] * (0.35 + 0.65 * sr);
-          let rem = mm * (x2 / (1 + x2));
-          if (mm - rem > ms) rem += (mm - rem - ms) * 0.6;
-          if (rem > CAPR * mm) rem = CAPR * mm; // V3.3.1: ≤ 10 % of the column's vapour per advection step
-          M2[j] = mm - rem;
-          if (rec) { Pacc[j] += rem * rate; RH[j] += rh / AVG; }
-        }
-        const t = M; M = M2; M2 = t;
-        if (!conv && (s + 1) % CONV_EVERY === 0 && s + 1 + AVG < stop) {
-          let dmax = 0;
-          for (let j = 0; j < n; j++) { const d = M[j] - MS[j]; if (d > dmax) dmax = d; else if (-d > dmax) dmax = -d; MS[j] = M[j]; }
-          if (dmax < CONV_TOL) { conv = true; stop = s + 1 + AVG; }
-        }
-      }
-      // V3.3.1: the smoothing is a normalised convolution within land and within sea separately, so the heavy rain over
-      // warm sea is no longer smeared 2 coarse cells (≈ 6 base cells) inland as a coastal band
-      for (let j = 0; j < n; j++) absS[j] = landM[j] ? Pacc[j] : 0;
-      const bL = blur(absS, W, H, 1, 2);
-      for (let j = 0; j < n; j++) absS[j] = landM[j] ? 0 : Pacc[j];
-      const bS = blur(absS, W, H, 1, 2);
-      // land-only extension (sea cells take the normalised land value): base land cells interpolate this one, so the
-      // bicubic upsampling does not pull the sea rain onto the shore either
-      for (let j = 0; j < n; j++) absS[j] = landM[j] ? (bW[j] > 1e-4 ? bL[j] / bW[j] : Pacc[j]) : bW[j] > 0.02 ? bL[j] / bW[j] : Pacc[j]; // (no land nearby: tiny islets keep the local value)
-      for (let j = 0; j < n; j++) Pacc[j] = landM[j] ? absS[j] : bWS[j] > 1e-4 ? bS[j] / bWS[j] : Pacc[j];
-      const Pd = P.crop(Pacc), PdL = P.crop(absS);
-      // advection fog: warm moist air over cold (upwelled) water in the warm season, and the coast just inland
-      for (let j = 0; j < n; j++) fog[j] = smooth(-2.2, -4.6, dTx[j]) * (0.45 + 0.55 * smooth(0.05, 0.4, upw[j])) * smooth(0.6, 0.9, RH[j]) * (landM[j] ? Math.exp(-coastKm[j] / 25) : 1) * smooth(6, 16, tc[j]);
-      D.fog.push(P.crop(blur(fog, W, H, 1, 1)));
-      const CAL = 2600 / AVG / 3; // mm per month
-      const Pb = new Float32Array(N), uC = D.wind[m].u, vC = D.wind[m].v;
-      for (let y = 0; y < GH; y++)
-        for (let x = 0; x < GW; x++) {
-          const fx = (x + 0.5) / CF - 0.5, fy = (y + 0.5) / CF - 0.5, i = y * GW + x;
-          const p = up(D.H[i] > 0 ? PdL : Pd, x, y) * CAL;
-          const wu = samp(uC, CW, CH, fx, fy), wv = samp(vC, CW, CH, fx, fy);
-          const dl = (wu * D.GX[i] + wv * D.GY[i]) * kz - (wu * samp(dzxC, CW, CH, fx, fy) + wv * samp(dzyC, CW, CH, fx, fy));
-          Pb[i] = Math.max(0, p) * clamp(1 + dl * 1.6, 0.45, 2.2);
-        }
-      D.Ps.push(Pb);
-    }
+    // V3.4.2b (SPEC 11.1): the 12 months are independent — shared inputs K, per-month inputs KM[m], kernel rainMonth
+    const latR = new Float64Array(H);
+    for (let y = 0; y < H; y++) latR[y] = P.latP(y);
+    const K = { W, H, n, pX, pY, km, kz, ck, hs, hc, lc, geoC, hsx, hsy, landM, coastKm, bW, bWS, RE, wSea, eastN, westN, latR, Hb: D.H, GX: D.GX, GY: D.GY, dzxC, dzyC };
+    const KM = [];
+    for (let m = 0; m < MONTHS; m++) { const G = P.wg[m]; KM.push({ gu: G.u, gv: G.v, gmu: G.mu, gmv: G.mv, low: P.low[m], itz: P.itcz[m], wmr: P.wmer[m], tc: padTemp(D, P, m), dTx: P.dTxM[m], dTsea: P.dTseaM[m], upw: P.upwM[m] }); }
+    const RES = yield { kind: 'rain', K, KM };
+    for (let m = 0; m < MONTHS; m++) { const r = RES[m]; D.wind.push({ u: r.wu, v: r.wv }); D.windW.push(r.wW); D.fog.push(r.fog); D.Ps.push(r.Pb); }
     D.Pann = new Float32Array(N);
     for (let m = 0; m < MONTHS; m++) { const Pm = D.Ps[m]; for (let i = 0; i < N; i++) D.Pann[i] += Pm[i]; }
     D.windAnn = { u: new Float32Array(CN), v: new Float32Array(CN) };
@@ -1720,6 +1577,188 @@
     for (let m = 0; m < MONTHS; m++) for (let j = 0; j < CN; j++) D.fogAnn[j] += D.fog[m][j] / MONTHS;
   }
 
+  // V3.4.2b (SPEC 11.1): one month of the local airflow, vertical flow, moisture transport, fog and precipitation —
+  // a pure function of (K, km): the same operations in the same order as the V3.4.2a month loop (scratch reused).
+  const RSTEPS = 150, AVG = 20, CAPR = 0.1, LK = 0.14, TB = 0.6, CONV_EVERY = 10, CONV_TOL = 1e-4;
+  const cw4 = (t) => [((-t + 2) * t - 1) * t * 0.5, ((3 * t - 5) * t * t + 2) * 0.5, ((-3 * t + 4) * t + 1) * t * 0.5, (t - 1) * t * t * 0.5];
+  let upTab = null;
+  function upTables() {
+    if (upTab) return upTab;
+    const UXI = new Int32Array(GW * 4), UXW = new Float32Array(GW * 4), UYI = new Int32Array(GH * 4), UYW = new Float32Array(GH * 4);
+    for (let x = 0; x < GW; x++) { const f = clamp((x + 0.5) / CF - 0.5, 0, CW - 1), xi = Math.floor(f), w4 = cw4(f - xi); for (let k = 0; k < 4; k++) { UXI[x * 4 + k] = clamp(xi - 1 + k, 0, CW - 1); UXW[x * 4 + k] = w4[k]; } }
+    for (let y = 0; y < GH; y++) { const f = clamp((y + 0.5) / CF - 0.5, 0, CH - 1), yi = Math.floor(f), w4 = cw4(f - yi); for (let k = 0; k < 4; k++) { UYI[y * 4 + k] = clamp(yi - 1 + k, 0, CH - 1) * CW; UYW[y * 4 + k] = w4[k]; } }
+    return (upTab = { UXI, UXW, UYI, UYW });
+  }
+  function rainMonth(K, km, m) {
+    const { W, H, n, kz, ck, hs, hc, lc, geoC, hsx, hsy, landM, coastKm, bW, bWS, RE, wSea, eastN, westN, latR, Hb, GX, GY, dzxC, dzyC } = K, kmD = K.km;
+    const STEPS = RSTEPS;
+    const { UXI, UXW, UYI, UYW } = upTables();
+    const up = (a, x, y) => {
+      let s = 0;
+      for (let q = 0; q < 4; q++) { const r = UYI[y * 4 + q]; s += UYW[y * 4 + q] * (a[r + UXI[x * 4]] * UXW[x * 4] + a[r + UXI[x * 4 + 1]] * UXW[x * 4 + 1] + a[r + UXI[x * 4 + 2]] * UXW[x * 4 + 2] + a[r + UXI[x * 4 + 3]] * UXW[x * 4 + 3]); }
+      return s;
+    };
+    const F = (name) => kBuf(name, Float32Array, n);
+    const cnv = F('rcnv'), ww = F('rww'), absS = F('rabs'), ut = F('rut'), vt = F('rvt'), smp = kBuf('rsmp', Float32Array, (n >> 2) + 1);
+    const eastE = F('reE'), msE = F('rmsE');
+    const u = F('ru'), v = F('rv'), msat = F('rmsat'), fog = F('rfog');
+    const bi0 = kBuf('rbi0', Int32Array, n), bfx = F('rbfx'), bfy = F('rbfy'), bin = F('rbin');
+    const cKb = F('rcKb'), cKo = F('rcKo'), cEv = F('rcEv'), cEt = F('rcEt');
+    const Pacc = F('rPacc'), RH = F('rRH'), MA = F('rMA'), MB = F('rMB'), MS = F('rMS');
+    const bhR = kBuf('rbhR', Float64Array, H);
+    const bm = beltM(m), G = { u: km.gu, v: km.gv, mu: km.gmu, mv: km.gmv }, low = km.low, itz = km.itz, wmr = km.wmr;
+    // ---- STEP 4b local airflow: blocking by the massifs, detour (Helmholtz projection), monsoon, land friction
+    for (let j = 0; j < n; j++) { const perm = 1 - 0.8 * smooth(0.08, 0.45, hs[j]); u[j] = G.u[j] * perm; v[j] = G.v[j] * perm; }
+    projectAll(u, v, 50, W, H);
+    for (let j = 0; j < n; j++) {
+      // monsoon kept out of the projection; damped by the massifs (≈ 480–2200 m: 1 − 0.72·smoothstep(0.12, 0.55, H_s))
+      const md = 1 - 0.72 * smooth(0.12, 0.55, hs[j]);
+      u[j] += G.mu[j] * md; v[j] += G.mv[j] * md;
+      const f = (1 - 0.32 * lc[j]) * (1 + 0.4 * smooth(0.25, 0.7, hc[j]));
+      u[j] *= f; v[j] *= f;
+    }
+    const wu = cropP(u, K), wv = cropP(v, K);
+    // V3.3.1 (SPEC 4.3.2): relative vertical flow windW_m = clamp((W·∇H_s + k_c·(−∇·W)) / p95, −1, 1)
+    // (+ = ascent: windward slopes, convergence; − = descent: lee slopes, divergence / high pressure).
+    // k_c = 0.3·p95(W·∇H_s) / p95(−∇·W) balances the two terms; p95 over the padded domain of this month.
+    for (let y = 0; y < H; y++)
+      for (let x = 0; x < W; x++) {
+        const j = y * W + x, xl = j - (x > 0 ? 1 : 0), xr = j + (x < W - 1 ? 1 : 0), yu = j - (y > 0 ? W : 0), yd = j + (y < H - 1 ? W : 0);
+        cnv[j] = -((u[xr] - u[xl]) / Math.max(1, xr - xl) + (v[yd] - v[yu]) / Math.max(1, (yd - yu) / W));
+      }
+    const p95 = (f, g) => { let k = 0; for (let j = 0; j < n; j += 4) smp[k++] = Math.abs(g ? g(j) : f[j]); const t = smp.subarray(0, k).sort(); return t[Math.floor(0.95 * (k - 1))] || 1e-6; };
+    const pL = p95(null, (j) => u[j] * hsx[j] + v[j] * hsy[j]), pC = p95(cnv);
+    const kcv = (0.3 * pL) / pC;
+    for (let j = 0; j < n; j++) ww[j] = u[j] * hsx[j] + v[j] * hsy[j] + kcv * cnv[j];
+    const pW = p95(ww);
+    for (let j = 0; j < n; j++) ww[j] = clamp(ww[j] / pW, -1, 1);
+    const wW = cropP(blur(ww, W, H, 1, 1), K);
+    // ---- STEP 5 moisture transport (semi-Lagrangian on the padded domain)
+    const tc = km.tc, dTx = km.dTx, dTsea = km.dTsea, upw = km.upw;
+    for (let j = 0; j < n; j++) msat[j] = esat(tc[j]) * 0.1;
+    let maxSp = 0.5;
+    // V3.3.1 (SPEC 4.4): moisture rides the lower-tropospheric (≈ 850 hPa) flow, which surface friction and massif
+    // blocking slow far less than the surface wind: transport wind W_t = W_m + 0.6·(W_G + W_mon − W_m) (W_G: the
+    // unblocked regional wind). The displayed / surface wind D.wind stays W_m.
+    for (let j = 0; j < n; j++) { ut[j] = u[j] + TB * (G.u[j] + G.mu[j] - u[j]); vt[j] = v[j] + TB * (G.v[j] + G.mv[j] - v[j]); }
+    for (let j = 0; j < n; j++) maxSp = Math.max(maxSp, hyp2(ut[j], vt[j]));
+    const dt = 0.9 / maxSp;
+    // V3.3.4 (SPEC 4.4): east-coast moistening E ∈ [0, 1] of the subtropical descent: an "east" coast (sea to the
+    // east within ≈ R_E = 250 km, from the x-gradient of the wide land fraction) with a warm current offshore
+    // (sea-normalised ΔT_sea ≥ 0.2 °C) or a summer sea→land monsoon; continental interiors and west coasts keep E = 0
+    for (let j = 0; j < n; j++) { absS[j] = landM[j] ? 0 : dTsea[j]; }
+    const wS = blur(absS, W, H, RE, 2);
+    // V3.4.2a (SPEC 11): latitude and the hemisphere-signed season of each padded row, once per row (not per cell)
+    for (let y = 0; y < H; y++) bhR[y] = bm * sHemi(latR[y]);
+    for (let y = 0; y < H; y++) {
+      const onY = smooth(0.15, 0.6, bhR[y]);
+      for (let j = y * W; j < (y + 1) * W; j++) {
+        const warm = smooth(0.2, 1.8, wSea[j] > 0.03 ? wS[j] / wSea[j] : 0), on = onY * smooth(0.3, 1.5, hyp2(G.mu[j], G.mv[j]));
+        eastE[j] = eastN[j] * Math.max(0.4, warm, on); // (0.4: the moist western flank of the subtropical high on any east coast)
+      }
+    }
+    for (let y = 0; y < H; y++) {
+      const bh = bhR[y], latY = latR[y];
+      for (let x = 0; x < W; x++) {
+        const j = y * W + x, uu = ut[j], vv = vt[j];
+        // V3.3.4 (SPEC 4.4): belts relative to the thermal equator of this column; subtropical descent drying
+        // D_sub = max(smoothstep(19, 24, |Δφ|)·smoothstep(35, 30, |Δφ|)·clamp(−w_merid / 0.8, 0, 1),
+        //             westN·smoothstep(13, 18, |Δφ|)·smoothstep(36, 31, |Δφ|)) × (1 − 0.75·E)
+        // (the second term: the eastern flank of the subtropical high over a west coast — equatorward flow along
+        //  the cold, upwelling side — keeps the drying 6° closer to the thermal equator: no summer monsoon there)
+        const pe = Math.abs(latY - itz[x]);
+        const dsub = Math.max(smooth(19, 24, pe) * smooth(35, 30, pe) * clamp(-wmr[j] / 0.8, 0, 1), westN[j] * smooth(13, 18, pe) * smooth(36, 31, pe)) * (1 - 0.75 * eastE[j]);
+        const belt = 1 - 0.84 * dsub + 0.55 * smooth(38, 46, pe) * smooth(66, 56, pe) * (1 - 0.4 * bh) + 1.3 * smooth(15, 6, pe);
+        const bx = x - uu * dt, by = y - vv * dt;
+        if (bx < 0 || by < 0 || bx > W - 1.001 || by > H - 1.001) {
+          bi0[j] = -1;
+          const e = clamp(Math.round(by), 0, H - 1) * W + clamp(Math.round(bx), 0, W - 1);
+          bin[j] = msat[e] * (landM[e] ? 0.55 : 0.8);
+        } else {
+          const x0 = bx | 0, y0 = by | 0;
+          bi0[j] = y0 * W + x0; bfx[j] = bx - x0; bfy[j] = by - y0;
+        }
+        const kmS = hyp2(uu, vv) * dt * ck;
+        const lift = uu * hsx[j] + vv * hsy[j]; // V3.3.1: W·∇H_s (was the 1-cell slope dzx)
+        const stab = clamp(1 + 0.09 * dTx[j], 0.45, 1.3); // air over cold water is stable
+        let kb = 0.0042 * belt * (1 + 0.6 * clamp(low[j], -1, 1)) * stab;
+        if (lift < 0) kb *= Math.max(0.22, 1 + lift * 4); // descending air → rain shadow
+        // V3.3.1 (SPEC 4.4): the unconditional background / land-friction condensation over land is cut to 45 %;
+        // forced ascent (windward slopes, ×1.4) and convergence ascent (k_c·(−∇·W) / p95(W·∇H_s)) carry the rain
+        if (landM[j]) kb *= 0.45;
+        cKb[j] = kb * kmS;
+        // V3.3.4: subsidence opposes forced / convergence ascent (× 1 − 0.85·D_sub)
+        const asc = (LK * Math.max(0, lift) + 0.03 * clamp((kcv * cnv[j]) / pL, 0, 2)) * (1 - 0.85 * dsub);
+        // the trade inversion of the subtropical high caps the warm-air convection as well (× 1 − 0.75·D_sub)
+        cKo[j] = (asc + (0.006 * smooth(20, 28, tc[j]) * stab * (1 - 0.75 * dsub) + 0.004 * geoC[j]) * (lift < 0 ? 0.3 : 1)) * kmS;
+        cEv[j] = !landM[j] ? (kmS / (kmS + 25)) * clamp(1 + 0.07 * dTsea[j], 0.55, 1.45) : -(kmS / (kmS + 90));
+        cEt[j] = (!landM[j] ? 0.85 : 0.7 * (1 - 0.6 * dsub)) * msat[j];
+        msE[j] = msat[j] * (1 + 0.8 * dsub); // V3.3.4: subsiding air is warmed adiabatically → effective saturation × (1 + 0.8·D_sub) // V3.3.4: warm dry subsiding air → less recycling over land
+      }
+    }
+    let M = MA, M2 = MB;
+    for (let j = 0; j < n; j++) { M[j] = msat[j] * 0.6; Pacc[j] = RH[j] = 0; }
+    const rate = 1 / (dt * kmD);
+    // V3.4.2a (SPEC 4.6): convergence stop — every CONV_EVERY steps the largest change of M since the previous check
+    // is measured; below CONV_TOL the column field is stationary, so only the AVG recording steps are still run
+    let stop = STEPS, conv = false;
+    MS.set(M);
+    for (let s = 0; s < stop; s++) {
+      const rec = s >= stop - AVG;
+      for (let j = 0; j < n; j++) {
+        const i0 = bi0[j];
+        let mm;
+        if (i0 < 0) mm = bin[j];
+        else {
+          const fx = bfx[j], a = M[i0] + (M[i0 + 1] - M[i0]) * fx, b = M[i0 + W] + (M[i0 + W + 1] - M[i0 + W]) * fx;
+          mm = a + (b - a) * bfy[j];
+        }
+        const ev = cEv[j], tg = cEt[j];
+        if (ev > 0) mm += (tg - mm) * ev;
+        else if (mm < tg) mm -= (tg - mm) * ev;
+        const ms = msE[j], rh = mm / ms;
+        const t = clamp((rh - 0.2) / 0.6, 0, 1), sr = t * t * (3 - 2 * t);
+        const x2 = cKb[j] * sr + cKo[j] * (0.35 + 0.65 * sr);
+        let rem = mm * (x2 / (1 + x2));
+        if (mm - rem > ms) rem += (mm - rem - ms) * 0.6;
+        if (rem > CAPR * mm) rem = CAPR * mm; // V3.3.1: ≤ 10 % of the column's vapour per advection step
+        M2[j] = mm - rem;
+        if (rec) { Pacc[j] += rem * rate; RH[j] += rh / AVG; }
+      }
+      const t = M; M = M2; M2 = t;
+      if (!conv && (s + 1) % CONV_EVERY === 0 && s + 1 + AVG < stop) {
+        let dmax = 0;
+        for (let j = 0; j < n; j++) { const d = M[j] - MS[j]; if (d > dmax) dmax = d; else if (-d > dmax) dmax = -d; MS[j] = M[j]; }
+        if (dmax < CONV_TOL) { conv = true; stop = s + 1 + AVG; }
+      }
+    }
+    // V3.3.1: the smoothing is a normalised convolution within land and within sea separately, so the heavy rain over
+    // warm sea is no longer smeared 2 coarse cells (≈ 6 base cells) inland as a coastal band
+    for (let j = 0; j < n; j++) absS[j] = landM[j] ? Pacc[j] : 0;
+    const bL = blur(absS, W, H, 1, 2);
+    for (let j = 0; j < n; j++) absS[j] = landM[j] ? 0 : Pacc[j];
+    const bS = blur(absS, W, H, 1, 2);
+    // land-only extension (sea cells take the normalised land value): base land cells interpolate this one, so the
+    // bicubic upsampling does not pull the sea rain onto the shore either
+    for (let j = 0; j < n; j++) absS[j] = landM[j] ? (bW[j] > 1e-4 ? bL[j] / bW[j] : Pacc[j]) : bW[j] > 0.02 ? bL[j] / bW[j] : Pacc[j]; // (no land nearby: tiny islets keep the local value)
+    for (let j = 0; j < n; j++) Pacc[j] = landM[j] ? absS[j] : bWS[j] > 1e-4 ? bS[j] / bWS[j] : Pacc[j];
+    const Pd = cropP(Pacc, K), PdL = cropP(absS, K);
+    // advection fog: warm moist air over cold (upwelled) water in the warm season, and the coast just inland
+    for (let j = 0; j < n; j++) fog[j] = smooth(-2.2, -4.6, dTx[j]) * (0.45 + 0.55 * smooth(0.05, 0.4, upw[j])) * smooth(0.6, 0.9, RH[j]) * (landM[j] ? Math.exp(-coastKm[j] / 25) : 1) * smooth(6, 16, tc[j]);
+    const fogC = cropP(blur(fog, W, H, 1, 1), K);
+    const CAL = 2600 / AVG / 3; // mm per month
+    const Pb = new Float32Array(N), uC = wu, vC = wv;
+    for (let y = 0; y < GH; y++)
+      for (let x = 0; x < GW; x++) {
+        const fx = (x + 0.5) / CF - 0.5, fy = (y + 0.5) / CF - 0.5, i = y * GW + x;
+        const p = up(Hb[i] > 0 ? PdL : Pd, x, y) * CAL;
+        const wu = samp(uC, CW, CH, fx, fy), wv = samp(vC, CW, CH, fx, fy);
+        const dl = (wu * GX[i] + wv * GY[i]) * kz - (wu * samp(dzxC, CW, CH, fx, fy) + wv * samp(dzyC, CW, CH, fx, fy));
+        Pb[i] = Math.max(0, p) * clamp(1 + dl * 1.6, 0.45, 2.2);
+      }
+
+    return { wu, wv, wW, fog: fogC, Pb };
+  }
   // Holdridge: PET (mm/yr) = 58.93 × biotemperature; per month a twelfth of it
   const petM = (T) => (58.93 * clamp(T, 0, 30)) / 12;
 
@@ -4837,15 +4876,15 @@
     D.Uat = (x, y) => { const h = U0.at(x, y); return h > 0 ? h * hs : h; };
   }
   // L2 大気・海洋: wide padded domain → wind, currents, heat budget, moisture & precipitation, fog
-  function L2_atmosOcean(D, opt, mark) {
+  function* L2_atmosOcean(D, opt, mark) {
     const P = buildPad(D);
     globalWind(D, P);
     mark('L2 global wind');
-    currents(D, P);
+    yield* currents(D, P);
     mark('L2 currents');
     monthlyT(D, opt);
     mark('L2 heat');
-    windAndRain(D, P);
+    yield* windAndRain(D, P);
     mark('L2 wind+rain');
   }
   // L3 水文・地形形成: drainage, landforms, lakes (z_lake), rivers; then the lapse-rate refresh and volcanic fields
@@ -4941,12 +4980,24 @@
   }
 
   /* ======================= public: full generation (seed-fixed layers L0–L4, L5 reserved) ======================= */
+  // V3.4.2b (SPEC 11.1): the pipeline is a generator. At the two 12-month sections of L2 it yields a request
+  // { kind, K, KM } (shared inputs, per-month inputs) and resumes with the 12 month results in month order. The sync
+  // driver (generate) runs the kernels inline; the generation worker (map_worker.js) splits the months over a pool
+  // of sub-workers. Either way every month is the same pure function of the same inputs → bit-identical output.
+  const KERNELS = { cur: curMonth, rain: rainMonth };
+  function runMonths(req, months) { return months.map((m) => KERNELS[req.kind](req.K, req.KM[m], m)); }
   function generate(seed, opt) {
+    const g = generateSteps(seed, opt);
+    let r = g.next();
+    while (!r.done) r = g.next(runMonths(r.value, r.value.KM.map((_, m) => m)));
+    return r.value;
+  }
+  function* generateSteps(seed, opt) {
     const t0 = performance.now(), tm = {};
     const mark = (k) => { tm[k] = Math.round(performance.now() - t0); };
     const D = L0_space(seed, opt);
     L1_crust(D, opt, mark);
-    L2_atmosOcean(D, opt, mark);
+    yield* L2_atmosOcean(D, opt, mark);
     L3_hydro(D, opt, mark);
     L4_surface(D, mark);
     placeNames(D);
@@ -5366,5 +5417,5 @@
     return A;
   }
 
-  Lab.MapSim = { GW, GH, N, CF, CW, CH, NC: CN, ZU, ZTOP, STRIDE, MONTHS, ANNUAL, MJP, MSEASON, B, BIOMES, pftAt, BT, BT_JP, WT, TTYPE_JP, TTYPES, SOIL_JP, PFT_JP, ROCK_JP, VEG_JP, LMAP, L0_space, generate, toContract, detail, detailGen, appearance, windAt, windHiAt, circAt, currentAt, samp, cubic, slopeDeg, petM, latAt, latAtXY, sHemi, corF, betaOf, blur };
+  Lab.MapSim = { GW, GH, N, CF, CW, CH, NC: CN, ZU, ZTOP, STRIDE, MONTHS, ANNUAL, MJP, MSEASON, B, BIOMES, pftAt, BT, BT_JP, WT, TTYPE_JP, TTYPES, SOIL_JP, PFT_JP, ROCK_JP, VEG_JP, LMAP, L0_space, generate, generateSteps, runMonths, KERNELS, toContract, detail, detailGen, appearance, windAt, windHiAt, circAt, currentAt, samp, cubic, slopeDeg, petM, latAt, latAtXY, sHemi, corF, betaOf, blur };
 })();

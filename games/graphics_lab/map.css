@@ -245,3 +245,6 @@ body:has(.mp-root:not([style*='none'])) { background: #0b1117; }
 .mp-root[data-mode='phone'] .mp-chk { min-height: 46px; padding: 5px 6px; column-gap: 5px; }
 .mp-root[data-mode='phone'] .mp-chk small { font-size: 9px; letter-spacing: -0.02em; }
 .mp-root[data-mode='phone'] .mp-chkall { min-height: 44px; }
+/* V3.4.2b: progressive bake — stage-2 (full resolution) indicator */
+.mp-hq { position: fixed; z-index: 6; pointer-events: none; opacity: 0; transition: opacity 0.25s; font: 10px/1 ui-monospace, 'SF Mono', Menlo, Consolas, monospace; letter-spacing: 0.14em; color: rgba(233, 246, 251, 0.78); background: rgba(5, 8, 12, 0.42); padding: 4px 7px; border-radius: 5px; }
+.mp-hq.on { opacity: 1; }
