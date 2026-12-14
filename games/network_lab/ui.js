@@ -106,9 +106,9 @@
     const sel = UI.sel === d;
     let s = `<g class="dev t-${d.type}${sel ? ' sel' : ''}${UI.wireFrom === d ? ' wiring' : ''}" data-dev="${d.id}" transform="translate(${d.x},${d.y})">`;
     s += `<rect class="box" x="${-BW / 2}" y="${-BH / 2}" width="${BW}" height="${BH}" rx="10"/>`;
-    s += `<g transform="translate(${-BW / 2 + 22},0)">${icon(d.type)}</g>`;
-    s += `<text class="nm" x="${-BW / 2 + 42}" y="-3">${esc(d.name)}</text>`;
-    s += `<text class="ty" x="${-BW / 2 + 42}" y="14">${esc(d.label)}</text>`;
+    s += `<g transform="translate(${-BW / 2 + 25},1) scale(0.64)">${NLART.art(NLART.kindOf(d), NL.powerInfo(d).on)}</g>`;
+    s += `<text class="nm" x="${-BW / 2 + 49}" y="-3">${esc(d.name)}</text>`;
+    s += `<text class="ty" x="${-BW / 2 + 49}" y="13">${esc(d.label.length > 9 ? d.label.slice(0, 9) + '…' : d.label)}</text>`;
     if (d.fixed) s += `<text class="lock" x="${BW / 2 - 12}" y="-10">🔒</text>`;
     if (d.type === 'switch') {
       const n = d.ports.length, gap = n > 8 ? 11 : 12, x0 = -((n - 1) * gap) / 2;
@@ -328,7 +328,10 @@
     const html = NL.inv.map((e) => {
       const it = NL.ITEMS[e.item];
       const on = (UI.placing === e.key) || (UI.mode === 'wire' && UI.cable === e.key);
-      return `<button class="icard c-${it.cat}${on ? ' on' : ''}${e.n <= 0 ? ' empty' : ''}" data-inv="${e.key}" title="${esc(it.label)}"><span class="ict">${CAT_N[it.cat]}</span><b>${esc(e.preset && e.preset.name ? e.preset.name : it.short)}</b><span class="icn">×${e.n}</span></button>`;
+      const art = it.cat === 'dev' ? NLART.icon(e.item === 'poesw' ? 'poesw' : NLART.kindOf({ type: it.type, item: e.item }), 36)
+        : it.cat === 'mod' ? `<svg viewBox="0 0 36 28" width="36" height="28"><rect x="4" y="8" width="28" height="12" rx="2" fill="#e9eef5" stroke="#7b8aa0"/><rect x="24" y="10" width="7" height="8" fill="${e.item === 'sfp-sx' ? '#e8710a' : '#c9a000'}"/></svg>`
+          : `<svg viewBox="0 0 36 28" width="36" height="28"><path d="M4 20 C12 4 24 24 32 8" stroke="${e.item === 'utp' ? '#2f80d1' : e.item === 'mmf' ? '#e8710a' : '#c9a000'}" stroke-width="3.5" fill="none"/><rect x="1" y="17" width="7" height="6" fill="#7b8aa0"/><rect x="28" y="5" width="7" height="6" fill="#7b8aa0"/></svg>`;
+      return `<button class="icard c-${it.cat}${on ? ' on' : ''}${e.n <= 0 ? ' empty' : ''}" data-inv="${e.key}" title="${esc(it.label)}"><span class="iart">${art}</span><span class="ict">${CAT_N[it.cat]}</span><b>${esc(e.preset && e.preset.name ? e.preset.name : it.short)}</b><span class="icn">×${e.n}</span></button>`;
     }).join('');
     if (box.dataset.h !== html) { box.innerHTML = html; box.dataset.h = html; }
   }
@@ -465,7 +468,7 @@
     if (UI.selLink) { p.innerHTML = linkPane(UI.selLink); return; }
     if (!d) { p.innerHTML = '<p class="empty">キャンバス上の機器かケーブルをタップすると、ここに設定と状態が表示されます。</p>'; return; }
     const k = NL.TYPES[d.type].cls;
-    let s = `<div class="dh"><div class="dic"><svg viewBox="-16 -16 32 32">${icon(d.type)}</svg></div><div><input class="nmi" data-f="name" value="${esc(d.name)}"><div class="sub">${esc(d.label)} ・ ${esc((NL.placeOf(d) || {}).name || '')}${d.fixed ? ' ・ 🔒 事業者の設備' : ''}</div></div></div>`;
+    let s = `<div class="dh"><div class="dic">${NLART.icon(NLART.kindOf(d), 56)}</div><div><input class="nmi" data-f="name" value="${esc(d.name)}"><div class="sub">${esc(d.label)} ・ ${esc((NL.placeOf(d) || {}).name || '')}${d.fixed ? ' ・ 🔒 事業者の設備' : ''}</div></div></div>`;
     const itm = d.item && NL.ITEMS[d.item];
     if (itm) s += `<p class="note">仕様：${esc(itm.spec)}</p>`;
     if (k === 'host') s += hostPane(d);
