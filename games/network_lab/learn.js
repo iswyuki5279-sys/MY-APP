@@ -107,6 +107,8 @@
     if (m === 'dict') renderDict();
     if (m === 'drill') renderDrill();
     if (m === 'practice') renderPractice();
+    if (m !== 'report') learn.onclick = null;
+    if (m === 'report') renderReport();
     window.scrollTo(0, 0);
   }
   NLL.setMode = setMode;
@@ -181,7 +183,7 @@
     const done = L.filter((l) => store.les3[l.id]).length;
     learn.innerHTML = `<div class="lwrap"><h2>基礎ドリル（カリキュラム）</h2>
       <p class="dimt">ネットワークを知らなくても大丈夫です。各レッスンは「図を見て操作 → 操作課題 → 確認問題」の順に進みます。前のレッスンを終えると次が開きます。進み具合 ${done} ／ ${L.length}</p>
-      <div class="btns"><button id="review" ${wrongN ? '' : 'disabled'}>復習（間違えた問題 ${wrongN} 問）</button><button data-go="practice">練習問題へ</button></div>
+      <div class="btns"><button id="review" ${wrongN ? '' : 'disabled'}>復習（間違えた問題 ${wrongN} 問）</button><button data-go="practice">練習問題へ</button><button data-go="report">📝 教材レビューレポート（${window.NLREV ? NLREV.count() : 0} 件）</button></div>
       <div class="curr">${CH.map((c) => {
         const ids = c.ids.map(LI);
         const ths = TH.filter((t) => c.ids.includes(t.lesson));
@@ -200,6 +202,49 @@
   function findQ(qid) {
     for (const l of L) for (const q of l.quiz) if (q.id === qid) return q;
     return null;
+  }
+
+  // ---------- 教材レビュー（review.js）----------
+  const pl = (t) => (window.NLREV ? NLREV.plain(typeof t === 'function' ? '' : t) : '');
+  const rvBar = (item) => (window.NLREV ? NLREV.bar(item) : '');
+  function lesOfQ(qid) { for (let i = 0; i < L.length; i++) { const n = L[i].quiz.findIndex((q) => q.id === qid); if (n >= 0) return { i, n }; } return { i: -1, n: 0 }; }
+  function sceneItem(l, i, si) {
+    const sc = l.scenes[si];
+    const a = sc.act || {};
+    const how = a.k === 'choose' ? `選択：${pl(a.q)}（${a.opts.map(pl).join('／')}・正解 ${pl(a.opts[a.ans])}）` : a.k === 'toggle' ? `切り替え：${a.opts.map(pl).join('／')}` : a.prompt && typeof a.prompt === 'string' ? `操作：${pl(a.prompt)}` : '';
+    return { id: `L:${l.id}:s${si + 1}`, kind: 'scene', lesson: l.id, li: i, lessonTitle: l.title, n: si + 1, title: sc.t, text: pl(sc.cap), extra: how };
+  }
+  function taskItem(l, i) {
+    return { id: `L:${l.id}:task`, kind: 'task', lesson: l.id, li: i, lessonTitle: l.title, n: 0, title: pl(l.task.title), text: l.task.subs.map((t, j) => `${j + 1}) ${pl(t)}`).join(' ') };
+  }
+  function quizItem(q) {
+    const w = lesOfQ(q.id), l = L[w.i] || { id: '', title: '' };
+    const list = q.type === 'tf' ? ['○', '×'] : q.opts.map(pl);
+    const right = q.type === 'order' ? q.opts.map(pl).join(' → ') : list[q.ans];
+    let result = '';
+    if (P && P.answered) {
+      const mine = q.type === 'order' ? P.ord.picked.map((k) => pl(q.opts[k])).join(' → ') : list[P.pick];
+      result = `${P.ok ? '正解' : '不正解'}（選んだもの：${mine}）`;
+    }
+    return { id: `Q:${q.id}`, kind: 'quiz', lesson: l.id, li: w.i, lessonTitle: l.title, n: w.n + 1, title: '', text: pl(q.q),
+      extra: `${q.type === 'order' ? '並べ替え' : q.type === 'tf' ? '○×' : '選択肢：' + list.join('／')}・正解：${right}・解説：${pl(q.exp)}`, result };
+  }
+  function practiceItem(th, q, answered, pick) {
+    const qt = pl(q.q); let h = 0; for (const c of qt) h = (h * 31 + c.charCodeAt(0)) >>> 0;
+    return { id: `P:${th.id}:${h.toString(36)}`, kind: 'practice', lesson: th.id, li: -1, lessonTitle: th.t, n: 0, title: '', text: qt,
+      extra: `選択肢：${q.opts.join('／')}・正解：${q.opts[q.ans]}・解説：${pl(q.exp)}`, result: answered ? `${pick === q.ans ? '正解' : '不正解'}（選んだもの：${q.opts[pick]}）` : '' };
+  }
+  function renderReport() {
+    NLREV.renderReport(learn, { back: () => setMode('drill'), open: openItem });
+  }
+  function openItem(r) {
+    const i = LI(r.lesson);
+    if (i < 0) { setMode('drill'); return; }
+    setMode('drill'); play(i);
+    if (r.kind === 'scene') { P.si = Math.min(r.n, P.l.scenes.length) - 1; for (let k = 0; k < P.si; k++) P.sdone[k] = true; }
+    if (r.kind === 'task') { P.sdone = P.sdone.map(() => true); P.phase = 'task'; }
+    if (r.kind === 'quiz') { P.sdone = P.sdone.map(() => true); P.subs = P.subs.map(() => true); P.phase = 'quiz'; P.qi = Math.max(0, r.n - 1); }
+    renderPlayer();
   }
 
   // ---------- レッスンの進行：図解 → 操作 → 確認問題 → 結果 ----------
@@ -230,13 +275,13 @@
       const sc = l.scenes[P.si];
       body = `<div class="card"><div class="cn">図解 ${P.si + 1} ／ ${l.scenes.length}</div><h3>${esc(sc.t)}</h3><div id="sbox"></div>
         <div class="dots">${l.scenes.map((_, k) => `<i class="${k === P.si ? 'on' : P.sdone[k] ? 'done' : ''}"></i>`).join('')}</div>
-        <div class="btns nav">${P.si ? '<button data-p="prev">← 前へ</button>' : '<span></span>'}<button class="pri" data-p="next" ${P.sdone[P.si] ? '' : 'disabled'}>${P.si < l.scenes.length - 1 ? '次へ →' : '操作課題へ →'}</button></div></div>`;
+        <div class="btns nav">${P.si ? '<button data-p="prev">← 前へ</button>' : '<span></span>'}<button class="pri" data-p="next" ${P.sdone[P.si] ? '' : 'disabled'}>${P.si < l.scenes.length - 1 ? '次へ →' : '操作課題へ →'}</button></div>${rvBar(sceneItem(l, P.i, P.si))}</div>`;
     } else if (P.phase === 'task') {
       const nxt = P.subs.indexOf(false);
       body = `<div class="card task"><h3>操作課題：${rich(l.task.title, { collect: true })}</h3>
         <ul class="goals">${l.task.subs.map((t, j) => `<li class="${P.subs[j] ? 'done' : ''}${j === nxt ? ' next' : ''}"><span class="ck">${P.subs[j] ? '✓' : ''}</span><span>${rich(t, { collect: true })}${j === nxt ? ' <em class="nx">← 次にやること</em>' : ''}</span></li>`).join('')}</ul>
         <div id="wbox" class="wbox"></div>
-        <div class="btns nav"><button data-p="back">← 図解に戻る</button><button class="pri" data-p="toquiz" ${nxt === -1 ? '' : 'disabled'}>確認問題へ →</button></div></div>`;
+        <div class="btns nav"><button data-p="back">← 図解に戻る</button><button class="pri" data-p="toquiz" ${nxt === -1 ? '' : 'disabled'}>確認問題へ →</button></div>${rvBar(taskItem(l, P.i))}</div>`;
     } else if (P.phase === 'quiz') {
       body = quizHtml();
     } else {
@@ -305,7 +350,7 @@
     }
     const fb = P.answered ? `<div class="fb ${P.ok ? 'ok' : 'ng'}"><b>${P.ok ? '⭕ 正解' : '❌ 不正解'}</b>${q.type === 'order' && !P.ok ? `<p>正しい順：${q.opts.map((t, n) => `${n + 1}. ${esc(t)}`).join(' → ')}</p>` : ''}<p>${rich(q.exp, { collect: true })}</p></div>
       <div class="btns nav"><span></span><button class="pri" data-p="qnext">${P.qi < P.quiz.length - 1 ? '次の問題 →' : '結果を見る →'}</button></div>` : '';
-    return `<div class="card quiz"><div class="cn">確認問題 ${P.qi + 1} ／ ${P.quiz.length}</div><h3>${rich(q.q, { collect: true })}</h3>${opts}${fb}</div>`;
+    return `<div class="card quiz"><div class="cn">確認問題 ${P.qi + 1} ／ ${P.quiz.length}</div><h3>${rich(q.q, { collect: true })}</h3>${opts}${fb}${rvBar(quizItem(q))}</div>`;
   }
   function shuffle(a) {
     const r = a.slice();
@@ -343,10 +388,14 @@
       <div class="pstat"><span>今回 <b>${PR.sessOk}</b> ／ ${PR.sess} 問</span><span>連続正解 <b>${s.streak}</b></span><span>最高連続 <b>${s.best}</b></span><span>通算 ${s.ok} ／ ${s.n}</span></div>
       <div class="card"><div class="qbig">${q.q}</div>
       <div class="qopts" style="margin-top:10px">${q.opts.map((o, k) => { let c = ''; if (PR.answered) { if (k === q.ans) c = 'right'; else if (k === PR.pick) c = 'wrong'; } return `<button data-pa="${k}" class="${c}" ${PR.answered ? 'disabled' : ''}>${esc(o)}</button>`; }).join('')}</div>
-      ${PR.answered ? `<div class="fb ${PR.pick === q.ans ? 'ok' : 'ng'}"><b>${PR.pick === q.ans ? '⭕ 正解' : '❌ 不正解'}</b><p>${esc(q.exp)}</p></div><div class="btns nav"><button data-pp="lesson">レッスンを見直す</button><button class="pri" data-pp="next">次の問題 →</button></div>` : ''}</div></div>`;
+      ${PR.answered ? `<div class="fb ${PR.pick === q.ans ? 'ok' : 'ng'}"><b>${PR.pick === q.ans ? '⭕ 正解' : '❌ 不正解'}</b><p>${esc(q.exp)}</p></div><div class="btns nav"><button data-pp="lesson">レッスンを見直す</button><button class="pri" data-pp="next">次の問題 →</button></div>` : ''}${rvBar(practiceItem(th, q, PR.answered, PR.pick))}</div></div>`;
   }
 
+  learn.addEventListener('change', (e) => { if (window.NLREV) NLREV.input(e); });
+  learn.addEventListener('input', (e) => { if (window.NLREV) NLREV.input(e); });
   learn.addEventListener('click', (e) => {
+    if (mode === 'report') return;
+    if (window.NLREV && NLREV.click(e)) return;
     const b = e.target.closest('button, [data-th], [data-sim], [data-go]');
     if (!b) return;
     if (b.dataset.sim) { goSim(b.dataset.sim); return; }
@@ -388,7 +437,7 @@
   try {
     const sp = new URLSearchParams(location.search);
     const m = sp.get('mode');
-    if (m === 'drill' || m === 'dict' || m === 'practice') setMode(m);
+    if (m === 'drill' || m === 'dict' || m === 'practice' || m === 'report') setMode(m);
     const ls = sp.get('lesson');
     if (ls != null) { const i = isNaN(+ls) ? LI(ls) : +ls; if (L[i]) { setMode('drill'); play(i); } }
     const pt = sp.get('practice');
