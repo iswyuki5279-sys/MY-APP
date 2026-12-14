@@ -14,19 +14,19 @@
   NL.ZONE_X = 840; // これより右がクラウド／インターネット側
 
   // 1ホップの伝送演出時間（シミュレーション ms）
-  const HOP = { lan: 650, fiber: 520, wan: 1300 };
+  const HOP = { utp: 650, mmf: 520, smf: 520, carrier: 1300, dc: 520 };
   // タイマー。RFC 3927 §9 の定数はそのまま、DHCP の待ち時間だけシミュレータ用に短縮。
   const T = {
-    ARP_TIMEOUT: 4000,
-    PING_TIMEOUT: 15000,
+    ARP_TIMEOUT: 6000,
+    PING_TIMEOUT: 30000,
     DHCP_TRY: [0, 3000, 6000],
     DHCP_GIVEUP: 9000,
     DHCP_RETRY_BG: 30000,
     PROBE_WAIT: 1000, PROBE_NUM: 3, PROBE_MIN: 1000, PROBE_MAX: 2000,
     ANNOUNCE_WAIT: 2000, ANNOUNCE_NUM: 2, ANNOUNCE_INTERVAL: 2000,
     MAX_CONFLICTS: 10, RATE_LIMIT_INTERVAL: 60000,
-    SNTP_POLL: 64000, // RFC 4330: 1分未満の間隔で送らない
-    SNTP_TIMEOUT: 15000,
+    SNTP_POLL: 64000, // 2^6 秒。RFC 5905 の MINPOLL は 2^4=16 秒、RFC 4330 は 15 秒未満を禁止
+    SNTP_TIMEOUT: 30000,
     STATUS_INTERVAL: 30000,
   };
   NL.T = T;
@@ -96,6 +96,8 @@
   NL.reset = function (seed) {
     S.t = 0; S.q = []; S.flights = []; S.fx = []; S.log = []; S.flags = {};
     S.devs = []; S.links = []; S.rng = mulberry(seed || 12345); S.T0 = Date.now(); S.ver++;
+    NL.inv = []; NL.places = []; NL.dists = {};
+    for (const k in nameCount) delete nameCount[k];
   };
   NL.now = () => S.T0 + S.t;
 
@@ -162,13 +164,17 @@
     for (let i = 0; i < 5; i++) b.push(Math.floor(S.rng() * 256));
     return b.map((x) => pad(x.toString(16))).join(':');
   }
-  const eph = () => 49152 + Math.floor(S.rng() * 16384); // RFC 6335 動的ポート範囲
+  const eph = () => 49152 + Math.floor(S.rng() * 16384); // ダイナミック／プライベートポート番号（RFC 6335・JPNIC）
 
   // ---------- 機器の種類 ----------
   const TYPES = (NL.TYPES = {
     laptop: { label: 'キッティング用ノートPC', cls: 'host' },
     pc: { label: 'PC', cls: 'host' },
     camera: { label: 'ネットワークカメラ', cls: 'host', auto: true, watch: true },
+    ptz: { label: 'PTZネットワークカメラ', cls: 'host', auto: true, watch: true },
+    injector: { label: 'PoEインジェクタ', cls: 'rep' },
+    mc: { label: 'PoE対応メディアコンバータ', cls: 'rep' },
+    onu: { label: 'ONU（回線終端装置）', cls: 'rep' },
     controller: { label: '制御コントローラ', cls: 'host', auto: true, watch: true },
     server: { label: 'オンプレサーバ', cls: 'host' },
     sntp: { label: 'SNTPサーバ', cls: 'host' },
@@ -183,15 +189,147 @@
   };
   const SVC_BY = {
     camera: { 'tcp/80': 'open', 'tcp/443': 'open', 'tcp/554': 'open' },
+    ptz: { 'tcp/80': 'open', 'tcp/443': 'open', 'tcp/554': 'open' },
     controller: { 'tcp/22': 'open', 'tcp/502': 'open' },
     sntp: { 'udp/123': 'open' },
     mgmt: { 'tcp/443': 'open', 'tcp/22': 'open' },
     server: { 'tcp/22': 'open', 'tcp/443': 'open' },
   };
 
+  // ---------- 物理部材（SPEC §3.1.1） ----------
+  const RJ = (n, pse) => ({ name: n, kind: 'rj45', pse: pse || null });
+  const SF = (n) => ({ name: n, kind: 'sfp' });
+  NL.ITEMS = {
+    laptop: { type: 'laptop', cat: 'dev', label: 'キッティング用ノートPC', short: 'ノートPC', power: 'battery', spec: 'RJ45×1 ／ バッテリー駆動 ／ 初期設定は DHCP' },
+    camera: { type: 'camera', cat: 'dev', label: '固定ネットワークカメラ', short: '固定カメラ', power: 'poe', pd: 'af', spec: 'RJ45×1 ／ PoE 受電専用 IEEE 802.3af（12.95 W 以下）' },
+    ptz: { type: 'ptz', cat: 'dev', label: 'PTZネットワークカメラ', short: 'PTZカメラ', power: 'poe', pd: 'at', spec: 'RJ45×1 ／ PoE 受電専用 IEEE 802.3at（25.5 W 以下）。旋回・ズームのモーターがあるため 802.3af では電力が足りない' },
+    controller: { type: 'controller', cat: 'dev', label: '制御コントローラ', short: 'コントローラ', power: 'ac', spec: 'RJ45×1 ／ AC 電源' },
+    sntp: { type: 'sntp', cat: 'dev', label: 'SNTPサーバ（GPS受信機付き）', short: 'SNTPサーバ', power: 'ac', spec: 'RJ45×1 ／ AC 電源 ／ GPS から時刻を得る Stratum 1' },
+    switch: { type: 'switch', cat: 'dev', label: 'L2スイッチ（PoE非対応）', short: 'L2スイッチ', power: 'ac', ports: [1, 2, 3, 4, 5, 6, 7, 8].map((i) => RJ('P' + i)), spec: 'RJ45×8 ／ PoE 給電なし ／ AC 電源' },
+    poesw: { type: 'switch', cat: 'dev', label: 'PoE対応L2スイッチ', short: 'PoEスイッチ', power: 'ac', ports: [1, 2, 3, 4, 5, 6, 7, 8].map((i) => RJ('P' + i, 'at')).concat([SF('S1'), SF('S2')]), spec: 'RJ45×8（PoE+ IEEE 802.3at 給電）＋ SFP スロット×2 ／ AC 電源' },
+    injector: { type: 'injector', cat: 'dev', label: 'PoEインジェクタ', short: 'インジェクタ', power: 'ac', ports: [RJ('IN'), RJ('OUT', 'af')], spec: 'IN（データのみ）→ OUT（データ＋PoE 給電 IEEE 802.3af）／ AC 電源。フレームはそのまま中継する' },
+    mc: { type: 'mc', cat: 'dev', label: 'PoE対応メディアコンバータ', short: 'メディアコンバータ', power: 'ac', ports: [SF('SFP'), RJ('LAN', 'at')], spec: 'SFP スロット×1 ⇔ RJ45×1（PoE+ IEEE 802.3at 給電）／ AC 電源。光と LAN の信号を変換して中継する' },
+    router: { type: 'router', cat: 'dev', label: '拠点ルータ', short: 'ルータ', power: 'ac', spec: 'LAN（RJ45）／ WAN（RJ45）／ AC 電源' },
+    onu: { type: 'onu', cat: 'dev', label: 'ONU（回線終端装置）', short: 'ONU', power: 'ac', ports: [RJ('LAN'), { name: '回線', kind: 'pon' }], spec: '通信事業者の設備。光回線と LAN をつなぐ' },
+    'sfp-sx': { cat: 'mod', mod: 'sx', label: 'SFPモジュール 1000BASE-SX', short: 'SFP-SX', spec: '波長 850 nm ／ マルチモード光ファイバー用（最大 550 m）' },
+    'sfp-lx': { cat: 'mod', mod: 'lx', label: 'SFPモジュール 1000BASE-LX', short: 'SFP-LX', spec: '波長 1310 nm ／ シングルモード光ファイバー用（最大 5 km）' },
+    utp: { cat: 'cable', label: 'LANケーブル（Cat6 UTP）', short: 'LANケーブル', spec: 'RJ45 ⇔ RJ45 ／ 最大 100 m（IEEE 802.3）／ PoE の電力も通る' },
+    mmf: { cat: 'cable', label: '光ファイバー（マルチモード 50/125 µm）', short: '光ファイバーMM', spec: 'SFP ⇔ SFP ／ 1000BASE-SX と組み合わせて最大 550 m' },
+    smf: { cat: 'cable', label: '光ファイバー（シングルモード 9/125 µm）', short: '光ファイバーSM', spec: 'SFP ⇔ SFP ／ 1000BASE-LX と組み合わせて最大 5 km' },
+  };
+  NL.CABLE = {
+    utp: { label: 'LANケーブル', port: 'rj45', max: 100 },
+    mmf: { label: 'マルチモード光ファイバー', port: 'sfp', mod: 'sx', max: 550 },
+    smf: { label: 'シングルモード光ファイバー', port: 'sfp', mod: 'lx', max: 5000 },
+    carrier: { label: '通信事業者の光回線', port: 'pon' },
+    dc: { label: 'データセンター内の配線', port: 'rj45' },
+  };
+  const PORTK = { rj45: 'RJ45（LAN）ポート', sfp: 'SFP（光）スロット', pon: '光回線ポート' };
+  const MODN = { sx: '1000BASE-SX（850 nm）', lx: '1000BASE-LX（1310 nm）' };
+  NL.MODN = MODN;
+
+  // 設置場所と距離（SPEC §3.1.2）
+  NL.places = [];
+  NL.dists = {};
+  NL.placeAt = function (x, y) {
+    let best = null, bd = Infinity;
+    for (const p of NL.places) {
+      if (x >= p.x && x <= p.x + p.w && y >= p.y && y <= p.y + p.h) return p;
+      const cx = p.x + p.w / 2, cy = p.y + p.h / 2, d = Math.hypot(x - cx, y - cy);
+      if (d < bd) { bd = d; best = p; }
+    }
+    return best;
+  };
+  NL.placeOf = (d) => (d.fixedPlace ? NL.places.find((p) => p.id === d.fixedPlace) : NL.placeAt(d.x, d.y)) || null;
+  NL.distance = function (a, b) {
+    const pa = NL.placeOf(a), pb = NL.placeOf(b);
+    if (!pa || !pb || pa === pb) return 2;
+    return NL.dists[pa.id + '|' + pb.id] || NL.dists[pb.id + '|' + pa.id] || 2;
+  };
+
+  // ケーブル・モジュール・距離の判定（SPEC §3.1.3）。問題なければ null
+  NL.linkCheck = function (l) {
+    if (l.fixed) return null;
+    const C = NL.CABLE[l.kind];
+    const pa = l.a.dev.ports[l.a.port], pb = l.b.dev.ports[l.b.port];
+    for (const [d, p] of [[l.a.dev, pa], [l.b.dev, pb]]) {
+      if (p.kind !== C.port) return `${C.label}は${PORTK[C.port]}にしか挿せません（${d.name} の ${p.name} は${PORTK[p.kind]}）`;
+    }
+    if (C.mod) {
+      if (!pa.sfp || !pb.sfp) return `光ファイバーの両端に SFP モジュールが必要です（${!pa.sfp ? l.a.dev.name + ' の ' + pa.name : l.b.dev.name + ' の ' + pb.name} が空）`;
+      if (pa.sfp !== pb.sfp) return `両端の SFP モジュールの種類が違います（${MODN[pa.sfp]} と ${MODN[pb.sfp]}）。波長が合わないため通信できません`;
+      if (pa.sfp !== C.mod) return C.mod === 'sx' ? 'マルチモード光ファイバーには 1000BASE-SX モジュールを組み合わせます（このシミュレータでは LX はシングルモード専用として扱います）' : 'シングルモード光ファイバーには 1000BASE-LX モジュールを組み合わせます（1000BASE-SX はマルチモード用）';
+    }
+    const dist = NL.distance(l.a.dev, l.b.dev);
+    if (C.max && dist > C.max) return `配線距離 ${dist} m が${C.label}の最大 ${C.max} m を超えるため届きません`;
+    return null;
+  };
+  // 電源と PoE（SPEC §3.1.4）
+  NL.powerInfo = function (d) {
+    if (d.power !== 'poe') return { on: true, src: d.power === 'battery' ? 'バッテリー' : 'AC 電源' };
+    const l = d.ports[0] && d.ports[0].link;
+    if (!l || !l.plugged) return { on: false, why: 'LANケーブルがつながっていないため、PoE の電力を受け取れません' };
+    const peer = l.a.dev === d ? l.b : l.a;
+    const pp = peer.dev.ports[peer.port];
+    if (l.kind !== 'utp') return { on: false, why: 'PoE は LAN ケーブルでしか送れません' };
+    if (!pp.pse) return { on: false, why: `${peer.dev.name} の ${pp.name} は PoE 給電に対応していません（この機器は PoE 受電専用）` };
+    if (!pp.admin) return { on: false, why: `給電側のポート（${peer.dev.name} ${pp.name}）が無効化されています` };
+    if (peer.dev.power === 'poe') return { on: false, why: '給電側の機器に電源がありません' };
+    if (NL.linkCheck(l)) return { on: false, why: NL.linkCheck(l) };
+    if (d.pd === 'at' && pp.pse === 'af') return { on: false, why: `電力不足: この機器は IEEE 802.3at（受電側 最大 25.5 W）が必要ですが、${peer.dev.name} は 802.3af（受電側 12.95 W まで）です` };
+    return { on: true, src: `${peer.dev.name}（${pp.name}）から PoE 給電（IEEE 802.3${pp.pse}）` };
+  };
+  const powered = (d) => NL.powerInfo(d).on;
+
+  // ---------- インベントリ（SPEC §3.1） ----------
+  NL.inv = [];
+  NL.invGet = (key) => NL.inv.find((e) => e.key === key);
+  NL.invTake = function (key) { const e = NL.invGet(key); if (!e || e.n <= 0) return null; e.n--; S.ver++; return e; };
+  NL.invGive = function (key) { const e = NL.invGet(key); if (e) { e.n++; S.ver++; } };
+  const nameCount = {};
+  NL.autoName = function (item) {
+    const base = NL.ITEMS[item].short;
+    nameCount[base] = (nameCount[base] || 0) + 1;
+    const used = new Set(S.devs.map((d) => d.name));
+    let n = nameCount[base], nm = base + n;
+    while (used.has(nm)) nm = base + ++n;
+    nameCount[base] = n;
+    return nm;
+  };
+  NL.placeItem = function (key, x, y) {
+    const e = NL.invGet(key);
+    if (!e || e.n <= 0) return { err: '在庫がありません' };
+    const it = NL.ITEMS[e.item];
+    if (it.cat !== 'dev') return { err: 'この部材は機器ではありません' };
+    const pl = NL.placeAt(x, y);
+    if (!pl || pl.cloud) return { err: 'クラウド側（通信事業者・クラウド事業者の設備）には設置できません。オンプレの設置場所をタップしてください' };
+    NL.invTake(key);
+    const o = Object.assign({ name: NL.autoName(e.item) }, JSON.parse(JSON.stringify(e.preset || {})), { x: Math.round(x), y: Math.round(y), item: e.item });
+    const d = NL.add(it.type, o);
+    d.invKey = key;
+    NL.log(d, 'ok', `インベントリから「${it.label}」を取り出し、${pl.name}に設置`);
+    return d;
+  };
+  NL.setSfp = function (d, pi, mod) {
+    const p = d.ports[pi];
+    if (p.kind !== 'sfp') return { err: 'SFP スロットではありません' };
+    if (p.sfp === mod) return {};
+    if (mod) {
+      const key = 'sfp-' + mod;
+      if (!NL.invTake(key)) return { err: `${NL.ITEMS[key].label} の在庫がありません` };
+    }
+    if (p.sfp) NL.invGive('sfp-' + p.sfp);
+    p.sfp = mod || null;
+    NL.log(d, 'info', mod ? `${p.name} に ${NL.ITEMS['sfp-' + mod].label} を挿しました` : `${p.name} の SFP モジュールを抜きました`);
+    NL.refreshLinks();
+    return {};
+  };
+
   // ---------- リンク ----------
   function linkUp(l) {
-    return !!l && l.plugged && l.a.dev.ports[l.a.port].admin && l.b.dev.ports[l.b.port].admin;
+    if (!l || !l.plugged || !l.a.dev.ports[l.a.port].admin || !l.b.dev.ports[l.b.port].admin) return false;
+    if (NL.linkCheck(l)) return false;
+    return powered(l.a.dev) && powered(l.b.dev);
   }
   NL.linkUp = linkUp;
   NL.refreshLinks = function () {
@@ -204,13 +342,39 @@
     }
     S.ver++;
   };
-  NL.connect = function (a, b, kind = 'lan', plugged = true, pa, pb) {
+  function pickPort(d, kind, peer) {
+    const C = NL.CABLE[kind];
+    const free = d.ports.map((p, i) => ({ p, i })).filter((x) => !x.p.link && x.p.kind === C.port);
+    if (!free.length) return -1;
+    if (d.type === 'router') {
+      const wantWan = !!peer && (peer.type === 'onu' || peer.type === 'cloudgw');
+      const f = free.find((x) => (x.p.name === 'WAN') === wantWan);
+      return f ? f.i : -1;
+    }
+    if (d.type === 'injector') {
+      const wantOut = !!peer && peer.power === 'poe';
+      const f = free.find((x) => (x.p.name === 'OUT') === wantOut);
+      return f ? f.i : free[0].i;
+    }
+    if (peer && peer.power === 'poe') { const f = free.find((x) => x.p.pse); if (f) return f.i; }
+    if (peer && peer.power !== 'poe') { const f = free.find((x) => !x.p.pse); if (f && d.type !== 'switch') return f.i; }
+    return free[0].i;
+  }
+  // opt: { inv: ケーブルの在庫キー, fixed: 事業者設備の固定配線, pa/pb: ポート番号の指定 }
+  NL.connect = function (a, b, kind = 'utp', plugged = true, pa, pb, opt = {}) {
     if (a === b) return { err: '同じ機器どうしは接続できません' };
-    const ia = pa != null ? pa : a.freePort();
-    const ib = pb != null ? pb : b.freePort();
-    if (ia < 0) return { err: `${a.name} に空きポートがありません` };
-    if (ib < 0) return { err: `${b.name} に空きポートがありません` };
-    const l = { id: 'l' + ++seq, a: { dev: a, port: ia }, b: { dev: b, port: ib }, kind, plugged: false, was: false };
+    const C = NL.CABLE[kind];
+    const ia = pa != null ? pa : pickPort(a, kind, b);
+    const ib = pb != null ? pb : pickPort(b, kind, a);
+    if (ia < 0) return { err: `${a.name} に、${C.label}を挿せる空きの${PORTK[C.port]}がありません` };
+    if (ib < 0) return { err: `${b.name} に、${C.label}を挿せる空きの${PORTK[C.port]}がありません` };
+    const l = { id: 'l' + ++seq, a: { dev: a, port: ia }, b: { dev: b, port: ib }, kind, plugged: false, was: false, fixed: !!opt.fixed };
+    const err = NL.linkCheck(l);
+    if (err && !opt.force) return { err };
+    if (opt.inv) {
+      if (!NL.invTake(opt.inv)) return { err: `${NL.ITEMS[opt.inv].label} の在庫がありません` };
+      l.inv = opt.inv;
+    }
     a.ports[ia].link = l;
     b.ports[ib].link = l;
     S.links.push(l);
@@ -220,7 +384,7 @@
   };
   NL.setPlug = function (l, v) {
     l.plugged = v;
-    const k = { lan: 'LANケーブル', fiber: '光ファイバー', wan: 'WAN回線' }[l.kind];
+    const k = NL.CABLE[l.kind].label;
     NL.log(null, v ? 'ok' : 'err', `${k}（${l.a.dev.name} ${l.a.dev.ports[l.a.port].name} ⇔ ${l.b.dev.name} ${l.b.dev.ports[l.b.port].name}）を${v ? '接続' : '抜線'}`);
     NL.refreshLinks();
   };
@@ -229,14 +393,19 @@
     l.a.dev.ports[l.a.port].link = null;
     l.b.dev.ports[l.b.port].link = null;
     S.links = S.links.filter((x) => x !== l);
-    S.ver++;
+    if (l.inv) NL.invGive(l.inv);
+    NL.refreshLinks();
   };
   NL.setAdmin = function (dev, pi, v) { dev.ports[pi].admin = v; NL.refreshLinks(); };
   NL.removeDev = function (d) {
-    for (const p of d.ports) if (p.link) NL.unlink(p.link);
+    for (const p of d.ports) {
+      if (p.link) NL.unlink(p.link);
+      if (p.sfp) { NL.invGive('sfp-' + p.sfp); p.sfp = null; }
+    }
     d.removed = true;
     S.devs = S.devs.filter((x) => x !== d);
-    S.ver++;
+    if (d.invKey) NL.invGive(d.invKey);
+    NL.refreshLinks();
   };
   NL.byId = (id) => S.devs.find((d) => d.id === id);
   NL.byMac = function (mac) {
@@ -363,8 +532,15 @@
       this.ports = [];
       this.gens = {};
       this.mac = null;
+      const it = o.item ? NL.ITEMS[o.item] : null;
+      this.item = o.item || null;
+      this.label = (it && it.label) || TYPES[type].label;
+      this.power = o.power || (it && it.power) || 'ac';
+      this.pd = o.pd || (it && it.pd) || null;
+      this.fixed = !!o.fixed;
+      this.fixedPlace = o.place || null;
     }
-    addPort(name) { this.ports.push({ name, link: null, admin: true }); }
+    addPort(name, o = {}) { this.ports.push({ name, link: null, admin: true, kind: o.kind || 'rj45', pse: o.pse || null, sfp: o.sfp || null }); }
     timer(sub, dt, fn) {
       const g = this.gens[sub] || 0;
       return NL.at(dt, () => { if ((this.gens[sub] || 0) === g && !this.removed) fn(); });
@@ -404,16 +580,19 @@
       } else {
         NL.log(this, 'err', 'リンクダウン（LED 消灯）: このポートからはフレームが一切流れません');
         ['addr', 'dhcp', 'sntp', 'status'].forEach((s) => this.bump(s));
-        this.arp.clear(); this.pend.clear();
+        this.arp.clear(); this.pend.clear(); this.cancelOps();
         if (this.cfg.mode === 'dhcp') { this.ip = 0; this.prefix = 0; this.gw = 0; this.src = null; }
-        this.phase = 'down';
+        this.phase = powered(this) ? 'down' : 'off';
+        if (this.phase === 'off') NL.log(this, 'err', `電源が入っていません: ${NL.powerInfo(this).why}`);
       }
     }
+    cancelOps() { for (const o of this.ops.values()) o.tm.dead = true; this.ops.clear(); }
     startAddr() {
+      this.cancelOps(); // アドレスが変わると、応答待ちの要求は意味を失う
       ['addr', 'dhcp', 'sntp', 'status'].forEach((s) => this.bump(s));
       this.arp.clear(); this.pend.clear(); this.dhcpOpt = {}; this.dhcp = null;
       if (!this.up) {
-        this.phase = 'down';
+        this.phase = powered(this) ? 'down' : 'off';
         if (this.cfg.mode === 'dhcp') { this.ip = 0; this.src = null; }
         return;
       }
@@ -496,6 +675,7 @@
         this.dhcp.st = 'bound';
         this.bump('addr');
         const wasLL = this.src === 'linklocal';
+        this.cancelOps();
         this.ip = d.yiaddr; this.prefix = d.prefix; this.gw = d.router || 0;
         this.dhcpOpt = { sntp: d.ntp || 0 };
         this.src = 'dhcp'; this.phase = 'ok';
@@ -637,7 +817,7 @@
       if (dst == null || !(port > 0 && port < 65536)) { NL.log(this, 'err', '宛先IP またはポート番号が不正です'); return; }
       const sp = eph();
       const P = proto.toUpperCase();
-      NL.log(this, 'info', `ポート疎通テスト: ${P} ${n2ip(dst)}:${port}（送信元ポート ${sp} は動的ポート範囲 49152〜65535 から選択）`);
+      NL.log(this, 'info', `ポート疎通テスト: ${P} ${n2ip(dst)}:${port}（送信元ポート ${sp} はダイナミック／プライベートポート番号 49152〜65535 から選択）`);
       const done = (ok, res) => {
         NL.log(this, ok ? 'ok' : 'err', `ポート疎通テスト ${P} ${n2ip(dst)}:${port} → ${res}`);
         NL.fx(this, ok ? 'ok' : 'err', `${P} ${port} ${ok ? 'OPEN' : 'NG'}`);
@@ -828,7 +1008,7 @@
     applyCfg(c) {
       Object.assign(this.cfg, c);
       if (this.up) this.startAddr();
-      else { this.ip = 0; this.src = null; this.phase = 'down'; S.ver++; }
+      else { this.ip = 0; this.src = null; this.phase = powered(this) ? 'down' : 'off'; S.ver++; }
     }
     skew() {
       const m = (3 + S.rng() * 12) * 60000 * (S.rng() < 0.5 ? -1 : 1);
@@ -841,7 +1021,8 @@
   class Switch extends Dev {
     constructor(type, o) {
       super(type, o);
-      for (let i = 1; i <= (o.ports || 8); i++) this.addPort('P' + i);
+      const defs = (o.item && NL.ITEMS[o.item].ports) || o.portsDef || Array.from({ length: o.ports || 8 }, (_, i) => ({ name: 'P' + (i + 1) }));
+      defs.forEach((p) => this.addPort(p.name, p));
       this.mac = genMac();
       this.mt = new Map();
       this.flash = {};
@@ -882,7 +1063,7 @@
       super(type, o);
       const names = o.ifnames || (type === 'cloudgw' ? ['WAN', 'DC'] : ['LAN', 'WAN']);
       this.ifs = names.map((n, i) => {
-        this.addPort(n);
+        this.addPort(n, { kind: type === 'cloudgw' && n === 'WAN' ? 'pon' : 'rj45' });
         const c = (o.ifs || [])[i] || {};
         return { name: n, pi: i, mac: genMac(), cfgIp: c.ip || '', cfgMask: c.mask || '255.255.255.0', nat: c.nat || '', ip: 0, prefix: 0, arp: new Map(), pend: new Map() };
       });
@@ -1090,9 +1271,24 @@
     }
   }
 
+  // ---------- L1 中継器（PoEインジェクタ・メディアコンバータ・ONU） ----------
+  class Repeater extends Dev {
+    constructor(type, o) {
+      super(type, o);
+      const defs = (o.item && NL.ITEMS[o.item].ports) || NL.ITEMS[type].ports;
+      defs.forEach((p) => this.addPort(p.name, p));
+    }
+    onLink(pi, up) { NL.log(this, 'l2', `${this.ports[pi].name} ${up ? 'リンクアップ' : 'リンクダウン'}`); }
+    recv(pi, f) {
+      const out = this.ports.findIndex((p, i) => i !== pi);
+      if (out < 0 || !this.portUp(out)) { NL.log(this, 'err', `${this.ports[out].name} 側がリンクダウンのため中継できません`); return; }
+      NL.tx(this, out, f); // L1 の中継器は中身を見ずにそのまま送り出す
+    }
+  }
+
   NL.add = function (type, o = {}) {
     const k = TYPES[type].cls;
-    const d = k === 'host' ? new Host(type, o) : k === 'switch' ? new Switch(type, o) : new Router(type, o);
+    const d = k === 'host' ? new Host(type, o) : k === 'switch' ? new Switch(type, o) : k === 'rep' ? new Repeater(type, o) : new Router(type, o);
     if (o.clock === '1970') d.clockOff = new Date(1970, 0, 1, 0, 0, 0).getTime() - NL.now();
     else if (typeof o.skew === 'number') d.clockOff = o.skew;
     S.devs.push(d);
@@ -1109,6 +1305,7 @@
   NL.clockState = function (h) {
     const off = h.clockOff, a = Math.abs(off);
     if (h.type === 'sntp') return { cls: 'ok', tag: `基準 Stratum ${h.stratum}` };
+    if (!NL.powerInfo(h).on) return { cls: 'plain', tag: '電源なし' };
     if (NL.isSynced(h)) return { cls: 'ok', tag: '✓ 同期済' };
     if (a >= 86400000 * 300) return { cls: 'err', tag: '✕ 時刻未同期' };
     if (a >= 1000) return { cls: 'warn', tag: `⚠ ${NL.fmtSpan(off)}${off > 0 ? '進み' : '遅れ'}` };

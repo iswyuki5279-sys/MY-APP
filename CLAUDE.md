@@ -28,3 +28,7 @@
 - `SIMULATION_RULES_v1.md`（第10版）と `SIMULATION_SPEC_V2_archive.md`（V2 系）、および Git 履歴上の旧版コードはアーカイブ。参照・引用しない。
 - 更新履歴は `games/graphics_lab/CHANGELOG.md`、地形の一覧と実装状況は `games/graphics_lab/LANDFORM_CATALOG.md`。
 - **以後のすべてのバージョンアップ（V3.3 以降）では、コミット前に必ず `games/graphics_lab/CHANGELOG.md` の先頭（新しい版が上の時系列順）へ変更概要を追記する。** 地形を追加・先送りしたときは `LANDFORM_CATALOG.md` のステータスも同じコミットで更新する。
+
+## 02 NETWORK LAB（games/network_lab）の仕様書
+- 正本仕様書は `games/network_lab/SPEC.md`。`net.js`・`scenarios.js`・`ui.js`・`glossary.js`・`lessons.js`・`learn.js` の改修は必ずこれに従い、変更した値・挙動・教材文は同じコミットで仕様書へ反映する（改訂履歴 §7 にも追記）。
+- 学習教材のため正確さを最優先する。数値・用語・挙動は SPEC.md §1 の一次資料（RFC・IEEE・JPNIC）で確認できたものだけを使い、簡略化した点は §1.1 と画面に明記する。

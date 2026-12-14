@@ -10,8 +10,9 @@
 <header id="bar">
   <a class="back" href="../../index.html" title="メニューへ戻る">← MENU</a>
   <div class="brand">NETWORK <b>LAB</b></div>
-  <select id="scn" aria-label="学習シナリオ"></select>
-  <div class="ctrl">
+  <nav id="modes"><button data-m="sim" class="on">シミュレータ</button><button data-m="drill">基礎ドリル</button><button data-m="dict">用語辞典</button></nav>
+  <select id="scn" aria-label="学習シナリオ" class="simonly"></select>
+  <div class="ctrl simonly">
     <button id="play">⏸ 一時停止</button>
     <select id="speed" aria-label="再生速度">
       <option value="0.5">0.5×</option>
@@ -24,17 +25,14 @@
 </header>
 <div id="main">
   <section id="stageWrap">
+    <div id="invWrap">
+      <div class="invh"><b>インベントリ</b><span id="invInfo" class="dimt"></span></div>
+      <div id="inv"></div>
+    </div>
     <div id="tools">
       <button data-mode="select" class="on">選択・移動</button>
-      <button data-mode="wire">配線</button>
-      <select id="cable" aria-label="ケーブルの種類">
-        <option value="lan">LANケーブル</option>
-        <option value="fiber">光ファイバー</option>
-        <option value="wan">WAN回線</option>
-      </select>
-      <select id="addDev" aria-label="機器を追加"></select>
-      <button data-mode="del">削除</button>
-      <span id="toolHint">機器をタップで選択・ドラッグで移動。破線ケーブルをタップで接続</span>
+      <button data-mode="del">取り外す</button>
+      <span id="toolHint"></span>
     </div>
     <div id="scroller">
     <svg id="stage" viewBox="0 0 1280 760" preserveAspectRatio="xMidYMid meet">
@@ -59,9 +57,14 @@
     <div id="pane-pkt" class="pane"></div>
   </aside>
 </div>
+<div id="learn" hidden></div>
+<div id="termPop" hidden></div>
 <div id="toast"></div>
+<script src="./glossary.js"></script>
 <script src="./net.js"></script>
 <script src="./scenarios.js"></script>
 <script src="./ui.js"></script>
+<script src="./lessons.js"></script>
+<script src="./learn.js"></script>
 </body>
 </html>
