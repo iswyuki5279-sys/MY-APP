@@ -625,3 +625,4 @@ button.big { width: 100%; padding: 14px; font-size: 15px; border-radius: 14px; t
 #zoomBar button:disabled { opacity: 0.4; }
 @media (max-width: 900px) { #zoomBar { position: sticky; float: right; right: 8px; bottom: calc(env(safe-area-inset-bottom, 0px) + 100px); margin-top: -44px; } }
 .cable.k-coax .wire { stroke: #6b4f2a; stroke-width: 4; } .cable.k-coax.up .wire { stroke: #8a5a1f; }
+.cable.k-dcw .wire { stroke: #c0392b; stroke-width: 2.2; stroke-dasharray: 2 4; } .cable.k-dcw.up .wire { stroke: #d9534f; }

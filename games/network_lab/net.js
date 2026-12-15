@@ -181,6 +181,7 @@
     nvr: { label: 'ネットワーク録画機（NVR）', cls: 'host', auto: true, watch: true },
     // アナログの機器（SPEC §3.10。方式・距離は架空のカタログ）
     acam: { label: 'アナログカメラ', cls: 'analog' },
+    psu: { label: 'DC電源ユニット', cls: 'analog' },
     dvr: { label: 'DVR（アナログ録画機）', cls: 'host', auto: true, watch: true },
     encoder: { label: 'ビデオエンコーダ', cls: 'host', auto: true, watch: true },
     server: { label: 'オンプレサーバ', cls: 'host' },
@@ -217,9 +218,12 @@
     dome: { type: 'camera', cat: 'dev', label: 'ドーム型ネットワークカメラ', short: 'ドームカメラ', art: 'dome', power: 'poe', pd: 'af', br: 4, use: '屋内の天井に付ける。目立ちにくく、向きがわかりにくい', spec: '屋内・天井用 ／ 録画時の平均ビットレート 4 Mbps（例）／ RJ45×1 ／ PoE 受電 IEEE 802.3af' },
     bullet: { type: 'camera', cat: 'dev', label: 'バレット型ネットワークカメラ（赤外線付き）', short: 'バレットカメラ', art: 'bullet', power: 'poe', pd: 'at', br: 5, use: '屋外の壁やポールに付ける。赤外線で夜も撮れる（防水）', spec: '屋外用・赤外線照明付き ／ 録画時の平均ビットレート 5 Mbps（例）／ RJ45×1 ／ PoE 受電 IEEE 802.3at（PoE+。赤外線とヒーターのため）' },
     fisheye: { type: 'camera', cat: 'dev', label: '全方位（魚眼）ネットワークカメラ', short: '全方位カメラ', art: 'fisheye', power: 'poe', pd: 'af', br: 8, use: '屋内の天井から、部屋全体を 1 台で見渡す', spec: '屋内・天井用・360 度 ／ 録画時の平均ビットレート 8 Mbps（例。高画素のため多い）／ RJ45×1 ／ PoE 受電 IEEE 802.3af' },
-    acam: { type: 'acam', cat: 'dev', label: 'アナログカメラ（HD-A 方式・架空）', short: 'アナログカメラ', art: 'acam', power: 'ac', use: '既設の古い方式。同軸ケーブルで映像を送る', spec: '映像出力 BNC×1（同軸ケーブル）／ AC アダプタ（12 V）で給電 ／ HD-A 方式は架空の規格 ／ ネットワークにはつながらない（IP アドレスがない）' },
-    dvr4: { type: 'dvr', cat: 'dev', label: 'DVR-4（アナログ録画機・4ch・2 TB）', short: 'DVR-4', power: 'ac', bnc: 4, ch: 4, tb: 2, spec: 'BNC 入力×4（HD-A 方式・架空）／ RJ45×1（設定・時刻同期用）／ AC 電源 ／ アナログカメラを同軸ケーブルでつないで録画する' },
-    encoder: { type: 'encoder', cat: 'dev', label: 'ビデオエンコーダ（HD-A → IP・架空）', short: 'エンコーダ', power: 'poe', pd: 'af', bnc: 1, br: 4, spec: 'BNC 入力×1（HD-A 方式・架空）→ RJ45×1 ／ PoE 受電 IEEE 802.3af ／ アナログの映像を IP で配信（RTSP・TCP 554。平均 4 Mbps の例）。録画機からはネットワークカメラと同じに見える' },
+    acam: { type: 'acam', cat: 'dev', label: 'アナログカメラ（DC 12 V 別配線・架空）', short: 'アナログ(DC)', art: 'acam', power: 'dc', ports: [{ name: 'VIDEO', kind: 'bnc' }, { name: 'DC IN', kind: 'dc' }], use: '既設の古い方式。映像は同軸、電源は別の DC 電源ケーブル', spec: '映像出力 BNC×1（同軸ケーブル）／ 電源 DC 12 V（DC 電源ユニットから電源ケーブルで別に引く）／ HD-A 方式は架空の規格 ／ ネットワークにはつながらない（IP アドレスがない）' },
+    acamp: { type: 'acam', cat: 'dev', label: 'アナログカメラ（同軸給電 PoC・架空）', short: 'アナログ(PoC)', art: 'acam', power: 'poc', ports: [{ name: 'VIDEO', kind: 'bnc' }], use: '既設の古い方式。同軸ケーブル 1 本で映像と電源を送る（PoC）', spec: '映像出力 BNC×1（同軸ケーブル）／ 電源は同軸ケーブルで受け取る（PoC：Power over Coax。同軸 300 m まで・架空）／ PoC で給電できる録画機・変換器につなぐ ／ ネットワークにはつながらない' },
+    psu: { type: 'psu', cat: 'dev', label: 'DC 電源ユニット（12 V・4 回路・架空）', short: 'DC電源', art: 'psu', power: 'ac', ports: [1, 2, 3, 4].map((k) => ({ name: 'DC' + k, kind: 'dc' })), spec: 'AC 電源 → DC 12 V 出力×4 ／ アナログカメラ（別配線）に DC 電源ケーブルで給電する（100 m まで・架空）' },
+    dvr4: { type: 'dvr', cat: 'dev', label: 'DVR-4（アナログ録画機・4ch・2 TB）', short: 'DVR-4', power: 'ac', bnc: 4, poc: true, ch: 4, tb: 2, spec: 'BNC 入力×4（HD-A 方式・架空。同軸給電 PoC 対応）／ RJ45×1（設定・時刻同期用）／ AC 電源 ／ アナログカメラを同軸ケーブルでつないで録画する' },
+    encoder: { type: 'encoder', cat: 'dev', label: 'ビデオエンコーダ（HD-A → IP・架空。PoC 給電なし）', short: 'エンコーダ', power: 'poe', pd: 'af', bnc: 1, br: 4, spec: 'BNC 入力×1（HD-A 方式・架空。カメラへの同軸給電 PoC はできない）→ RJ45×1 ／ PoE 受電 IEEE 802.3af ／ アナログの映像を IP で配信（RTSP・TCP 554。平均 4 Mbps の例）。録画機からはネットワークカメラと同じに見える' },
+    encoderp: { type: 'encoder', cat: 'dev', label: 'ビデオエンコーダ PoC 給電対応（HD-A → IP・架空）', short: 'エンコーダ(PoC)', art: 'encoder', power: 'poe', pd: 'at', bnc: 1, poc: true, br: 4, spec: 'BNC 入力×1（HD-A 方式・架空。同軸でカメラへ給電できる PoC 対応）→ RJ45×1 ／ PoE 受電 IEEE 802.3at（PoE+。カメラへ送る電力の分）／ アナログの映像を IP で配信（RTSP・TCP 554。平均 4 Mbps の例）' },
     controller: { type: 'controller', cat: 'dev', label: '制御コントローラ', short: 'コントローラ', power: 'ac', spec: 'RJ45×1 ／ AC 電源' },
     nvr4: { type: 'nvr', cat: 'dev', label: 'ネットワーク録画機 NVR-4（4ch・2 TB）', short: 'NVR-4', power: 'ac', ch: 4, tb: 2, price: 1, spec: 'RJ45×1 ／ AC 電源 ／ 録画できるカメラ 4 台まで ／ HDD 2 TB ／ カメラの映像を RTSP（TCP 554）で受け取る' },
     nvr8: { type: 'nvr', cat: 'dev', label: 'ネットワーク録画機 NVR-8（8ch・4 TB）', short: 'NVR-8', power: 'ac', ch: 8, tb: 4, price: 2, spec: 'RJ45×1 ／ AC 電源 ／ 録画できるカメラ 8 台まで ／ HDD 4 TB ／ カメラの映像を RTSP（TCP 554）で受け取る' },
@@ -227,6 +231,7 @@
     nvr16: { type: 'nvr', cat: 'dev', label: 'ネットワーク録画機 NVR-16（16ch・12 TB）', short: 'NVR-16', power: 'ac', ch: 16, tb: 12, price: 4, spec: 'RJ45×1 ／ AC 電源 ／ 録画できるカメラ 16 台まで ／ HDD 12 TB ／ カメラの映像を RTSP（TCP 554）で受け取る' },
     sntp: { type: 'sntp', cat: 'dev', label: 'SNTPサーバ（GPS受信機付き）', short: 'SNTPサーバ', power: 'ac', spec: 'RJ45×1 ／ AC 電源 ／ GPS から時刻を得る Stratum 1' },
     switch: { type: 'switch', cat: 'dev', label: 'L2スイッチ（PoE非対応）', short: 'L2スイッチ', power: 'ac', ports: [1, 2, 3, 4, 5, 6, 7, 8].map((i) => RJ('P' + i)), spec: 'RJ45×8 ／ PoE 給電なし ／ AC 電源' },
+    coresw: { type: 'switch', cat: 'dev', label: 'コアスイッチ（L2・SFP×4）', short: 'コアスイッチ', power: 'ac', ports: [1, 2, 3, 4, 5, 6, 7, 8].map((i) => RJ('P' + i)).concat([SF('S1'), SF('S2'), SF('S3'), SF('S4')]), spec: 'RJ45×8 ＋ SFP スロット×4 ／ PoE 給電なし ／ AC 電源。各階のスイッチをまとめる幹線用' },
     poesw: { type: 'switch', cat: 'dev', label: 'PoE対応L2スイッチ', short: 'PoEスイッチ', power: 'ac', ports: [1, 2, 3, 4, 5, 6, 7, 8].map((i) => RJ('P' + i, 'at')).concat([SF('S1'), SF('S2')]), spec: 'RJ45×8（PoE+ IEEE 802.3at 給電）＋ SFP スロット×2 ／ AC 電源' },
     injector: { type: 'injector', cat: 'dev', label: 'PoEインジェクタ', short: 'インジェクタ', power: 'ac', ports: [RJ('IN'), RJ('OUT', 'af')], spec: 'IN（データのみ）→ OUT（データ＋PoE 給電 IEEE 802.3af）／ AC 電源。フレームはそのまま中継する' },
     mc: { type: 'mc', cat: 'dev', label: 'PoE対応メディアコンバータ', short: 'メディアコンバータ', power: 'ac', ports: [SF('SFP'), RJ('LAN', 'at')], spec: 'SFP スロット×1 ⇔ RJ45×1（PoE+ IEEE 802.3at 給電）／ AC 電源。光と LAN の信号を変換して中継する' },
@@ -236,6 +241,7 @@
     'sfp-lx': { cat: 'mod', mod: 'lx', label: 'SFPモジュール 1000BASE-LX', short: 'SFP-LX', spec: '波長 1310 nm ／ シングルモード光ファイバー用（最大 5 km）' },
     utp: { cat: 'cable', label: 'LANケーブル（Cat6 UTP）', short: 'LANケーブル', spec: 'RJ45 ⇔ RJ45 ／ 最大 100 m（IEEE 802.3）／ PoE の電力も通る' },
     mmf: { cat: 'cable', label: '光ファイバー（マルチモード 50/125 µm）', short: '光ファイバーMM', spec: 'SFP ⇔ SFP ／ 1000BASE-SX と組み合わせて最大 550 m' },
+    dcw: { cat: 'cable', label: 'DC 電源ケーブル（12 V・架空）', short: 'DC電源ケーブル', spec: 'DC 電源ユニット ⇔ アナログカメラ（別配線）の DC IN ／ 最大 100 m（架空）／ 映像・LAN は通らない' },
     coax: { cat: 'cable', label: '同軸ケーブル（HD-A 用・架空）', short: '同軸ケーブル', spec: 'BNC ⇔ BNC ／ アナログの映像を送る ／ HD-A 方式（架空）で最大 500 m ／ ネットワーク（LAN）にはつなげない' },
     smf: { cat: 'cable', label: '光ファイバー（シングルモード 9/125 µm）', short: '光ファイバーSM', spec: 'SFP ⇔ SFP ／ 1000BASE-LX と組み合わせて最大 5 km' },
   };
@@ -246,8 +252,10 @@
     carrier: { label: '通信事業者の光回線', port: 'pon' },
     dc: { label: 'データセンター内の配線', port: 'rj45' },
     coax: { label: '同軸ケーブル', port: 'bnc', max: 500 }, // 架空の HD-A 方式での最大距離（SPEC §1.1）
+    dcw: { label: 'DC電源ケーブル', port: 'dc', max: 100 }, // 架空（12 V の電圧降下を考えた目安）
   };
-  const PORTK = { rj45: 'RJ45（LAN）ポート', sfp: 'SFP（光）スロット', pon: '光回線ポート', bnc: 'BNC（映像）端子' };
+  NL.POC_MAX = 300; // 同軸給電（PoC）で届く距離（架空）
+  const PORTK = { rj45: 'RJ45（LAN）ポート', sfp: 'SFP（光）スロット', pon: '光回線ポート', bnc: 'BNC（映像）端子', dc: 'DC 電源端子' };
   const MODN = { sx: '1000BASE-SX（850 nm）', lx: '1000BASE-LX（1310 nm）' };
   NL.MODN = MODN;
 
@@ -289,6 +297,26 @@
   };
   // 電源と PoE（SPEC §3.1.4）
   NL.powerInfo = function (d) {
+    // アナログカメラ（架空の仕様。SPEC §3.10）：別配線の DC 12 V か、同軸給電（PoC）
+    if (d.power === 'dc') {
+      const pi = d.ports.findIndex((p) => p.kind === 'dc'); const l = pi >= 0 && d.ports[pi].link;
+      if (!l || !l.plugged) return { on: false, why: 'DC 電源ケーブルがつながっていません（このカメラは電源を別に引く方式）' };
+      const peer = l.a.dev === d ? l.b.dev : l.a.dev;
+      if (NL.linkCheck(l)) return { on: false, why: NL.linkCheck(l) };
+      if (peer.type !== 'psu') return { on: false, why: `${peer.name} からは DC 12 V を受け取れません` };
+      return { on: true, src: `${peer.name} から DC 12 V（別配線）` };
+    }
+    if (d.power === 'poc') {
+      const pi = d.ports.findIndex((p) => p.kind === 'bnc'); const l = pi >= 0 && d.ports[pi].link;
+      if (!l || !l.plugged) return { on: false, why: '同軸ケーブルがつながっていません（このカメラは同軸で電源を受け取る PoC 方式）' };
+      const pe = l.a.dev === d ? l.b : l.a, pp = pe.dev.ports[pe.port];
+      if (NL.linkCheck(l)) return { on: false, why: NL.linkCheck(l) };
+      if (pp.pse !== 'poc') return { on: false, why: `${pe.dev.name} の ${pp.name} は同軸給電（PoC）に対応していません` };
+      if (!NL.powerInfo(pe.dev).on) return { on: false, why: `給電側の ${pe.dev.name} に電源がありません` };
+      const dist = NL.distance(l.a.dev, l.b.dev);
+      if (dist > NL.POC_MAX) return { on: false, why: `同軸給電（PoC）は ${NL.POC_MAX} m までです（いまは ${dist} m・架空の仕様）` };
+      return { on: true, src: `${pe.dev.name}（${pp.name}）から同軸給電（PoC）` };
+    }
     if (d.power !== 'poe') return { on: true, src: d.power === 'battery' ? 'バッテリー' : 'AC 電源' };
     const l = d.ports[0] && d.ports[0].link;
     if (!l || !l.plugged) return { on: false, why: 'LANケーブルがつながっていないため、PoE の電力を受け取れません' };
@@ -587,7 +615,7 @@
       super(type, o);
       this.addPort('eth0');
       const itB = o.item && NL.ITEMS[o.item];
-      if (itB && itB.bnc) for (let i = 1; i <= itB.bnc; i++) this.addPort(itB.bnc > 1 ? 'CH' + i : 'VIDEO IN', { kind: 'bnc' });
+      if (itB && itB.bnc) for (let i = 1; i <= itB.bnc; i++) this.addPort(itB.bnc > 1 ? 'CH' + i : 'VIDEO IN', { kind: 'bnc', pse: itB.poc ? 'poc' : null });
       this.mac = genMac();
       this.pi = 0;
       this.cfg = Object.assign({ mode: 'dhcp', ip: '', mask: '255.255.255.0', gw: '', sntp: '', mgmt: '' }, o.cfg || {});
@@ -1384,8 +1412,8 @@
 
   // アナログカメラ：BNC から映像を出すだけ。ネットワークの機能はない（SPEC §3.10）
   class Analog extends Dev {
-    constructor(type, o) { super(type, o); this.addPort('VIDEO', { kind: 'bnc' }); }
-    onLink(pi, up) { NL.log(this, up ? 'ok' : 'err', `映像出力（同軸）${up ? 'を接続' : 'が外れた'}`); NL.analogSync(); }
+    constructor(type, o) { super(type, o); const defs = (o.item && NL.ITEMS[o.item] && NL.ITEMS[o.item].ports) || [{ name: 'VIDEO', kind: 'bnc' }]; defs.forEach((p) => this.addPort(p.name, p)); }
+    onLink(pi, up) { const p = this.ports[pi]; NL.log(this, up ? 'ok' : 'err', p.kind === 'dc' ? `電源（${p.name}）${up ? 'を接続' : 'が外れた'}` : `映像（同軸 ${p.name}）${up ? 'を接続' : 'が外れた'}`); NL.analogSync(); }
     recv() { /* 映像だけ。フレームは扱わない */ }
   }
   // BNC 端子に、電源の入ったアナログカメラが同軸でつながっているか

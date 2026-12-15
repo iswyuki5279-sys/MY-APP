@@ -178,7 +178,7 @@
     }
     if (l.kind !== 'utp' && l.kind !== 'dc') {
       const mx = (p[0] + q[0]) / 2, my = (p[1] + q[1]) / 2;
-      const tag = l.kind === 'carrier' ? '事業者回線' : `${l.kind === 'mmf' ? 'MM' : l.kind === 'coax' ? '同軸' : 'SM'} ${NL.distance(l.a.dev, l.b.dev)} m`;
+      const tag = l.kind === 'carrier' ? '事業者回線' : `${l.kind === 'mmf' ? 'MM' : l.kind === 'coax' ? '同軸' : l.kind === 'dcw' ? 'DC電源' : 'SM'} ${NL.distance(l.a.dev, l.b.dev)} m`;
       if (l.plugged && up && shows('phys')) s += `<text class="ctag" x="${mx}" y="${my - 8}">${tag}</text>`;
     }
     return s + '</g>';
@@ -921,7 +921,7 @@
     if (k === 'host') s += hostPane(d);
     else if (k === 'router') s += routerPane(d);
     else if (k === 'rep') s += '<section><h4>電源</h4><div data-dyn="power"></div></section>' + portsSection();
-    else if (k === 'analog') s += '<section><h4>電源</h4><div data-dyn="power"></div></section><p class="note">アナログカメラは IP アドレスを持たず、同軸ケーブルで映像だけを送ります（HD-A 方式は架空の規格）。DVR（アナログ録画機）か、ビデオエンコーダ（IP に変える）の BNC 端子につなぎます。</p>' + portsSection();
+    else if (k === 'analog') s += '<section><h4>電源</h4><div data-dyn="power"></div></section>' + (d.type === 'psu' ? '<p class="note">AC 電源から DC 12 V を作り、アナログカメラ（別配線の方式）へ DC 電源ケーブルで送ります（架空の仕様）。</p>' : `<p class="note">アナログカメラは IP アドレスを持たず、同軸ケーブルで映像を送ります（HD-A 方式は架空の規格）。DVR（アナログ録画機）か、ビデオエンコーダ（IP に変える）の BNC 端子につなぎます。電源は${d.power === 'poc' ? '同軸ケーブル 1 本で受け取ります（PoC。給電できる機器の BNC 端子につなぐ・' + NL.POC_MAX + ' m まで）' : 'DC 電源ユニットから DC 電源ケーブルで別に引きます'}。</p>`) + portsSection();
     else s += switchPane(d);
     p.innerHTML = wrapIPs(s.replace(/\[\[([\w-]+)(?:\|([^\]]+))?\]\]/g, (m, id, lb) => (window.NLG && NLG.byId[id] ? `<a class="term" data-term="${id}">${lb || NLG.byId[id].t}</a>` : (lb || id))));
     updDyn(true);

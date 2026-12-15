@@ -11,7 +11,8 @@
   const rng32 = (seed) => () => { seed |= 0; seed = (seed + 0x6d2b79f5) | 0; let t = Math.imul(seed ^ (seed >>> 15), 1 | seed); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
   const E = (NL.endless = { seed: 0, pick: 'auto', type: 'trouble', faults: [], goalsList: [], track: null });
   E.newSeed = () => 1000 + Math.floor(Math.random() * 9000);
-  const TYPES = { design: '新規構築', config: '機器設定', replace: 'リプレイス', custnet: '顧客LANとの接続', cloud: 'クラウドで複数拠点', trouble: '障害切り分け' };
+  // 複数拠点（クラウド）と顧客LANとの接続は、専用の種類にせず、各種類の中のステージとして出す（SPEC §3.7）
+  const TYPES = { design: '新規構築', config: '機器設定', replace: 'リプレイス', trouble: '障害切り分け' };
   E.TYPES = TYPES;
   try { const p = JSON.parse(localStorage.getItem('netlab.endless') || '{}').pick; if (p === 'auto' || TYPES[p]) E.pick = p; } catch (e) { /* 既定はおまかせ */ }
 
@@ -112,7 +113,11 @@
       c.kind = k;
     });
     // 新規構築の一部：既設のアナログカメラを 1 台、エンコーダで新しい録画機につなぐ
-    if (o.legacy && R() < 0.35) { const lp = L.places.find((p) => !p.office && !list.some((c) => c.place === p.id) && dists[p.id] <= 300); if (lp) list.push({ place: lp.id, kind: 'acam', legacy: true }); }
+    if (o.legacy && R() < 0.35) {
+      const pw = R() < 0.5 ? 'dc' : 'poc'; // 既設の給電方式：DC 別配線（100 m まで）か同軸給電 PoC（300 m まで）。どちらも架空の仕様
+      const lp = L.places.find((p) => !p.office && !list.some((c) => c.place === p.id) && dists[p.id] <= (pw === 'dc' ? 100 : NL.POC_MAX));
+      if (lp) list.push({ place: lp.id, kind: 'acam', legacy: true, pw });
+    }
     const days = o.days || pick([7, 14, 30]);
     const grow = o.grow != null ? o.grow : R() < 0.4 ? 2 : 0;
     const base = pick([11, 21, 101]);
@@ -139,7 +144,7 @@
     const rows = [['敷地', `${lay().name}（機器はサーバ室＝${RACK_N()}にまとめる）`]];
     [...new Set(req.list.map((c) => c.place))].forEach((p) => {
       const L = req.list.filter((c) => c.place === p); const pp = NL.places && NL.places.find((x) => x.id === p);
-      const what = L.map((c) => (c.legacy ? '既設のアナログカメラ（同軸ケーブルで映像を送る古い方式）を、新しい録画機でも録画したい' : req.showKind ? `${KIND_N[c.kind]} 1 台` : `${USE[c.kind]}（1 台）`)).join('・');
+      const what = L.map((c) => (c.legacy ? `既設のアナログカメラ（同軸ケーブルで映像を送る古い方式。電源は${c.pw === 'dc' ? ' DC 電源ユニットから別配線で、いまもつながっている' : '同軸ケーブル 1 本で受け取る PoC 方式（いまは電源なし）'}）を、新しい録画機でも録画したい` : req.showKind ? `${KIND_N[c.kind]} 1 台` : `${USE[c.kind]}（1 台）`)).join('・');
       rows.push([`${placeN(p)}（${RACK_N()}から${pp && pp.dir ? pp.dir + 'へ ' : ''}${req.dists[p]} m）`, what]);
     });
     rows.push(['録画', `全カメラを常時録画し、${req.days} 日間保存する`]);
@@ -157,7 +162,9 @@
   ];
   const SPEC_DOC = { t: '機器の仕様（カタログ・例）', head: ['機器', '仕様'], rows: [
     ...KINDS.map((k) => [KIND_N[k], `${NL.ITEMS[k].use || USE[k]} ／ 平均 ${BR[k]} Mbps ／ PoE 802.3${NL.ITEMS[k].pd}${NL.ITEMS[k].pd === 'at' ? '（PoE+）' : ''}`]),
-    ['ビデオエンコーダ', `アナログカメラの映像を IP に変える（HD-A 方式・架空）／ 平均 ${BR.acam} Mbps ／ PoE 802.3af ／ 同軸ケーブルは 500 m まで（架空）`],
+    ['ビデオエンコーダ', `アナログカメラの映像を IP に変える（HD-A 方式・架空）／ 平均 ${BR.acam} Mbps ／ PoE 802.3af ／ 同軸ケーブルは 500 m まで ／ カメラへの同軸給電（PoC）はできない`],
+    ['ビデオエンコーダ PoC 給電対応', `上と同じ。さらに同軸ケーブルでカメラへ電源を送れる（PoC。${NL.POC_MAX} m まで）／ PoE 802.3at（PoE+）`],
+    ['DC 電源ユニット', 'アナログカメラ（別配線）に DC 12 V を送る ／ 4 回路 ／ DC 電源ケーブルは 100 m まで（架空）'],
     ...NVRS.map((k) => [NL.ITEMS[k].short, `${NL.ITEMS[k].ch} 台まで ／ HDD ${NL.ITEMS[k].tb} TB ／ 価格は ${['いちばん安い', '2 番目に安い', '3 番目に安い', 'いちばん高い'][NL.ITEMS[k].price - 1]}`]),
   ] };
   const calcDoc = (req) => ({ t: '録画容量の計算', head: ['項目', '式・値'], rows: [
@@ -268,14 +275,19 @@
   const recHintsFor = (req) => (req.addr === 'dhcp' ? ['録画機は、登録したカメラの IP アドレスへ RTSP（TCP 554）で接続します。DHCP のカメラは、受け取ったアドレスを確かめてから登録します。', '見る場所：各カメラの「状態」に出ているアドレス（DHCP で受け取ったもの）と、録画機の「録画（カメラの登録）」。', 'カメラが受け取ったアドレス（192.168.10.100 から順に割り当てられます）を録画機に 1 行ずつ登録し、「今すぐ接続を確認」ですべて「録画中」にします。実際の現場では、DHCP の予約（MAC アドレスごとに同じ IP を割り当てる）を使って、アドレスが変わらないようにすることが多いです。'] : recHints(req));
 
   // ---------- 新規構築（設計・配線・機器選定・設定）----------
-  function buildDesign(sc, R) {
-    const req = genReq(R, { legacy: true }); E.req = req; req.hideKinds = true;
+  // stage：'custnet' のとき、顧客の事務所の監視用PC から録画機を見られるようにするところまで作る
+  function buildDesign(sc, R, stage) {
+    const req = genReq(R, stage === 'custnet' ? { legacy: true, addr: 'static', time: 'sntp' } : { legacy: true }); E.req = req; req.hideKinds = true;
+    E.variant = stage || 'single';
     layoutSite(req);
     preDevs(req, null);
     const leg = req.list.find((c) => c.legacy);
-    if (leg) mk('acam', ...inPlace(leg.place, 'c'), { name: `アナログカメラ（${placeN(leg.place)}・既設）` });
+    if (leg) {
+      const a = mk(leg.pw === 'dc' ? 'acam' : 'acamp', ...inPlace(leg.place, 'c'), { name: `アナログカメラ（${placeN(leg.place)}・既設）` });
+      if (leg.pw === 'dc') { const psu = mk('psu', ...rk(5), { name: 'DC電源ユニット（既設）' }); wire(psu, a, 'dcw', true, 0, 1); }
+    }
     // カメラは、使う形の台数＋どの形も 1 台ずつ多めに（形を選ぶ問題にする）
-    inv(KINDS.map((k) => ({ item: k, n: req.ipList.filter((c) => c.kind === k).length + 1 })).concat(req.list.some((c) => c.legacy) ? [{ item: 'encoder', n: 2 }, { item: 'coax', n: 1 }, { item: 'dvr4', n: 1 }] : []).concat([
+    inv(KINDS.map((k) => ({ item: k, n: req.ipList.filter((c) => c.kind === k).length + 1 })).concat(req.list.some((c) => c.legacy) ? [{ item: 'encoder', n: 1 }, { item: 'encoderp', n: 1 }, { item: 'coax', n: 1 }, { item: 'dvr4', n: 1 }] : []).concat([
       { item: 'nvr4', n: 1 }, { item: 'nvr8', n: 1 }, { item: 'nvr8l', n: 1 }, { item: 'nvr16', n: 1 },
       { item: 'switch', n: 1 }, { item: 'poesw', n: 1 }, { item: 'injector', n: 2 }, { item: 'mc', n: 2 },
       { item: 'sfp-sx', n: 4 }, { item: 'sfp-lx', n: 4 }, { item: 'utp', n: req.list.length + 4 }, { item: 'mmf', n: 2 }, { item: 'smf', n: 2 },
@@ -297,9 +309,103 @@
       ['アナログカメラが同軸ケーブルでビデオエンコーダにつながり、エンコーダに電源が入っている', () => encFeeds().length > 0],
       [`エンコーダが ${encIp(req)}（固定 IP）`, () => S.devs.some((d) => d.type === 'encoder' && d.src === 'static' && d.ip === ip2n(encIp(req)))],
       ['録画機がエンコーダの映像を録画できている（RTSP）', () => { const nv = nvrs().find((d) => d.item === req.nvr); return !!nv && nv.recOk(encIp(req)); }],
-    ], hints: ['アナログカメラは IP アドレスを持ちません。新しい録画機（NVR）で録画するには、映像を IP に変える機器が要ります。', '見る場所：機器の仕様の「ビデオエンコーダ」と、同軸ケーブルの最大距離（架空の HD-A 方式で 500 m）。DVR はアナログ専用の録画機です。', `ビデオエンコーダを ${RACK_N()} に置いて PoE スイッチにつなぎ、アナログカメラと同軸ケーブルでつなぎます。エンコーダを ${encIp(req)}（GW 192.168.10.1）にし、録画機にこの IP を登録します。`] });
+    ], hints: ['アナログカメラは IP アドレスを持ちません。新しい録画機（NVR）で録画するには、映像を IP に変える機器が要ります。カメラの電源の取り方（別配線か同軸給電か）も確かめます。', '見る場所：機器の仕様の「ビデオエンコーダ」「PoC 給電対応」と、同軸ケーブルの最大距離。アナログカメラの「電源」。DVR はアナログ専用の録画機です。', `${leg.pw === 'dc' ? 'ビデオエンコーダ（どちらの型でもよい。電源は既設の DC 電源ユニットから来ている）' : 'カメラは同軸で電源を受け取る PoC 方式なので、ビデオエンコーダ PoC 給電対応（PoE+ が必要）'}を ${RACK_N()} に置いて PoE スイッチにつなぎ、アナログカメラと同軸ケーブルでつなぎます。エンコーダを ${encIp(req)}（GW 192.168.10.1）にし、録画機にこの IP を登録します。`] });
     if (req.http) G.push({ t: 'セキュリティ要件', subs: [['全カメラの HTTP（TCP 80）が CLOSED', () => cams().length > 0 && httpClosed()]], hints: ['使わない待ち受けポートは閉じておきます。', '見る場所：カメラの「ポート番号（待ち受け状態）」。', '各カメラの HTTP（TCP 80）を CLOSED にします。HTTPS（TCP 443）と RTSP（TCP 554）は OPEN のままにします。'] });
+    if (stage === 'custnet') addCustomer(sc, req, G);
     E.goalsList = G;
+  }
+
+  // ---------- 新規構築：複数フロアのビル（SPEC §3.10）----------
+  // 各階に PoE スイッチ（フロアスイッチ）、1F 電気室のラックにコアスイッチと録画機。100 m を超える階は光ファイバーで幹線を引く
+  const FLOOR_RACK = { x: 616, y: 56, w: 220, h: 676 };
+  const frk = (i) => [FLOOR_RACK.x + FLOOR_RACK.w / 2, FLOOR_RACK.y + 110 + i * 130];
+  function buildFloors(sc, R) {
+    const pick = (a) => a[Math.floor(R() * a.length)];
+    const FL = [
+      { id: 'f1', n: '1F', d: pick([10, 20, 30]) },
+      { id: 'f2', n: '2F', d: pick([40, 60, 80, 120, 150]) },
+      { id: 'f3', n: '3F', d: R() < 0.7 ? pick([130, 180, 250]) : pick([70, 90]) },
+    ];
+    let ip = 11, fish = false;
+    FL.forEach((f) => {
+      const n = 2 + Math.floor(R() * 2);
+      f.cams = [];
+      for (let j = 0; j < n; j++) { let k = pick(['dome', 'dome', 'camera', 'fisheye']); if (k === 'fisheye') { if (fish) k = 'dome'; fish = true; } f.cams.push({ kind: k, ip: '192.168.10.' + ip++ }); }
+      f.fiber = f.d > 100;
+    });
+    const all = FL.flatMap((f) => f.cams);
+    let days = pick([7, 14, 30]), mbps = all.reduce((a, c) => a + BR[c.kind], 0);
+    while (!nvrFor(all.length, tbNeed(mbps, days)) && days > 7) days = days === 30 ? 14 : 7;
+    const nvr = nvrFor(all.length, tbNeed(mbps, days));
+    E.req = { layout: null, list: [], ipList: all, floors: FL, days, nvr };
+    E.variant = 'floors';
+    NL.places = FL.map((f, i) => ({ id: f.id, name: `${f.n} フロア`, x: 24, y: 56 + (2 - i) * 229, w: 580, h: 218, dist: f.d, dir: '1F 電気室から' }))
+      .concat([Object.assign({ id: 'rack', name: '1F 電気室（ラック）' }, FLOOR_RACK), Object.assign({}, NL._sc.PLACES.cloud)]);
+    const dists = {};
+    FL.forEach((f, i) => { dists['rack|' + f.id] = f.d; FL.forEach((g, j) => { if (i < j) dists[f.id + '|' + g.id] = f.d + g.d; }); });
+    NL.dists = dists; NL.compass = false;
+    const cnt = (f) => Object.entries(f.cams.reduce((a, c) => (a[c.kind] = (a[c.kind] || 0) + 1, a), {})).map(([k, n]) => `${KIND_N[k]} ×${n}`).join('、');
+    const kinds = [...new Set(all.map((c) => c.kind))];
+    const nFiber = FL.filter((f) => f.fiber).length;
+    inv(kinds.map((k) => ({ item: k, n: all.filter((c) => c.kind === k).length })).concat([
+      { item: 'nvr4', n: 1 }, { item: 'nvr8', n: 1 }, { item: 'nvr8l', n: 1 }, { item: 'nvr16', n: 1 },
+      { item: 'coresw', n: 1 }, { item: 'switch', n: 1 }, { item: 'poesw', n: 3 },
+      { item: 'sfp-sx', n: 4 }, { item: 'sfp-lx', n: 4 }, { item: 'mmf', n: 2 }, { item: 'smf', n: 2 }, { item: 'utp', n: all.length + 5 },
+    ]));
+    sc.situation = `3 階建てのビルに、防犯カメラと[[nvr|録画機]]を新しく入れます。各階にフロアスイッチ（PoE スイッチ）を置いてカメラをつなぎ、1F 電気室のラックのコアスイッチへ幹線を引いてまとめます。録画機もラックに置きます。`;
+    sc.conditions = ['フロアの見出しの距離は、1F 電気室のラックからその階のフロアスイッチまで、幹線ケーブルを引く長さです（図は縮尺どおりではありません）。', 'カメラは、同じ階のフロアスイッチにつなぎます（PoE で給電）。LAN ケーブル（UTP）は 100 m までです。', '機器はインベントリから選んで使います。使わない機器が残ってもかまいません。'];
+    const plan = [['録画機', '192.168.10.200/24（固定）']].concat(FL.map((f) => [`${f.n} のカメラ`, `${f.cams[0].ip} 〜 ${f.cams[f.cams.length - 1].ip}（固定・/24）`]));
+    sc.docs = [
+      { t: '要件書（お客様の要望）', head: ['フロア', 'カメラ', '電気室からの距離'], rows: FL.map((f) => [f.n, cnt(f), `${f.d} m`]).concat([['録画', `全 ${all.length} 台を常時録画・${days} 日分保存`, '']]) },
+      { t: 'アドレス計画', head: ['機器', '設定'], rows: plan.concat([['ゲートウェイ・時刻', 'なし（このネットワークの中だけで録画する）']]) },
+      SPEC_DOC,
+      { t: '幹線の選び方', head: ['距離', 'ケーブル', '両端に要るもの'], rows: [['100 m まで', 'LAN ケーブル（UTP）', 'RJ45 ポート'], ['550 m まで', 'マルチモード光ファイバー', 'SFP スロットに 1000BASE-SX モジュール（両端とも同じ種類）'], ['5 km まで', 'シングルモード光ファイバー', 'SFP スロットに 1000BASE-LX モジュール']] },
+      calcDoc({ ipList: all, list: all, days, hideKinds: true }),
+    ];
+    const fsw = (f) => S.devs.find((d) => d.item === 'poesw' && placeId(d) === f.id);
+    const core = () => S.devs.find((d) => d.item === 'coresw' && placeId(d) === 'rack');
+    const between = (a, b) => !!a && !!b && S.links.find((l) => (l.a.dev === a && l.b.dev === b) || (l.a.dev === b && l.b.dev === a));
+    const cabTxt = (f) => (f.fiber ? '光ファイバー（SFP）' : 'LAN ケーブル');
+    E.goalsList = [
+      { t: '各階にフロアスイッチを置き、カメラをつなぐ', subs: FL.map((f) => [`${f.n}：PoE スイッチがあり、カメラ ${f.cams.length} 台（${cnt(f)}）がそのスイッチにつながって電源が入っている`, () => {
+        const sw = fsw(f); if (!sw) return false;
+        const C = cams().filter((c) => placeId(c) === f.id);
+        return C.length >= f.cams.length && C.every((c) => camOn(c) && peerOf(c) === sw) && kinds.every((k) => C.filter((c) => c.item === k).length >= f.cams.filter((x) => x.kind === k).length);
+      }]), hints: ['カメラから 1F まで、各階のカメラを 1 本ずつ引くと長くなります。各階にフロアスイッチを置けば、電気室までは幹線 1 本ですみます。', '見る場所：要件書のフロアごとのカメラの種類と台数。インベントリの PoE スイッチ。', 'PoE スイッチを各フロアの枠に置き、そのフロアのカメラを LAN ケーブルでつなぎます。'] },
+      { t: 'コアスイッチと各階を幹線でつなぐ', subs: [['1F 電気室のラックにコアスイッチがある', () => !!core()]].concat(FL.map((f) => [`${f.n}（${f.d} m）のフロアスイッチ ⇔ コアスイッチが${cabTxt(f)}でつながっている`, () => {
+        const l = between(fsw(f), core()); return !!l && NL.linkUp(l) && (f.fiber ? l.kind === 'mmf' || l.kind === 'smf' : l.kind === 'utp');
+      }])), hints: ['幹線は、距離でケーブルを選びます。LAN ケーブルは 100 m までなので、それより遠い階は光ファイバーにします。', '見る場所：フロアの見出しの距離、手元の資料「幹線の選び方」、コアスイッチと PoE スイッチの SFP スロット。', `コアスイッチをラックに置きます。${FL.filter((f) => !f.fiber).map((f) => f.n).join('・') || 'なし'}は LAN ケーブルで、${FL.filter((f) => f.fiber).map((f) => f.n).join('・') || 'なし'}は両端の SFP スロットに 1000BASE-SX を挿してマルチモード光ファイバーでつなぎます。`] },
+      { t: '[[nvr|録画機]]を選び、全カメラを録画する', subs: [
+        [`要件（${all.length} 台・${days} 日分）に合う録画機がラックにあり、コアスイッチにつながっている`, () => { const nv = nvrs().find((d) => d.item === nvr && placeId(d) === 'rack'); return !!nv && !!between(nv, core()); }],
+        ['全カメラが、アドレス計画どおりの固定 IP', () => all.every((c) => cams().some((d) => d.src === 'static' && d.ip === ip2n(c.ip)))],
+        ['録画機が 192.168.10.200（固定）で、全カメラを録画できている（[[rtsp|RTSP]]）', () => { const nv = nvrs().find((d) => d.item === nvr); return !!nv && nv.src === 'static' && nv.ip === ip2n('192.168.10.200') && recAllOk(nv); }],
+      ], hints: ['録画機は「何台まで録画できるか」と「HDD の容量」で選びます。', '見る場所：要件書の台数・保存日数、録画容量の計算、アドレス計画。', `${NL.ITEMS[nvr].short} をラックに置いてコアスイッチにつなぎ、192.168.10.200/24 に。カメラをアドレス計画どおりに設定し、録画機の「録画するカメラ」に全カメラの IP を入れます。`] },
+    ];
+    void nFiber;
+  }
+  E.geom.frk = frk;
+
+  // 新規構築に「顧客 LAN との接続」を足す：拠点ルータ（LAN 側だけ設定済み）・顧客スイッチ・顧客ルータ・監視用PC を置き、要件と目標を加える
+  function addCustomer(sc, req, G) {
+    const rt = mk('router', ...rk(3), { name: '拠点ルータ', nat: false, ifs: [{ ip: '192.168.10.1', mask: '255.255.255.0', nat: '' }, { ip: '', mask: '255.255.255.0', nat: '' }], routes: [], fw: [], dhcp: { on: false } });
+    const csw = mk('switch', ...rk(6), { name: '顧客スイッチ' });
+    const crt = mk('router', ...rk(7), { name: '顧客ルータ', nat: false, ifs: [{ ip: '192.168.1.1', mask: '255.255.255.0', nat: '' }, { ip: '', mask: '255.255.255.0', nat: '' }], routes: [], fw: [], dhcp: { on: false } });
+    const pc = mk('laptop', ...inPlace('office', 'c'), { name: '監視用PC', cfg: { mode: 'static', ip: '192.168.1.50', mask: '255.255.255.0', gw: '192.168.1.1', sntp: '' } });
+    wire(crt, csw, 'utp', true, 0); wire(pc, csw);
+    void rt;
+    const docs = sc.docs || [];
+    docs[0].rows.push(['顧客の事務所', `事務所の監視用PC（顧客 LAN 192.168.1.0/24）から、録画機の画面（HTTPS）を見られるようにする。顧客の機器で変えてよいのは「顧客ルータに経路を足すこと」だけ`]);
+    docs.splice(2, 0, { t: '顧客 LAN の資料', head: ['ネットワーク・機器', 'アドレス'], rows: [['顧客 LAN（お客様のネットワーク）', '192.168.1.0/24'], ['顧客ルータ（顧客 LAN の GW）', '192.168.1.1'], ['監視用PC（顧客の事務所）', '192.168.1.50'], ['拠点ルータの顧客 LAN 側（お客様から割り当て）', '192.168.1.254/24'], ['拠点ルータの LAN 側（カメラ LAN の GW）', '192.168.10.1/24（設定済み）']] });
+    sc.situation += ' さらに、お客様の事務所の監視用PC（顧客 LAN）から録画機を見られるようにします。拠点ルータ（LAN 側だけ設定済み）・顧客スイッチ・顧客ルータは、機器を置く場所に設置済みです。';
+    const memo = {};
+    const sticky = (k, f) => () => memo[k] || (memo[k] = !!f());
+    const nv = '192.168.10.200';
+    G.push({ t: '顧客 LAN の監視用PC から録画機を見られるようにする', subs: [
+      ['拠点ルータの LAN 側が PoE スイッチに、顧客 LAN 側（192.168.1.254/24）が顧客スイッチにつながっている', () => { const r = nmd('拠点ルータ'); return !!r && r.portUp(0) && r.portUp(1) && r.ifs[1].ip === ip2n('192.168.1.254') && r.ifs[1].prefix === 24; }],
+      ['顧客ルータに、192.168.10.0/24 → 192.168.1.254 の経路がある', () => hasRoute(nmd('顧客ルータ'), '192.168.10.0', 24, '192.168.1.254')],
+      [`監視用PC → 録画機（${nv}）へ Ping が届く`, sticky('ping', () => { const p = nmd('監視用PC'); return !!p && !!S.flags['ping:' + p.id + '>' + ip2n(nv)]; })],
+      ['監視用PC → 録画機の設定画面（HTTPS・TCP 443）に接続できる（通信テストのポート疎通）', sticky('https', () => { const p = nmd('監視用PC'); const t = p && p.lastTest; return !!t && t.kind === 'port' && t.ok && t.dst === ip2n(nv) && +t.port === 443; })],
+    ], hints: ['拠点ルータは、カメラ LAN と顧客 LAN の 2 つのネットワークをつなぎます。行き（監視用PC → 顧客ルータ → 拠点ルータ → 録画機）と帰りの道を考えます。', '見る場所：手元の資料の「顧客 LAN の資料」。拠点ルータのインターフェース（WAN を顧客 LAN 側として使う）と、顧客ルータのルーティングテーブル。録画機のゲートウェイ。', '拠点ルータの WAN を 192.168.1.254・255.255.255.0 にして顧客スイッチへつなぎ、LAN を PoE スイッチへつなぎます。顧客ルータに 宛先 192.168.10.0・マスク /24・ネクストホップ 192.168.1.254 の経路を追加。監視用PC から 192.168.10.200 へ Ping と TCP 443 のポート疎通で確かめます。'] });
   }
 
   // ---------- 機器設定（配線済み・工場出荷時の機器を設定する）----------
@@ -344,8 +450,10 @@
     ], hints: ['入れ替えのあいだ録画が止まります。止まる時間を短くする順番を考えます。', `${what.neu}は、ネットワークにつなぐ前でも設定欄で設定できます。同じ IP の機器が 2 台同時につながると IP 競合が起きます。`, `① ${what.neu}を置いて（まだつながずに）設定を済ませる → ② ${what.old}を外す → ③ ${what.neu}をつなぐ、の順にします。`] };
   }
   function buildReplace(sc, R) {
-    const v = ['cam', 'nvr', 'poe', 'analog'][Math.floor(R() * 4)];
+    const v = ['cam', 'nvr', 'poe', 'analog', 'overlap', 'cloud'][Math.floor(R() * 6)];
     E.variant = v;
+    if (v === 'overlap') return buildCust(sc, R, 'overlap');
+    if (v === 'cloud') return buildCloud(sc, R, 'move');
     if (v === 'poe') return buildMigrate(sc, R);
     if (v === 'analog') return buildAnalog(sc, R);
     const req = genReq(R, Object.assign({ addr: 'static', time: 'sntp' }, v === 'nvr' ? { days: 7, grow: 0 } : {}));
@@ -399,8 +507,9 @@
   }
   // アナログの DVR を NVR に替え、アナログカメラはビデオエンコーダで IP にして使い続ける（SPEC §3.10。HD-A 方式は架空）
   function buildAnalog(sc, R) {
-    const req = genReq(R, { maxDist: 300, maxCams: 3, addr: 'static', time: 'sntp' });
-    req.list.forEach((c) => { c.kind = 'acam'; });
+    const pw = R() < 0.5 ? 'dc' : 'poc'; // 既設の給電方式（架空の仕様）
+    const req = genReq(R, { maxDist: pw === 'dc' ? 100 : NL.POC_MAX, maxCams: 3, addr: 'static', time: 'sntp' });
+    req.list.forEach((c) => { c.kind = 'acam'; c.pw = pw; });
     const pick = (a) => a[Math.floor(R() * a.length)];
     req.days = pick([14, 30]); calcReq(req);
     E.req = req; req.showKind = true;
@@ -410,12 +519,13 @@
     wire(ntp, sw);
     const dvr = mk('dvr4', ...rk(1), { name: 'DVR（旧）', cfg: st('192.168.10.199', '192.168.10.1', { sntp: '192.168.10.5' }) });
     wire(dvr, sw);
-    req.list.forEach((c, i) => { const a = mk('acam', ...inPlace(c.place, 'c'), { name: camName(c, i, req) }); wire(a, dvr, 'coax', true, 0, 1 + i); });
+    const psu = pw === 'dc' ? mk('psu', ...rk(3), { name: 'DC電源ユニット' }) : null;
+    req.list.forEach((c, i) => { const a = mk(pw === 'dc' ? 'acam' : 'acamp', ...inPlace(c.place, 'c'), { name: camName(c, i, req) }); wire(a, dvr, 'coax', true, 0, 1 + i); if (psu) wire(psu, a, 'dcw', true, i, 1); });
     const n = req.list.length;
-    inv([{ item: 'encoder', n: n + 1 }, { item: 'coax', n: n, note: '入れ替え用' }, { item: 'nvr4', n: 1 }, { item: 'nvr8', n: 1 }, { item: 'nvr8l', n: 1 }, { item: 'nvr16', n: 1 }, { item: 'utp', n: n + 3 }]);
+    inv([{ item: 'encoder', n: n }, { item: 'encoderp', n: n }, { item: 'coax', n: n, note: '入れ替え用' }, { item: 'nvr4', n: 1 }, { item: 'nvr8', n: 1 }, { item: 'nvr8l', n: 1 }, { item: 'nvr16', n: 1 }, { item: 'utp', n: n + 3 }]);
     const encIps = req.list.map((c, i) => camIp(req, i));
     sc.situation = `この拠点では、アナログカメラ ${n} 台を同軸ケーブルで DVR（アナログ録画機）につないで録画しています。DVR が古くなったので、ネットワーク録画機（NVR）に入れ替えます。お客様から「カメラはまだ使えるので、そのまま活かしたい」「保存は ${req.days} 日にしたい」という要望がありました。`;
-    sc.conditions = ['アナログカメラと同軸ケーブルの配線（カメラ側）は、そのまま使います。', 'アナログの方式（HD-A）と同軸ケーブルの距離は、架空のカタログの値です。', 'DVR（旧）は取り外してインベントリに戻します。'];
+    sc.conditions = ['アナログカメラと同軸ケーブルの配線（カメラ側）は、そのまま使います。', `カメラの電源は${pw === 'dc' ? '、DC 電源ユニットから DC 電源ケーブルで別に引いています（そのまま使えます）' : '、同軸ケーブル 1 本で DVR から受け取っています（PoC）。DVR を外すと、カメラの電源も切れます'}。`, 'アナログの方式（HD-A）・同軸ケーブルと PoC・DC 電源の距離は、架空のカタログの値です。', 'DVR（旧）は取り外してインベントリに戻します。'];
     sc.docs = [{ t: '要件書（お客様の要望）', head: ['項目', '内容'], rows: reqRows(req).filter((r) => !/^時刻|^セキュリティ/.test(r[0])) }, { t: 'アドレス計画', head: ['機器', '設定'], rows: [['エンコーダ', `${encIps[0]} から順に（カメラ 1 台に 1 台）・固定 IP・GW 192.168.10.1・SNTP 192.168.10.5`], ['録画機（NVR）', '192.168.10.200（固定 IP）・SNTP 192.168.10.5'], ['SNTP サーバ', '192.168.10.5（設置済み）']] }, SPEC_DOC, calcDoc(req)];
     E.goalsList = [
       { t: 'アナログカメラを IP にして、新しい録画機で録画する', subs: [
@@ -424,7 +534,7 @@
         [`要件（台数・保存日数・予算）に合う録画機が ${RACK_N()} にある`, () => nvrs().some((d) => d.item === req.nvr && placeId(d) === 'rack')],
         ['録画機が、全エンコーダの映像を録画できている（RTSP）', () => { const nv = nvrs().find((d) => d.item === req.nvr); const E2 = encFeeds(); return !!nv && E2.length >= n && E2.every((e) => e.ip && nv.recOk(n2ip(e.ip))); }],
         ['エンコーダがアドレス計画の固定 IP、録画機が 192.168.10.200', () => { const E2 = S.devs.filter((d) => d.type === 'encoder' && linkOk(d)); return E2.length >= n && E2.every((e) => e.src === 'static' && encIps.includes(n2ip(e.ip))) && nvrs().some((d) => d.src === 'static' && d.ip === ip2n('192.168.10.200')); }],
-      ], hints: ['NVR はネットワークカメラの映像（RTSP）を録画します。アナログカメラの映像は、そのままでは NVR に入りません。', '見る場所：機器の仕様の「ビデオエンコーダ」（アナログ → IP）と、録画容量の計算（エンコーダのビットレート）。', `カメラごとにビデオエンコーダを ${RACK_N()} に置き、PoE スイッチにつないで ${encIps.join('、')} に設定します。同軸ケーブルを DVR から外し、エンコーダの BNC 端子へつなぎ替えます。${nvrAnswer(req)} 録画機を 192.168.10.200 にして、エンコーダの IP を登録します。`] },
+      ], hints: ['NVR はネットワークカメラの映像（RTSP）を録画します。アナログカメラの映像は、そのままでは NVR に入りません。カメラの電源の取り方も確かめます。', '見る場所：機器の仕様の「ビデオエンコーダ」「PoC 給電対応」（アナログ → IP）と、録画容量の計算（エンコーダのビットレート）。アナログカメラの「電源」。', `${pw === 'poc' ? 'カメラは同軸で電源を受け取る PoC 方式なので、DVR を外したら PoC 給電対応のエンコーダが要ります。' : 'カメラの電源は DC 電源ユニットから来ているので、エンコーダはどちらの型でもかまいません。'}カメラごとにビデオエンコーダを ${RACK_N()} に置き、PoE スイッチにつないで ${encIps.join('、')} に設定します。同軸ケーブルを DVR から外し、エンコーダの BNC 端子へつなぎ替えます。${nvrAnswer(req)} 録画機を 192.168.10.200 にして、エンコーダの IP を登録します。`] },
       { t: '時刻を合わせる', subs: [['録画機が同期済', () => nvrs().some((d) => synced(d))]], hints: HINT_TIME },
     ];
   }
@@ -483,8 +593,9 @@
   // 顧客の機器（顧客ルータ・顧客スイッチ・監視用PC）は、顧客ルータに経路を足すことだけが許されている
   const { parsePrefix } = NL.u;
   const hasRoute = (r, net, p, nh) => !!r && r.routes.some((x) => ip2n(x.dst) === ip2n(net) && parsePrefix(x.mask) === p && ip2n(x.nh) === ip2n(nh));
-  function buildCust(sc, R) {
-    const overlap = R() < 0.4;
+  // mode：'route'（つないだあとで見られない：原因探し）／'overlap'（アドレスが重なる：カメラ LAN を付け替えてからつなぐ）
+  function buildCust(sc, R, mode) {
+    const overlap = mode === 'overlap';
     E.variant = overlap ? 'overlap' : 'route';
     const req = genReq(R, { addr: 'static', time: 'sntp', maxCams: 3 }); E.req = req;
     const s0 = buildSite(req, { cfg: true });
@@ -555,11 +666,13 @@
   // ---------- クラウドで複数拠点：各店のカメラを、クラウド録画サービスにまとめる（SPEC §3.7）----------
   // どの店も LAN は 192.168.10.0/24（NAT で外へ出るので重なってよい）。カメラから外向きに HTTPS（TCP 443）で接続する
   const CLOUD_IP = '198.51.100.20';
-  function buildCloud(sc, R) {
+  // mode：'design'（各店を新しく組む）／'move'（本店の録画機をやめてクラウドへ移す）／'trouble'（つながらない店の原因探し）
+  function buildCloud(sc, R, mode) {
     const pick = (a) => a[Math.floor(R() * a.length)];
-    const nS = 2 + Math.floor(R() * 2);
+    const nS = mode === 'design' ? 2 : 2 + Math.floor(R() * 2);
     const SITES = [['A', '本店'], ['B', '駅前店'], ['C', '郊外店']].slice(0, nS);
     E.req = { layout: null, sites: nS, list: [], ipList: [] };
+    E.variant = 'cloud';
     const pl = SITES.map(([k, n], i) => ({ id: 'site' + k, name: `${n}（拠点 ${k}）`, x: 24, y: 56 + i * 229, w: 812, h: 218 }));
     NL.places = pl.concat([Object.assign({}, NL._sc.PLACES.cloud)]);
     NL.dists = {}; NL.compass = false; NL.cloudCams = true;
@@ -568,44 +681,70 @@
     NL.connect(gw, csw, 'dc', true, nS, null, { fixed: true });
     const svc = NL.add('mgmt', { name: 'クラウド録画サービス', x: 1060, y: 600, fixed: true, place: 'cloud', cfg: { mode: 'static', ip: CLOUD_IP, mask: '255.255.255.0', gw: '198.51.100.1' } });
     NL.connect(svc, csw, 'dc', true, null, null, { fixed: true });
-    // 原因：1〜3 個を、ランダムな店に入れる
+    // 原因（切り分けのとき）：1〜3 個を、ランダムな店に入れる
     const POOL = ['s_def', 's_nat', 's_fw', 's_gw', 's_wan'];
     for (let i = POOL.length - 1; i > 0; i--) { const j = Math.floor(R() * (i + 1)); [POOL[i], POOL[j]] = [POOL[j], POOL[i]]; }
-    const F = POOL.slice(0, 1 + Math.floor(R() * 3)).map((id) => ({ id, site: SITES[Math.floor(R() * nS)][0] }));
+    const F = mode === 'trouble' ? POOL.slice(0, 1 + Math.floor(R() * 3)).map((id) => ({ id, site: SITES[Math.floor(R() * nS)][0] })) : [];
     const has = (id, k) => F.some((f) => f.id === id && f.site === k);
-    const camsBy = {};
+    const camsBy = {}, nCam = {};
+    const wanOf = (i) => `203.0.113.${i * 4 + 2}`, ispOf = (i) => `203.0.113.${i * 4 + 1}`;
     SITES.forEach(([k, n], i) => {
       const y = pl[i].y + 120;
-      const rt = mk('router', 590, y, { name: `ルータ（${n}）`, nat: !has('s_nat', k), ifs: [{ ip: '192.168.10.1', mask: '255.255.255.0', nat: 'inside' }, { ip: `203.0.113.${i * 4 + 2}`, mask: '255.255.255.252', nat: 'outside' }], routes: has('s_def', k) ? [] : [{ dst: '0.0.0.0', mask: '0.0.0.0', nh: `203.0.113.${i * 4 + 1}` }], fw: has('s_fw', k) ? [{ proto: 'tcp', port: 443, action: 'DROP' }] : [], dhcp: { on: false } });
-      const sw = mk('poesw', 420, y, { name: `PoEスイッチ（${n}）` });
       const onu = NL.add('onu', { item: 'onu', name: `ONU（${n}）`, x: 760, y, fixed: true, place: 'site' + k });
       NL.connect(onu, gw, 'carrier', true, 1, i, { fixed: true });
-      wire(rt, sw, 'utp', true, 0); wire(rt, onu, 'utp', !has('s_wan', k), 1, 0);
-      const nC = 1 + Math.floor(R() * 2);
+      nCam[k] = 1 + Math.floor(R() * 2);
       camsBy[k] = [];
-      for (let j = 0; j < nC; j++) {
+      if (mode === 'design') return; // 新規：ルータ・スイッチ・カメラは学習者が置く
+      const rt = mk('router', 590, y, { name: `ルータ（${n}）`, nat: !has('s_nat', k), ifs: [{ ip: '192.168.10.1', mask: '255.255.255.0', nat: 'inside' }, { ip: wanOf(i), mask: '255.255.255.252', nat: 'outside' }], routes: has('s_def', k) ? [] : [{ dst: '0.0.0.0', mask: '0.0.0.0', nh: ispOf(i) }], fw: has('s_fw', k) ? [{ proto: 'tcp', port: 443, action: 'DROP' }] : [], dhcp: { on: false } });
+      const sw = mk('poesw', 420, y, { name: `PoEスイッチ（${n}）` });
+      wire(rt, sw, 'utp', true, 0); wire(rt, onu, 'utp', !has('s_wan', k), 1, 0);
+      const local = mode === 'move' && k === 'A';
+      for (let j = 0; j < nCam[k]; j++) {
         const kind = pick(['dome', 'bullet', 'camera', 'fisheye']);
         const bad = has('s_gw', k) && j === 0;
-        const c = mk(kind, 110 + j * 150, y, { name: `カメラ${k}${j + 1}（${n}）`, cfg: st(`192.168.10.${11 + j}`, bad ? '192.168.10.254' : '192.168.10.1', { sntp: '' }) });
+        const c = mk(kind, 110 + j * 150, y, { name: `カメラ${k}${j + 1}（${n}）`, cfg: st(`192.168.10.${11 + j}`, bad ? '192.168.10.254' : '192.168.10.1', { sntp: '', mgmt: local ? '' : CLOUD_IP }) });
         wire(c, sw); camsBy[k].push(c.name);
       }
+      if (local) { const nv = mk('nvr4', 300, y - 70, { name: '録画機（本店）', cfg: st('192.168.10.200', '192.168.10.1', { sntp: '', cams: camsBy[k].map((x, j) => `192.168.10.${11 + j}`).join('\n') }) }); wire(nv, sw); }
     });
-    inv([{ item: 'utp', n: 2 }]);
     E.faults = F.map((f) => f.id + ':' + f.site);
     const sN = (k) => SITES.find((x) => x[0] === k)[1];
-    sc.situation = `${SITES.map((x) => x[1]).join('・')}の防犯カメラを、クラウド録画サービス（${CLOUD_IP}）にまとめて録画します。各店のカメラから、クラウドへ HTTPS（TCP 443）で接続させます。カメラにクラウドの接続先を設定して、全店のカメラがつながるようにします。`;
-    sc.conditions = [`つながらない原因が、どこかの店に ${F.length} つあります（設定か配線の問題）。`, 'どの店も LAN は 192.168.10.0/24 です。各店のルータの NAT（NAPT）で外へ出るので、店どうしでアドレスが重なっていてもかまいません。'];
-    sc.docs = [{ t: '各店の資料', head: ['店', 'LAN', 'インターネット側（WAN）'], rows: SITES.map(([k, n], i) => [`${n}（拠点 ${k}）`, '192.168.10.0/24（ルータ 192.168.10.1・カメラ 192.168.10.11〜）', `203.0.113.${i * 4 + 2}/30（事業者側 203.0.113.${i * 4 + 1}）`]) },
-      { t: 'クラウド録画サービス', head: ['項目', '値'], rows: [['接続先', `${CLOUD_IP}（HTTPS・TCP 443）`], ['つなぎ方', 'カメラから外向きに接続する（クラウドからカメラへは接続しない）'], ['ルータに必要なもの', 'デフォルトルート（事業者側へ）・NAT・TCP 443 を通すこと']] }];
+    const siteDoc = { t: '各店の資料', head: ['店', 'LAN', 'インターネット側（WAN）'], rows: SITES.map(([k, n], i) => [`${n}（拠点 ${k}）`, `192.168.10.0/24（ルータ 192.168.10.1・カメラ 192.168.10.11〜${mode === 'design' ? `・カメラ ${nCam[k]} 台` : ''}）`, `${wanOf(i)}/30（事業者側 ${ispOf(i)}。インターネットへはここへ渡す）`]) };
+    const cloudDoc = { t: 'クラウド録画サービス', head: ['項目', '値'], rows: [['接続先', `${CLOUD_IP}（HTTPS・TCP 443）`], ['つなぎ方', 'カメラから外向きに接続する（クラウドからカメラへは接続しない）'], ['ルータに必要なもの', 'デフォルトルート（事業者側へ）・NAT・TCP 443 を通すこと']] };
+    sc.docs = [siteDoc, cloudDoc];
+    const camOk = (cn) => () => { const c = nmd(cn); return !!c && cfgIs(c, 'mgmt', CLOUD_IP) && c.mgmtOk === true; };
+    const HINTS = ['カメラにクラウドの接続先を設定すると、定期的に TCP 443 で接続します。つながらないときは、どこで止まるかをログで見ます。', '見る場所：カメラの「クラウドの接続先 IP」とゲートウェイ、店のルータの経路・NAT・ファイアウォール、ONU との配線。', `各カメラの「クラウドの接続先 IP」を ${CLOUD_IP} にして「設定を適用」→「今すぐ送信」。つながらない店は、原因の障害のヒントで確かめます。`];
+    if (mode === 'design') {
+      inv([{ item: 'router', n: nS, preset: { nat: false, ifs: [{ ip: '', mask: '255.255.255.0', nat: 'inside' }, { ip: '', mask: '255.255.255.252', nat: 'outside' }], routes: [], fw: [], dhcp: { on: false } }, note: '工場出荷時（アドレス・経路なし・NAT 無効）' }, { item: 'poesw', n: nS }, { item: 'dome', n: SITES.reduce((a, [k]) => a + nCam[k], 0) }, { item: 'utp', n: SITES.reduce((a, [k]) => a + nCam[k] + 2, 0) }]);
+      sc.situation = `${SITES.map((x) => x[1]).join('・')}に防犯カメラを新しく入れ、クラウド録画サービス（${CLOUD_IP}）でまとめて録画します。各店には光回線の ONU だけが来ています。店ごとにルータ・PoE スイッチ・カメラ（店内の天井に付けるドームカメラ）を設置して、カメラがクラウドへつながるように設定します。`;
+      sc.conditions = ['どの店も LAN は 192.168.10.0/24 にします。各店のルータの NAT（NAPT）で外へ出るので、店どうしでアドレスが重なっていてもかまいません。', 'インターネット側（WAN）のアドレスは、手元の資料のとおり事業者から割り当てられています。'];
+      E.goalsList = SITES.map(([k, n], i) => ({ t: `${n}：ルータを設定し、全カメラをクラウドにつなぐ`, subs: [
+        [`${n}にルータがあり、LAN 側 192.168.10.1/24・WAN 側 ${wanOf(i)}/30`, () => { const r = S.devs.find((d) => d.type === 'router' && placeId(d) === 'site' + k); return !!r && r.ifs[0].ip === ip2n('192.168.10.1') && r.ifs[0].prefix === 24 && r.ifs[1].ip === ip2n(wanOf(i)) && r.ifs[1].prefix === 30; }],
+        [`ルータにデフォルトルート（→ ${ispOf(i)}）があり、NAT が有効`, () => { const r = S.devs.find((d) => d.type === 'router' && placeId(d) === 'site' + k); return !!r && r.hasDefault(ispOf(i)) && r.nat.on; }],
+        [`カメラ ${nCam[k]} 台が設置され、クラウド録画サービスにつながっている`, () => { const C = cams().filter((d) => placeId(d) === 'site' + k); return C.length >= nCam[k] && C.every((c) => cfgIs(c, 'mgmt', CLOUD_IP) && c.mgmtOk === true); }],
+      ], hints: ['店の中（LAN）はプライベートアドレス、インターネット側（WAN）は事業者から割り当てられたアドレスです。ルータは LAN と WAN をつなぎ、外へ出るときに NAT で送信元を WAN のアドレスに変えます。', '見る場所：手元の資料の各店の WAN アドレスと事業者側のアドレス。ルータのインターフェース・経路・NAT。カメラの IP・ゲートウェイ・クラウドの接続先。', `ルータを ${n} に置き、LAN（P1 側）をスイッチ、WAN を ONU につなぎます。インターフェースを LAN 192.168.10.1/24・WAN ${wanOf(i)}・255.255.255.252 にし、経路 0.0.0.0/0 → ${ispOf(i)} を追加、NAT を有効にします。カメラは 192.168.10.11 から（GW 192.168.10.1）、クラウドの接続先 ${CLOUD_IP}。`] }));
+      return;
+    }
+    if (mode === 'move') {
+      sc.situation = `${SITES.slice(1).map((x) => x[1]).join('・')}は、カメラの映像をクラウド録画サービス（${CLOUD_IP}）で録画しています。本店だけは店内の録画機（NVR）で録画しています。お客様から「本店もクラウドにそろえて、録画機は撤去したい」という要望がありました。`;
+      sc.conditions = ['どの店も LAN は 192.168.10.0/24 です（NAT で外へ出るので重なってよい）。', '本店のルータは、ほかの店と同じくインターネットにつながっています。', '録画機（本店）は取り外してインベントリに戻します。'];
+      E.goalsList = [
+        { t: '本店をクラウド録画に移す', subs: [['録画機（本店）を取り外した', () => !nmd('録画機（本店）')]].concat(camsBy.A.map((cn) => [`${cn} → ${CLOUD_IP}:443 に接続できている`, camOk(cn)])), hints: ['クラウド録画では、カメラから外向きにクラウドへ接続します。店の中の録画機は要らなくなります。', '見る場所：ほかの店のカメラの「クラウドの接続先 IP」と、本店のカメラの設定。', `本店のカメラの「クラウドの接続先 IP」を ${CLOUD_IP} にして「設定を適用」し、つながったら録画機（本店）を取り外します。`] },
+        { t: 'ほかの店は今までどおり', subs: SITES.slice(1).flatMap(([k]) => camsBy[k].map((cn) => [`${cn} がつながっている`, camOk(cn)])), hints: HINTS },
+      ];
+      return;
+    }
     const FX = {
-      s_def: (k) => [`${sN(k)}のルータにデフォルトルートがなかった`, () => { const r = nmd(`ルータ（${sN(k)}）`); const i = SITES.findIndex((x) => x[0] === k); return !!r && r.hasDefault(`203.0.113.${i * 4 + 1}`); }, `${sN(k)}のルータを選び、「経路を追加」に 宛先ネットワーク 0.0.0.0・マスク /0・ネクストホップ 203.0.113.${SITES.findIndex((x) => x[0] === k) * 4 + 1}（事業者側）を入れて「追加」。`],
+      s_def: (k) => [`${sN(k)}のルータにデフォルトルートがなかった`, () => { const r = nmd(`ルータ（${sN(k)}）`); const i = SITES.findIndex((x) => x[0] === k); return !!r && r.hasDefault(ispOf(i)); }, `${sN(k)}のルータを選び、「経路を追加」に 宛先ネットワーク 0.0.0.0・マスク /0・ネクストホップ ${ispOf(SITES.findIndex((x) => x[0] === k))}（事業者側）を入れて「追加」。`],
       s_nat: (k) => [`${sN(k)}のルータの NAT が無効だった（プライベートアドレスのまま外へ出ていた）`, () => { const r = nmd(`ルータ（${sN(k)}）`); return !!r && r.nat.on; }, `${sN(k)}のルータを選び、NAT（NAPT）の「内側→外側の通信で送信元をWAN側アドレスに変換する」にチェック。`],
       s_fw: (k) => [`${sN(k)}のルータのファイアウォールに、TCP 443 を遮断（DROP）するルールがあった`, () => { const r = nmd(`ルータ（${sN(k)}）`); return !!r && !r.fw.rules.some((x) => x.action === 'DROP' && x.proto === 'tcp' && +x.port === 443); }, `${sN(k)}のルータを選び、ファイアウォールの TCP 443・DROP のルールを「削除」。`],
       s_gw: (k) => [`${sN(k)}のカメラ ${camsBy[k][0]} のゲートウェイが 192.168.10.254 になっていた`, () => cfgIs(nmd(camsBy[k][0]), 'gw', '192.168.10.1'), `${camsBy[k][0]} を選び、デフォルトGW を 192.168.10.1 にして「設定を適用」。`],
       s_wan: (k) => [`${sN(k)}のルータと ONU の間のケーブルが抜けていた`, () => { const r = nmd(`ルータ（${sN(k)}）`); return !!r && r.portUp(1); }, `${sN(k)}のルータと ONU の間のケーブルをタップし、「挿す」。`],
     };
-    E.goalsList = SITES.map(([k, n]) => ({ t: `${n}：全カメラがクラウド録画サービスにつながる`, subs: camsBy[k].map((cn) => [`${cn} → ${CLOUD_IP}:443 に接続できている`, () => { const c = nmd(cn); return !!c && cfgIs(c, 'mgmt', CLOUD_IP) && c.mgmtOk === true; }]),
-      hints: ['カメラにクラウドの接続先を設定すると、定期的に TCP 443 で接続します。つながらないときは、どこで止まるかをログで見ます。', '見る場所：カメラの「クラウドの接続先 IP」とゲートウェイ、店のルータの経路・NAT・ファイアウォール、ONU との配線。', `各カメラの「クラウドの接続先 IP」を ${CLOUD_IP} にして「設定を適用」→「今すぐ送信」。つながらない店は、下の「原因」の障害のヒントで確かめます。`] }))
+    const bad = SITES.filter(([k]) => F.some((f) => f.site === k));
+    sc.situation = `${SITES.map((x) => x[1]).join('・')}のカメラは、クラウド録画サービス（${CLOUD_IP}）で録画しています。${bad.map((x) => x[1]).join('・')}から「カメラの映像がクラウドに届かない」と連絡がありました。原因を見つけて直します。`;
+    sc.conditions = [`原因は ${F.length} つあります（設定か配線の問題）。`, 'どの店も LAN は 192.168.10.0/24 です。各店のルータの NAT（NAPT）で外へ出るので、店どうしでアドレスが重なっていてもかまいません。'];
+    E.goalsList = bad.map(([k, n]) => ({ t: `${n}：全カメラがクラウド録画サービスにつながる`, subs: camsBy[k].map((cn) => [`${cn} → ${CLOUD_IP}:443 に接続できている`, camOk(cn)]), hints: HINTS }))
       .concat([{ t: '原因（見つけて直したもの）', found: true, subs: F.map((f) => FX[f.id](f.site)) }]);
   }
 
@@ -677,8 +816,14 @@
     const r0 = R();
     E.type = E.pick === 'auto' ? keys[Math.floor(r0 * keys.length)] : E.pick;
     E.goalsList = []; E.faults = []; E.track = null; E.req = null; E.variant = null;
-    ({ design: buildDesign, config: buildConfig, replace: buildReplace, custnet: buildCust, cloud: buildCloud, trouble: buildTrouble })[E.type](sc, R);
-    if (E.type !== 'trouble' && E.type !== 'design' && E.type !== 'cloud') sc.conditions.unshift(`場所の見出しの「方角・距離」は、${RACK_N()}から見た方角と、ケーブルを引く長さです（図は縮尺どおりではありません）。`);
+    const STAGE = {
+      design: () => { const r = R(); return r < 0.45 ? buildDesign(sc, R) : r < 0.65 ? buildFloors(sc, R) : r < 0.82 ? buildDesign(sc, R, 'custnet') : buildCloud(sc, R, 'design'); },
+      config: () => buildConfig(sc, R),
+      replace: () => buildReplace(sc, R),
+      trouble: () => { const r = R(); return r < 0.5 || E.force ? buildTrouble(sc, R) : r < 0.75 ? buildCust(sc, R, 'route') : buildCloud(sc, R, 'trouble'); },
+    };
+    STAGE[E.type]();
+    if (E.type === 'config' || (E.type === 'replace' && E.variant !== 'cloud') || (E.type === 'trouble' && E.variant === 'route')) sc.conditions.unshift(`場所の見出しの「方角・距離」は、${RACK_N()}から見た方角と、ケーブルを引く長さです（図は縮尺どおりではありません）。`);
     sc.conditions = (sc.conditions || []).concat([`問題番号 #${E.seed}（${TYPES[E.type]}）。「この問題を最初から」で同じ問題をやり直せます。`]);
   };
   E.goals = () => E.goalsList || [];
