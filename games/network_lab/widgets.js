@@ -10,7 +10,7 @@
   const net = (ip, p) => (ip & mask(p)) >>> 0;
   const say = (el, html, cls = '') => { const m = el.querySelector('.wmsg'); if (m) { m.className = 'wmsg ' + cls; m.innerHTML = html; } };
 
-  // レッスン 0：ケーブルでつないで送る
+  // レッスン「net」：ケーブルでつないで送る
   W.connect = function (el, api) {
     const st = { cable: 2, wiring: false, from: null, pc: false, pr: false, sent: false };
     const node = (id, x, label, sub) => `<g class="wn${st.from === id ? ' sel' : ''}" data-a="n:${id}" transform="translate(${x},70)"><rect x="-52" y="-24" width="104" height="48" rx="9"/><text y="-3">${label}</text><text class="s" y="13">${sub}</text></g>`;
@@ -51,7 +51,7 @@
     };
   };
 
-  // レッスン 1：MACアドレステーブルの学習
+  // レッスン「mac」：MACアドレステーブルの学習
   W.mac = function (el, api) {
     const H = { A: { mac: '02:00:00:00:00:0a', port: 1 }, B: { mac: '02:00:00:00:00:0b', port: 2 }, C: { mac: '02:00:00:00:00:0c', port: 3 } };
     const table = {};
@@ -80,7 +80,7 @@
     };
   };
 
-  // レッスン 2：IPアドレスの書き方と封筒
+  // レッスン「ip」：IPアドレスの書き方と封筒
   W.ip = function (el, api) {
     const items = [['192.168.10.5', true, '数が 4 つで、どれも 0〜255。'], ['192.168.1.300', false, '300 は 255 を超えています。'], ['172.16.0.1', true, '数が 4 つで、どれも 0〜255。'], ['10.20.30', false, '数が 3 つしかありません。'], ['192.168.10.1.5', false, '数が 5 つあります。']];
     const ans = {};
@@ -120,7 +120,7 @@
     };
   };
 
-  // レッスン 3：サブネットマスクと判定
+  // レッスン「mask」：サブネットマスクと判定
   W.subnet = function (el, api) {
     let p = 24, A = ip2n('192.168.10.20'), B = ip2n('192.168.20.30'), phase = 0, score = 0, msg = '', cls = '';
     const bits = (ip) => [24, 16, 8, 0].map((sh, k) => n2b((ip >>> sh) & 255).split('').map((b, j) => `<i class="${k * 8 + j < p ? 'n' : 'h'}">${b}</i>`).join('')).join('<b>.</b>');
@@ -159,7 +159,7 @@
     };
   };
 
-  // レッスン 4：ARP
+  // レッスン「arp」：ARP
   W.arp = function (el, api) {
     const H = [['B', '192.168.1.20', '02:00:00:00:00:0b'], ['C', '192.168.1.30', '02:00:00:00:00:0c'], ['D', '192.168.1.40', '02:00:00:00:00:0d']];
     let stage = 0, lit = [], msg = '', cls = '', table = [];
@@ -187,7 +187,7 @@
     };
   };
 
-  // レッスン 5：DHCP とリンクローカル
+  // レッスン「dhcp」：DHCP とリンクローカル
   W.dhcp = function (el, api) {
     const ORDER = ['DISCOVER', 'OFFER', 'REQUEST', 'ACK'];
     const pool = ['REQUEST', 'ACK', 'DISCOVER', 'OFFER'];
@@ -228,7 +228,7 @@
     };
   };
 
-  // レッスン 6：デフォルトゲートウェイ
+  // レッスン「gw」：デフォルトゲートウェイ
   W.gateway = function (el, api) {
     let gw = '', mac = '', msg = '', cls = '', stage = 0;
     const draw = () => {
@@ -272,7 +272,7 @@
     };
   };
 
-  // レッスン 7：ルーティングテーブル
+  // レッスン「route」：ルーティングテーブル
   W.route = function (el, api) {
     const R = [['192.168.10.0', 24, 'LAN1 へ直接'], ['192.168.20.0', 24, 'LAN2 へ直接'], ['10.0.0.0', 8, '次ホップ 192.168.20.254'], ['0.0.0.0', 0, '次ホップ 203.0.113.1（WAN）']];
     const Q = ['192.168.20.7', '10.1.2.3', '198.51.100.10', '192.168.10.50'];
@@ -303,7 +303,7 @@
     };
   };
 
-  // レッスン 8：NAPT
+  // レッスン「nat」：NAPT
   W.nat = function (el, api) {
     let stage = 0, msg = '', cls = '';
     const tbl = [];
@@ -335,7 +335,7 @@
     };
   };
 
-  // レッスン 9：ポート番号
+  // レッスン「port」：ポート番号
   W.port = function (el, api) {
     const doors = [['TCP', 22, 'SSH', true], ['TCP', 80, 'HTTP', false], ['UDP', 123, 'NTP/SNTP', true], ['TCP', 443, 'HTTPS', true]];
     const pk = [['TCP', 443], ['UDP', 123], ['TCP', 80], ['TCP', 22]];
@@ -373,7 +373,7 @@
     };
   };
 
-  // レッスン 10：SNTP の T1〜T4
+  // レッスン「sntp」：SNTP の T1〜T4
   W.sntp = function (el, api) {
     // カメラの時計は正確な時刻より 5 分遅れ。片道 50 ms、サーバ内の処理 10 ms。
     const ms = (h, m, s, x) => ((h * 60 + m) * 60 + s) * 1000 + x;
@@ -413,7 +413,7 @@
     };
   };
 
-  // レッスン 11：症例で切り分け
+  // レッスン「trouble」：症例で切り分け
   W.trouble = function (el, api) {
     const C = [
       { s: 'カメラの映像が見えない。カメラ本体のランプが消えている。', checks: [['① ランプ・ケーブル・電源', 'スイッチ側のポートも消灯。カメラは PoE 受電専用。つないでいるスイッチは PoE 非対応モデル。'], ['② IP アドレス', '電源が入っていないため確認できない。']], opts: ['カメラに電気が届いていない（PoE 非対応のスイッチ）', 'IP アドレスの重複', 'ルータのデフォルトルートがない', 'サーバの TCP 443 が閉じている'], ans: 0 },
@@ -442,7 +442,7 @@
     };
   };
 
-  // レッスン 1：部材を選ぶ
+  // レッスン「parts」：部材を選ぶ
   W.parts = function (el, api) {
     const A = window.NLART;
     const jobs = [
@@ -470,7 +470,7 @@
     };
   };
 
-  // レッスン 4：2進数
+  // レッスン「bits」：2進数
   W.bits = function (el, api) {
     const targets = [10, 192];
     let ti = 0, v = 0, msg = '', cls = '', read = null;

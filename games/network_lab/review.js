@@ -73,18 +73,20 @@
       return `<div class="rv saved" data-rvid="${esc(item.id)}"><span class="rvh">📝 報告済み${cs.length ? `：${esc(cs.join('、'))}` : ''}${r.comment ? ` 「${esc(r.comment.length > 40 ? r.comment.slice(0, 40) + '…' : r.comment)}」` : ''}</span>
         <span class="rvb"><button data-rv="edit">直す</button><button data-rv="del">取り消す</button></span></div>`;
     }
-    if (!d) return `<div class="rv" data-rvid="${esc(item.id)}"><span class="rvh">この${kind.t}でわかりづらいところがあれば教えてください。</span><span class="rvb"><button data-rv="open">📝 わかりづらい点を報告</button></span></div>`;
+    // 何も選んでいないときも、よくある原因はそのまま見せる（ボタンを挟まない）。選ぶと自由記述と保存が開く
+    const open = !!d;
+    const dd = d || { causes: [], comment: '' };
     const top = topCauses(item);
-    const extra = d.causes.filter((c) => !top.includes(c));
-    const rest = CAUSES.filter((c) => c.k.includes(kind.k) && !top.includes(c.id) && !d.causes.includes(c.id));
+    const extra = dd.causes.filter((c) => !top.includes(c));
+    const rest = CAUSES.filter((c) => c.k.includes(kind.k) && !top.includes(c.id) && !dd.causes.includes(c.id));
     return `<div class="rv" data-rvid="${esc(item.id)}"><div class="rvf">
-        <div class="rvq">この${kind.t}のどこがわかりづらかったですか？（当てはまるものをすべて）</div>
-        <div class="rvc">${top.map((id) => `<label><input type="checkbox" data-rvc="${id}" ${d.causes.includes(id) ? 'checked' : ''}> ${esc(causeT(id))}</label>`).join('')}</div>
+        <div class="rvq">📝 この${kind.t}でわかりづらかったところは？${open ? '（当てはまるものをすべて）' : '<span class="dimt">（当てはまるものがあれば選んでください）</span>'}</div>
+        <div class="rvc">${top.map((id) => `<label><input type="checkbox" data-rvc="${id}" ${dd.causes.includes(id) ? 'checked' : ''}> ${esc(causeT(id))}</label>`).join('')}</div>
         ${extra.length ? `<div class="rvchips">${extra.map((id) => `<span class="rvchip">${esc(causeT(id))}<button data-rv="x:${id}" aria-label="外す">✕</button></span>`).join('')}</div>` : ''}
         ${rest.length ? `<select data-rvsel class="rvsel"><option value="">＋ ほかの原因を選んで追加（${rest.length}）</option>${rest.map((c) => `<option value="${c.id}">${esc(c.t)}</option>`).join('')}</select>` : ''}
-        <textarea data-rvt rows="3" maxlength="1000" placeholder="具体的に教えてください（例：「デフォルトゲートウェイ」が何かわからないまま図が進んだ）">${esc(d.comment)}</textarea>
-        ${d.err ? `<div class="rverr">${esc(d.err)}</div>` : ''}
-        <div class="btns"><button data-rv="cancel">やめる</button><button class="pri" data-rv="save">報告を保存</button></div></div></div>`;
+        ${open ? `<textarea data-rvt rows="3" maxlength="1000" placeholder="具体的に教えてください（例：「デフォルトゲートウェイ」が何かわからないまま図が進んだ）">${esc(dd.comment)}</textarea>
+        ${dd.err ? `<div class="rverr">${esc(dd.err)}</div>` : ''}
+        <div class="btns"><button data-rv="cancel">やめる</button><button class="pri" data-rv="save">報告を保存</button></div>` : ''}</div></div>`;
   }
 
   function record(item, d) {
@@ -126,14 +128,16 @@
   function input(e) {
     const box = e.target.closest('[data-rvid]');
     if (!box) return false;
-    const d = draft[box.dataset.rvid];
-    if (!d) return false;
+    const fresh = !draft[box.dataset.rvid];
+    if (fresh && !(e.type === 'change' && (e.target.matches('[data-rvc]') || (e.target.matches('[data-rvsel]') && e.target.value)))) return false;
+    const d = draft[box.dataset.rvid] || (draft[box.dataset.rvid] = { causes: [], comment: '' });
     if (e.target.matches('[data-rvc]')) {
       const c = e.target.dataset.rvc;
       d.causes = d.causes.filter((x) => x !== c);
       if (e.target.checked) d.causes.push(c);
       d.err = '';
       const er = box.querySelector('.rverr'); if (er) er.remove();
+      if (fresh) redraw(box, items[box.dataset.rvid]);
     } else if (e.target.matches('[data-rvt]')) { d.comment = e.target.value; }
     else if (e.target.matches('[data-rvsel]') && e.type === 'change' && e.target.value) {
       const c = e.target.value;

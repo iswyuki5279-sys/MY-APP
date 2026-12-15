@@ -513,3 +513,18 @@ button.big { width: 100%; padding: 14px; font-size: 15px; border-radius: 14px; t
 .rvchip button { border: 0; background: transparent; color: inherit; padding: 0 6px; font-size: 12px; line-height: 1.4; }
 .rvsel { width: 100%; font-size: 13.5px; padding: 8px; border-radius: 8px; }
 .hic { width: 18px; height: 18px; vertical-align: -3px; margin-right: 6px; color: var(--pri); }
+
+/* ---------- コマ送り（SPEC §4.2） ---------- */
+.player { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; width: 100%; }
+.fcount { font-size: 13px; color: var(--dim); min-width: 72px; text-align: center; }
+.fcount b { color: var(--ink); font-size: 15px; }
+.frame { margin: 10px 0 0; display: grid; gap: 8px; }
+.frame .fc { padding: 10px 12px; background: #f6f9ff; border: 1px solid #d6e3f8; border-radius: 10px; line-height: 1.7; }
+.frame .fc b { display: inline-block; margin-right: 8px; padding: 1px 8px; border-radius: 999px; background: var(--pri); color: #fff; font-size: 12px; }
+.hdr { border-collapse: collapse; width: 100%; font-size: 13px; background: #fff; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
+.hdr th { text-align: left; background: #eef2f8; padding: 6px 10px; font-size: 12px; color: var(--dim); }
+.hdr td { padding: 5px 10px; border-top: 1px solid var(--line2); }
+.hdr td:first-child { color: var(--dim); width: 38%; }
+.hdr tr.chg td { background: #fff8e1; font-weight: 700; }
+.hdr em { font-style: normal; color: var(--warn); font-size: 11.5px; }
+.fg .pkt.past { opacity: 0.38; }
