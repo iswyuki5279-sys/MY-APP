@@ -4,7 +4,7 @@
  * 記録は学習記録とは別のキー netlab.review.v1 に保存し、レポート画面で集計・書き出しする。 */
 (function () {
   const KEY = 'netlab.review.v1';
-  const VER = 'v3.2';
+  const VER = 'v4.0';
   const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
   // [[id|表示]] → 表示、[[id]] → 用語名、HTML タグを除く
   const plain = (t) => String(t == null ? '' : t)
@@ -33,6 +33,8 @@
     { id: 'why', t: '何のために学ぶのか（現場でどう役立つか）がわからない', k: 'stqp' },
     { id: 'wrong', t: '内容が正しくないと思う（誤り・矛盾）', k: 'stqp' },
     { id: 'ui', t: '表示が崩れている・文字が見切れている', k: 'stqp' },
+    { id: 'vague', t: '説明・動画が大ざっぱで、具体的に何が起きているかわからない', k: 'stqp' },
+    { id: 'spoon', t: 'ヒントや例で答えがわかってしまう（考える余地がない）', k: 'tqp' },
     { id: 'other', t: 'その他（自由記述に書く）', k: 'stqp' },
   ];
   const causeT = (c) => (CAUSES.find((x) => x.id === c) || { t: c }).t;
@@ -186,7 +188,7 @@
     const rs = RP.f === 'all' ? all : all.filter((r) => r.kind === RP.f);
     const max = Math.max(1, ...Object.values(s.byC));
     const stamp = new Date().toISOString().slice(0, 10);
-    el.innerHTML = `<div class="lwrap rvrep"><div class="lhead"><button data-rp="back">← 基礎ドリル</button><b>教材レビューレポート</b></div>
+    el.innerHTML = `<div class="lwrap rvrep"><div class="lhead"><button data-rp="back">← レッスン</button><b>教材レビューレポート</b></div>
       <p class="dimt">レッスンの図解・操作課題・確認問題と練習問題の下にある「📝 わかりづらい点を報告」で送った内容の一覧です。記録はこの端末のこのブラウザだけに保存されます。改善に使うときは、下のボタンで書き出して渡してください。</p>
       <div class="btns"><button class="pri" data-rp="copy" ${all.length ? '' : 'disabled'}>Markdown をコピー</button><button data-rp="md" ${all.length ? '' : 'disabled'}>Markdown を保存</button><button data-rp="json" ${all.length ? '' : 'disabled'}>JSON を保存</button>
         <button data-rp="clear" class="${RP.clear ? 'danger' : ''}" ${all.length ? '' : 'disabled'}>${RP.clear ? '本当に全部消す（もう一度押す）' : '報告を全部消す'}</button></div>
@@ -211,5 +213,8 @@
     };
   }
 
-  window.NLREV = { bar, click, input, renderReport, markdown, plain, count: () => Object.keys(db).length, CAUSES, KINDS, _db: () => db };
+  const stampD = () => new Date().toISOString().slice(0, 10);
+  const jsonOut = () => JSON.stringify({ app: 'NETWORK LAB', ver: VER, exported: new Date().toISOString(), causes: CAUSES.map(({ id, t }) => ({ id, t })), reviews: list() }, null, 2);
+  window.NLREV = { bar, click, input, renderReport, markdown, plain, count: () => Object.keys(db).length, CAUSES, KINDS, _db: () => db,
+    copyMd: () => copy(markdown()), saveMd: () => download(`network_lab_review_${stampD()}.md`, markdown(), 'text/markdown'), saveJson: () => download(`network_lab_review_${stampD()}.json`, jsonOut(), 'application/json'), download };
 })();

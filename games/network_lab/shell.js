@@ -1,0 +1,186 @@
+'use strict';
+/* 画面の外枠：下部メニュー・ホーム画面・☰メニュー（教材レビュー・学習記録・設定・使い方・この教材について）（SPEC §2） */
+(function () {
+  const $ = (s, r = document) => r.querySelector(s);
+  const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+  const NLL = window.NLL;
+  const L = window.NLLESSONS || [];
+  const TH = window.NLPRACTICE || [];
+  const G = window.NLG;
+  const toast = (m) => window.NLtoast && window.NLtoast(m);
+  const KEYS = ['netlab.v2', 'netlab.review.v1', 'netlab.settings', 'netlab.scn'];
+
+  // ---------- 設定 ----------
+  const SKEY = 'netlab.settings';
+  const SET = (window.NLSET = { anim: 1, layer: 'need', font: 'm' });
+  try { Object.assign(SET, JSON.parse(localStorage.getItem(SKEY) || '{}')); } catch (e) { /* 既定値 */ }
+  const saveSet = () => { try { localStorage.setItem(SKEY, JSON.stringify(SET)); } catch (e) { /* 無視 */ } };
+  function applySet() {
+    document.documentElement.dataset.font = SET.font;
+    const ls = $('#layer');
+    if (ls && window.UI && UI.setLayer && !UI.layerTouched) UI.setLayer(SET.layer);
+  }
+  applySet();
+
+  // ---------- ホーム ----------
+  function renderHome(el) {
+    const st = NLL.store;
+    const done = L.filter((l) => st.les3[l.id]).length;
+    const sc = (window.NL && NL.SCENARIOS || []).filter((s) => s.goals().length);
+    const simN = sc.filter((s) => st.sim && st.sim[s.id]).length;
+    const mast = TH.filter((t) => NLL.mastered(t.id)).length;
+    const terms = G.list.filter((g) => st.terms[g.id] && st.terms[g.id].got).length;
+    const next = L.findIndex((l, i) => NLL.isOpen(i) && !st.les3[l.id]);
+    const today = TH.filter((t) => NLL.thOpen(t) && !NLL.mastered(t.id)).slice(0, 3);
+    const last = st.last;
+    let cont = '';
+    if (last && last.k === 'lesson' && L[last.i]) cont = `<button class="pri big" data-h="les:${last.i}">▶ レッスン ${last.i}「${esc(L[last.i].title)}」を続ける</button>`;
+    else if (last && last.k === 'prac' && TH.find((t) => t.id === last.id)) cont = `<button class="pri big" data-h="prac:${last.id}">▶ 練習「${esc(TH.find((t) => t.id === last.id).t)}」を続ける</button>`;
+    else if (last && last.k === 'sim') { const s = sc.concat(NL.SCENARIOS).find((x) => x.id === last.id); if (s) cont = `<button class="pri big" data-h="sim:${s.id}">▶ ${esc(s.title.split('：')[0])} を続ける</button>`; }
+    if (!cont) cont = `<button class="pri big" data-h="les:0">▶ レッスン 0 からはじめる</button>`;
+    el.innerHTML = `<div class="lwrap home">
+      <div class="hhero">${window.NLART ? NLART.icon('router', 64) : ''}<div><h2>NETWORK LAB</h2><p class="dimt">ケーブル 1 本の接続から、IP アドレス・ゲートウェイ・NAT・ポート番号・時刻同期までを、手を動かして学ぶ教材です。</p></div></div>
+      <div class="card hcont"><h3>続きから</h3>${cont}</div>
+      <div class="hstat">
+        <button data-h="go:drill"><span>レッスン</span><b>${done}<small> ／ ${L.length}</small></b></button>
+        <button data-h="go:sim"><span>シミュレータ</span><b>${simN}<small> ／ ${sc.length} Step</small></b></button>
+        <button data-h="go:practice"><span>練習の習熟</span><b>${mast}<small> ／ ${TH.length}</small></b></button>
+        <button data-h="go:dict"><span>集めた用語</span><b>${terms}<small> ／ ${G.list.length}</small></b></button>
+      </div>
+      <div class="card"><h3>次にやること</h3>
+        ${next >= 0 ? `<button class="hrow" data-h="les:${next}"><b>📘 レッスン ${next}：${esc(L[next].title)}</b><span>${esc(L[next].goal)}</span></button>` : '<p>すべてのレッスンを終えました。シミュレータの Step で腕試しをしましょう。</p>'}
+        ${today.length ? `<p class="dimt" style="margin:10px 0 4px">今日の練習（まだ習熟していないテーマ）</p>${today.map((t) => `<button class="hrow" data-h="prac:${t.id}"><b>✏️ ${esc(t.t)}</b><span>連続 10 問正解で習熟</span></button>`).join('')}` : ''}
+      </div>
+      <div class="card"><h3>はじめての方へ</h3><p>レッスンで図を見て操作しながら基礎を学び、シミュレータで現場の機器を設置・設定して試します。わかりづらいところは、各設問の下の「📝 わかりづらい点を報告」から送れます。</p>
+        <div class="btns"><button data-h="menu:howto">使い方を見る</button><button data-h="menu:about">この教材について</button></div></div>
+    </div>`;
+  }
+  NLL.renderHome = renderHome;
+  $('#learn').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-h]');
+    if (!b || NLL.mode() !== 'home') return;
+    const [k, v] = b.dataset.h.split(':');
+    if (k === 'les') NLL.play(+v);
+    else if (k === 'prac') NLL.startPractice(v);
+    else if (k === 'sim') NLL.goSim(v);
+    else if (k === 'go') NLL.setMode(v);
+    else if (k === 'menu') openMenu(v);
+  });
+
+  // ---------- ☰ メニュー ----------
+  const menu = $('#menu');
+  let view = 'top', clearSure = false;
+  function openMenu(v = 'top') { view = v; clearSure = false; renderMenu(); menu.hidden = false; document.body.classList.add('menuopen'); }
+  function closeMenu() { menu.hidden = true; document.body.classList.remove('menuopen'); }
+  NLL.openMenu = openMenu;
+  $('#menuBtn').addEventListener('click', () => (menu.hidden ? openMenu() : closeMenu()));
+  function sheet(title, body, back) {
+    return `<div class="msheet" role="dialog" aria-label="${esc(title)}"><div class="mhead">${back ? '<button data-mn="top">← 戻る</button>' : ''}<b>${esc(title)}</b><button data-mn="close" aria-label="閉じる">✕</button></div><div class="mbody">${body}</div></div>`;
+  }
+  function renderMenu() {
+    const nrev = window.NLREV ? NLREV.count() : 0;
+    if (view === 'top') {
+      menu.innerHTML = sheet('メニュー', `
+        <h4>📝 教材レビュー（${nrev} 件）</h4>
+        <div class="mlist"><button data-mn="rv:open">レポートを見る</button><button data-mn="rv:copy" ${nrev ? '' : 'disabled'}>Markdown をコピー</button><button data-mn="rv:md" ${nrev ? '' : 'disabled'}>Markdown を保存</button><button data-mn="rv:json" ${nrev ? '' : 'disabled'}>JSON を保存</button></div>
+        <h4>💾 学習記録</h4>
+        <div class="mlist"><button data-mn="bk:save">バックアップを保存</button><button data-mn="bk:load">バックアップから復元</button><button data-mn="bk:reset" class="${clearSure ? 'danger' : ''}">${clearSure ? '本当にリセットする（もう一度押す）' : '学習記録をリセット'}</button></div>
+        <p class="note">記録はこの端末のこのブラウザだけに保存されています。端末を替えるときは、バックアップを保存して新しい端末で復元してください。リセットしても教材レビューは消えません。</p>
+        <h4>⚙ その他</h4>
+        <div class="mlist"><button data-mn="settings">設定</button><button data-mn="howto">使い方</button><button data-mn="about">この教材について</button><a class="mlink" href="../../index.html">← アプリ集のメニューへ戻る</a></div>`);
+    } else if (view === 'settings') {
+      const opt = (k, v, t) => `<button data-set="${k}:${v}" class="${String(SET[k]) === String(v) ? 'on' : ''}">${t}</button>`;
+      menu.innerHTML = sheet('設定', `
+        <h4>レッスンの動画の速さ</h4><div class="btns">${opt('anim', 1.6, 'ゆっくり')}${opt('anim', 1, 'ふつう')}${opt('anim', 0.6, 'はやい')}</div>
+        <h4>シミュレータの表示レイヤ（最初に開いたとき）</h4><div class="btns">${opt('layer', 'need', '必要な情報だけ')}${opt('layer', 'all', 'すべて')}</div>
+        <h4>文字の大きさ</h4><div class="btns">${opt('font', 'm', 'ふつう')}${opt('font', 'l', '大きい')}</div>`, true);
+    } else if (view === 'howto') {
+      menu.innerHTML = sheet('使い方', `
+        <ol class="howl">
+          <li><b>🏠 ホーム</b>：続きから再開できます。進み具合と、次にやることが表示されます。</li>
+          <li><b>📘 レッスン</b>：図を見て操作 → 操作課題 → 確認問題の順に進みます。前のレッスンを終えると次が開きます。操作課題で困ったら「ヒント」を押します（使った数は結果に表示されます）。</li>
+          <li><b>🖧 シミュレータ</b>：上の選択欄で Step を選びます。右（スマホでは下）の「シナリオ」に、状況・条件・手元の資料・完了条件が書いてあります。
+            <ul><li>インベントリの機器カードを押してから設置場所を押すと置けます。</li><li>置いた機器はそのままドラッグで動かせます。タップすると設定と状態が開きます。</li><li>ケーブルのカードを押してから、つなぐ 2 台を順に押すと配線できます。</li><li>取り外すときは、機器やケーブルを選んで、設定欄の「取り外す」を押します。</li><li>「表示」で、画面に出す情報（必要な情報だけ・物理・アドレス・時刻・すべて）を切り替えられます。</li></ul></li>
+          <li><b>✏️ 練習</b>：同じテーマの問題を続けて解けます。連続 10 問正解で「習熟」です。</li>
+          <li><b>📖 辞典</b>：点線の下線の用語を押すと登録されます。</li>
+          <li><b>📝 わかりづらい点を報告</b>：各設問の下から送れます。集めた報告は ☰ メニューの「教材レビュー」から書き出せます。</li>
+        </ol>`, true);
+    } else if (view === 'about') {
+      menu.innerHTML = sheet('この教材について', `
+        <p>学習教材のため、正確さを最優先しています。数値・用語・挙動は次の一次資料で確認したものを使っています。</p>
+        <ul class="howl">
+          <li>IPv4：RFC 791 ／ ARP：RFC 826 ／ プライベートアドレス：RFC 1918 ／ リンクローカル：RFC 3927</li>
+          <li>DHCP：RFC 2131・2132 ／ SNTP・NTP：RFC 5905（§14 が SNTP）</li>
+          <li>ポート番号：RFC 6335 ／ TCP：RFC 9293 ／ UDP：RFC 768 ／ ICMP：RFC 792</li>
+          <li>ケーブル・光・PoE：IEEE 802.3（802.3z・802.3af・802.3at）</li>
+          <li>例に使うアドレス：RFC 5737 の文書用アドレス（198.51.100.0/24・203.0.113.0/24）</li>
+          <li>用語の表記：JPNIC インターネット用語集</li>
+        </ul>
+        <h4>シミュレータとして簡略化している点</h4>
+        <ul class="howl">
+          <li>時間はシミュレーション時間です。パケットが見えるよう、1 区間の伝送に約 0.5〜1.3 秒かけています（実際はマイクロ秒〜ミリ秒）。</li>
+          <li>DHCP の待ち時間は短くしています。リンクローカルの手順（Probe・Announce）は RFC 3927 の値どおりです。</li>
+          <li>SNTP の「同期済」は、誤差が往復遅延の半分以内（最低 1 秒）のときとしています。</li>
+          <li>TCP は接続確立の最初の往復まで、HTTP・HTTPS の中身は扱いません。</li>
+          <li>NAPT の外側ポートは 40000 番から順に割り当てます。</li>
+          <li>光モジュールは SX＝マルチモード、LX＝シングルモード専用として扱います。PoE はポートごとの電力の上限だけを判定し、スイッチ全体の給電容量は扱いません。</li>
+        </ul>
+        <p class="note">例え話は理解を助けるためのもので、厳密な定義ではありません。</p>`, true);
+    }
+  }
+  menu.addEventListener('click', (e) => {
+    if (e.target === menu) { closeMenu(); return; }
+    const s = e.target.closest('[data-set]');
+    if (s) {
+      const [k, v] = s.dataset.set.split(':');
+      SET[k] = k === 'anim' ? +v : v; saveSet();
+      if (k === 'layer' && window.UI && UI.setLayer) UI.setLayer(v);
+      applySet(); renderMenu(); return;
+    }
+    const b = e.target.closest('[data-mn]');
+    if (!b) { if (!e.target.closest('[data-mn="bk:reset"]') && clearSure) { clearSure = false; renderMenu(); } return; }
+    const a = b.dataset.mn;
+    if (a !== 'bk:reset') clearSure = false;
+    if (a === 'close') return closeMenu();
+    if (a === 'top' || a === 'settings' || a === 'howto' || a === 'about') { view = a; renderMenu(); return; }
+    if (a === 'rv:open') { closeMenu(); NLL.setMode('report'); return; }
+    if (a === 'rv:copy') NLREV.copyMd();
+    if (a === 'rv:md') NLREV.saveMd();
+    if (a === 'rv:json') NLREV.saveJson();
+    if (a === 'bk:save') backup();
+    if (a === 'bk:load') $('#restoreFile').click();
+    if (a === 'bk:reset') {
+      if (!clearSure) { clearSure = true; renderMenu(); return; }
+      try { localStorage.removeItem('netlab.v2'); localStorage.removeItem('netlab.scn'); } catch (err) { /* 無視 */ }
+      location.reload();
+    }
+  });
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !menu.hidden) closeMenu(); });
+
+  // ---------- 学習記録のバックアップと復元 ----------
+  function backup() {
+    const data = {};
+    KEYS.forEach((k) => { try { const v = localStorage.getItem(k); if (v != null) data[k] = v; } catch (e) { /* 無視 */ } });
+    const out = JSON.stringify({ app: 'NETWORK LAB', kind: 'backup', ver: 'v4.0', exported: new Date().toISOString(), data }, null, 2);
+    NLREV.download(`network_lab_backup_${new Date().toISOString().slice(0, 10)}.json`, out, 'application/json');
+    toast('バックアップを保存しました');
+  }
+  $('#restoreFile').addEventListener('change', (e) => {
+    const f = e.target.files && e.target.files[0];
+    e.target.value = '';
+    if (!f) return;
+    const r = new FileReader();
+    r.onload = () => {
+      let j;
+      try { j = JSON.parse(r.result); } catch (err) { toast('読み込めませんでした（JSON ではありません）'); return; }
+      if (!j || j.app !== 'NETWORK LAB' || j.kind !== 'backup' || !j.data || typeof j.data !== 'object') { toast('NETWORK LAB のバックアップファイルではありません'); return; }
+      try { KEYS.forEach((k) => { if (typeof j.data[k] === 'string') { JSON.parse(j.data[k] === '' ? '""' : (k === 'netlab.scn' ? JSON.stringify(j.data[k]) : j.data[k])); localStorage.setItem(k, j.data[k]); } }); } catch (err) { toast('バックアップの中身が壊れています'); return; }
+      toast('復元しました。読み込み直します');
+      setTimeout(() => location.reload(), 600);
+    };
+    r.readAsText(f);
+  });
+
+  // ホームが既定の画面のときは、ここで描き直す（learn.js より後に読み込むため）
+  if (NLL.mode() === 'home') renderHome($('#learn'));
+})();

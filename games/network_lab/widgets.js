@@ -30,10 +30,10 @@
       const a = e.target.closest('[data-a]');
       if (!a) return;
       const k = a.dataset.a;
-      if (k === 'cable') { st.wiring = !st.wiring; st.from = null; if (st.wiring) api.done(0); draw(); return; }
+      if (k === 'cable') { st.wiring = !st.wiring; st.from = null; draw(); return; }
       if (k === 'send') {
-        if (!(st.pc && st.pr)) { draw(); say(el, 'プリンタまでの道がまだつながっていません。両方の機器をスイッチにつなぎましょう。', 'ng'); return; }
-        st.sent = true; draw(); say(el, '届きました！ ケーブルでつながり（リンクアップ）、スイッチがフレームをプリンタへ渡しました。', 'ok'); setTimeout(() => api.done(3), 1400); return;
+        if (!(st.pc && st.pr)) { draw(); say(el, '届きませんでした。プリンタまでの道がまだつながっていません。', 'ng'); return; }
+        st.sent = true; draw(); say(el, '届きました！ ケーブルでつながり（リンクアップ）、スイッチがフレームをプリンタへ渡しました。', 'ok'); setTimeout(() => api.done(2), 1400); return;
       }
       if (k.startsWith('n:')) {
         const id = k.slice(2);
@@ -41,9 +41,9 @@
         if (!st.from) { st.from = id; draw(); say(el, 'もう 1 台をタップ'); return; }
         const pair = [st.from, id].sort().join('-');
         st.from = null;
-        if (pair === 'pc-sw' && !st.pc) { st.pc = true; st.cable--; api.done(1); }
-        else if (pair === 'pr-sw' && !st.pr) { st.pr = true; st.cable--; api.done(2); }
-        else if (pair === 'pc-pr') { draw(); say(el, 'この課題では、スイッチを中心にしてつなぎます。', 'ng'); return; }
+        if (pair === 'pc-sw' && !st.pc) { st.pc = true; st.cable--; api.done(0); }
+        else if (pair === 'pr-sw' && !st.pr) { st.pr = true; st.cable--; api.done(1); }
+        else if (pair === 'pc-pr') { draw(); say(el, '条件を見直しましょう：この課題では、ケーブルはスイッチを中心につなぎます。', 'ng'); return; }
         else { draw(); say(el, 'その 2 台はつなげません。', 'ng'); return; }
         if (!st.cable) st.wiring = false;
         draw(); say(el, '両端のランプが点きました（リンクアップ）。', 'ok');
@@ -96,7 +96,7 @@
     draw();
     el.onchange = (e) => {
       const k = e.target.dataset.a;
-      if (k === 'dst' || k === 'src') { env[k] = e.target.value; if (env.dst === 'pr') api.done(1); }
+      if (k === 'dst' || k === 'src') { env[k] = e.target.value; }
     };
     el.onclick = (e) => {
       const a = e.target.closest('button[data-a]');
@@ -110,9 +110,11 @@
         return;
       }
       if (k === 'send') {
-        if (env.dst !== 'pr') return draw('宛先がプリンタになっていません。', 'ng');
-        if (env.src !== 'pc') return draw('送信元が自分（PC）ではありません。送信元が違うと、返事が別の機器に行ってしまいます。', 'ng');
-        api.done(1); api.done(2);
+        if (!env.dst || !env.src) return draw('宛先と送信元の両方を書いてください。', 'ng');
+        if (env.dst !== 'pr') return draw(`封筒は ${devs[env.dst][0]} に届きました。プリンタには届いていません。`, 'ng');
+        api.done(1);
+        if (env.src !== 'pc') return draw(`プリンタに届きました。でも返事は送信元の ${devs[env.src][1]}（${devs[env.src][0]}）へ返るので、PC には戻りません。`, 'warn');
+        api.done(2);
         draw('届きました。プリンタは送信元 192.168.10.20 を見て、PC に返事を返せます。', 'ok');
       }
     };
@@ -131,8 +133,8 @@
     };
     const draw = () => {
       const same = net(A, p) === net(B, p);
-      el.innerHTML = `<div class="sub3"><div><b class="mono">${n2ip(A)}</b><div class="bin">${bits(A)}</div><div class="dimt">ネットワーク部 → ${n2ip(net(A, p))}</div></div>
-        <div><b class="mono">${n2ip(B)}</b><div class="bin">${bits(B)}</div><div class="dimt">ネットワーク部 → ${n2ip(net(B, p))}</div></div>
+      el.innerHTML = `<div class="sub3"><div><b class="mono">${n2ip(A)}</b><div class="bin">${bits(A)}</div></div>
+        <div><b class="mono">${n2ip(B)}</b><div class="bin">${bits(B)}</div></div>
         <div class="mrow"><span>マスク /${p}（${n2ip(mask(p))}）</span>${phase < 2 ? `<input type="range" min="8" max="30" value="${p}" data-a="p">` : ''}</div>
         <div class="bk"><span class="sw n">ネットワーク部</span><span class="sw h">ホスト部</span></div></div>
         <div class="btns"><button data-a="same">同じネットワーク</button><button data-a="diff">別のネットワーク</button></div>
@@ -149,8 +151,8 @@
       msg = `${ok ? '正解' : '不正解'}：/${p} で切り出すと ${n2ip(net(A, p))} と ${n2ip(net(B, p))} → ${same ? '同じネットワーク' : '別のネットワーク'}です。`;
       cls = ok ? 'ok' : 'ng';
       if (ok) {
-        if (phase === 0 && p === 24) { api.done(0); phase = 1; msg += ' 次はスライダーで /16 にして判定しましょう。'; }
-        else if (phase === 1 && p === 16) { api.done(1); phase = 2; msg += ' ランダム問題に進みます。'; rnd(); }
+        if (phase === 0 && p === 24) { api.done(0); phase = 1; }
+        else if (phase === 1 && p === 16) { api.done(1); phase = 2; msg += ' ここからランダム問題です。'; rnd(); }
         else if (phase === 2) { score++; if (score >= 3) { api.done(2); msg += ' 3 問正解！'; } else rnd(); }
       } else if (phase === 2) rnd();
       draw();
@@ -160,11 +162,11 @@
   // レッスン 4：ARP
   W.arp = function (el, api) {
     const H = [['B', '192.168.1.20', '02:00:00:00:00:0b'], ['C', '192.168.1.30', '02:00:00:00:00:0c'], ['D', '192.168.1.40', '02:00:00:00:00:0d']];
-    let stage = 0, lit = [], msg = 'PC A（192.168.1.10）が 192.168.1.30 にデータを送りたいのですが、相手の MAC アドレスがわかりません。', cls = '', table = [];
+    let stage = 0, lit = [], msg = '', cls = '', table = [];
     const draw = () => {
       el.innerHTML = `<svg viewBox="0 0 520 200" class="wsvg"><g class="wn" transform="translate(70,100)"><rect x="-60" y="-24" width="120" height="48" rx="8"/><text y="-3">PC A</text><text class="s" y="13">192.168.1.10</text></g>
-        ${H.map(([n, ip, m], i) => `<line x1="130" y1="100" x2="340" y2="${40 + i * 60}" class="wl ${lit.includes(n) ? 'hot' : ''}"/><g class="wn${stage === 1 ? ' tap' : ''}" data-a="h:${n}" transform="translate(420,${40 + i * 60})"><rect x="-80" y="-22" width="160" height="44" rx="8"/><text y="-3">PC ${n}　${ip}</text><text class="s" y="13">${m}</text></g>`).join('')}</svg>
-        <div class="btns"><button data-a="req" ${stage === 0 ? '' : 'disabled'}>ARP 要求を送る（ブロードキャスト）</button><button class="pri" data-a="data" ${stage === 2 ? '' : 'disabled'}>データを送る</button></div>
+        ${H.map(([n, ip, m], i) => `<line x1="130" y1="100" x2="340" y2="${40 + i * 60}" class="wl ${lit.includes(n) ? 'hot' : ''}"/><g class="wn${stage === 1 ? ' tap' : ''}" data-a="h:${n}" transform="translate(420,${40 + i * 60})"><rect x="-80" y="-22" width="160" height="44" rx="8"/><text y="-3">PC ${n}　${ip}</text><text class="s" y="13">MAC ${table.some((t) => t[0] === ip) ? m : '？（PC A は知らない）'}</text></g>`).join('')}</svg>
+        <div class="btns"><button data-a="req" ${stage === 0 ? '' : 'disabled'}>ARP 要求を送る</button><button class="pri" data-a="data" ${stage === 3 ? 'disabled' : ''}>データを送る</button></div>
         <table class="tbl mono"><tr><th colspan="2">PC A の ARP テーブル</th></tr>${table.length ? table.map(([ip, m]) => `<tr><td>${ip}</td><td>${m}</td></tr>`).join('') : '<tr><td colspan="2" class="dimt">（空）</td></tr>'}</table><p class="wmsg ${cls}">${msg}</p>`;
     };
     draw();
@@ -172,12 +174,15 @@
       const a = e.target.closest('[data-a]');
       if (!a) return;
       const k = a.dataset.a;
-      if (k === 'req') { stage = 1; lit = ['B', 'C', 'D']; msg = '「192.168.1.30 の人はいますか？」が全員に届きました。応答するのはどの機器？ タップしてください。'; cls = ''; api.done(0); }
+      if (k === 'req') { stage = 1; lit = ['B', 'C', 'D']; msg = '「192.168.1.30 の人はいますか？」がブロードキャストで全員に届きました。応答するのはどの機器？ タップしてください。'; cls = ''; }
       else if (k.startsWith('h:') && stage === 1) {
         const h = H.find((x) => x[0] === k.slice(2));
         if (h[1] !== '192.168.1.30') { msg = `PC ${h[0]} は ${h[1]} なので、要求を受け取っても答えません。`; cls = 'ng'; }
-        else { stage = 2; lit = ['C']; table = [[h[1], h[2]]]; msg = `PC C が「192.168.1.30 は ${h[2]} です」と、PC A だけに応答しました。ARP テーブルに登録されました。`; cls = 'ok'; api.done(1); }
-      } else if (k === 'data' && stage === 2) { lit = ['C']; msg = '宛先 MAC を 02:00:00:00:00:0c にして、PC C だけにデータを送りました。'; cls = 'ok'; api.done(2); }
+        else { stage = 2; lit = ['C']; table = [[h[1], h[2]]]; msg = `PC C が「192.168.1.30 は ${h[2]} です」と、PC A だけに応答しました。ARP テーブルに登録されました。`; cls = 'ok'; api.done(0); }
+      } else if (k === 'data') {
+        if (stage < 2) { msg = '送れませんでした。宛先の MAC アドレスがわからないので、フレームを作れません。'; cls = 'ng'; }
+        else { stage = 3; lit = ['C']; msg = '宛先 MAC を 02:00:00:00:00:0c にして、PC C だけにデータを送りました。'; cls = 'ok'; api.done(1); }
+      }
       draw();
     };
   };
@@ -207,14 +212,14 @@
       const k = a.dataset.a;
       if (k.startsWith('o:')) {
         const t = k.slice(2);
-        if (t !== ORDER[picked.length]) { picked = []; msg = `「${t}」はまだです。最初からやり直しましょう（ヒント：まずクライアントがサーバを探します）。`; cls = 'ng'; }
+        if (t !== ORDER[picked.length]) { picked = []; msg = `「${t}」は ${picked.length + 1} 番目ではありません。最初から並べ直しましょう。`; cls = 'ng'; }
         else { picked.push(t); msg = ''; if (picked.length === 4) { msg = '正解！ DISCOVER → OFFER → REQUEST → ACK（RFC 2131）'; cls = 'ok'; api.done(0); } }
         draw(); return;
       }
       if (k === 'srv') { srv = !srv; draw(); return; }
       if (k === 'boot' && !busy) {
         ll = false; cam = '取得中…';
-        if (srv) run(['DHCP DISCOVER（ブロードキャスト）', 'DHCP OFFER：192.168.1.100 を提案', 'DHCP REQUEST', 'DHCP ACK：192.168.1.100/24・GW 192.168.1.1'], () => { cam = '192.168.1.100/24（DHCP）'; msg = 'DHCP サーバが動いているので、通常のアドレスをもらえました。サーバを止めてから再起動してみましょう。'; cls = ''; });
+        if (srv) run(['DHCP DISCOVER（ブロードキャスト）', 'DHCP OFFER：192.168.1.100 を提案', 'DHCP REQUEST', 'DHCP ACK：192.168.1.100/24・GW 192.168.1.1'], () => { cam = '192.168.1.100/24（DHCP）'; msg = 'DHCP サーバが動いているので、通常のアドレスをもらえました。'; cls = ''; });
         else run(['DHCP DISCOVER（1 回目）… 応答なし', 'DHCP DISCOVER（2 回目）… 応答なし', 'DHCP DISCOVER（3 回目）… 応答なし', 'DHCP をあきらめ、候補 169.254.37.142 を選ぶ（169.254.1.0〜169.254.254.255 から）', 'ARP Probe 1/3（送信元IP 0.0.0.0）', 'ARP Probe 2/3', 'ARP Probe 3/3', '誰も使っていない → 169.254.37.142/16 を使用開始', 'ARP Announce 1/2', 'ARP Announce 2/2'], () => { cam = '169.254.37.142/16（リンクローカル）'; ll = true; msg = 'DHCP サーバがいないので、リンクローカルアドレスになりました。'; cls = 'warn'; api.done(1); });
         return;
       }
@@ -233,7 +238,7 @@
         ${stage === 3 ? '<circle r="8" class="wpk"><animateMotion dur="1.6s" fill="freeze" path="M70,60 L450,60"/></circle>' : ''}</svg>
         <div class="env"><span>宛先IP：<b class="mono">198.51.100.10</b>（最終目的地）</span><span>宛先MAC：</span>
         ${[['02:00:00:00:99:10', 'サーバの MAC'], ['02:00:00:00:10:01', 'ルータ（LAN 側）の MAC'], ['ff:ff:ff:ff:ff:ff', 'ブロードキャスト']].map(([m, t]) => `<button data-a="m:${m}" class="${mac === m ? 'on' : ''}">${t}<br><span class="mono">${m}</span></button>`).join('')}</div>
-        <div class="row"><input data-a="gwin" placeholder="デフォルトゲートウェイ（例 192.168.10.1）" value="${gw}" inputmode="decimal"><button data-a="setgw">設定</button></div>
+        <div class="row"><input data-a="gwin" placeholder="デフォルトゲートウェイ x.x.x.x" value="${gw}" inputmode="decimal"><button data-a="setgw">設定</button></div>
         <div class="btns"><button class="pri" data-a="send">送る</button></div><p class="wmsg ${cls}">${msg}</p>`;
     };
     draw();
@@ -252,13 +257,15 @@
         const v = el.querySelector('[data-a="gwin"]').value.trim();
         if (!/^\d{1,3}(\.\d{1,3}){3}$/.test(v) || v.split('.').some((x) => +x > 255)) { msg = 'IPv4 アドレスの形で入力してください。'; cls = 'ng'; }
         else if (net(ip2n(v), 24) !== net(ip2n('192.168.10.20'), 24)) { msg = `${v} は自分のネットワーク（192.168.10.0/24）の外にあるので、ゲートウェイにできません。`; cls = 'ng'; }
-        else if (v !== '192.168.10.1') { msg = `${v} は同じネットワークですが、ルータではありません（ARP に誰も答えず、送れません）。ルータの LAN 側アドレスを入れましょう。`; cls = 'ng'; }
+        else if (v !== '192.168.10.1') { msg = `${v} は同じネットワークですが、そのアドレスの機器はいません（ARP に誰も答えず、送れません）。`; cls = 'ng'; }
         else { gw = v; msg = 'ゲートウェイを設定しました。'; cls = 'ok'; stage = Math.max(stage, 2); api.done(1); }
         draw(); return;
       }
       if (k === 'send') {
         if (!gw) { msg = '宛先は別のネットワーク（198.51.100.0/24）です。ゲートウェイがないので、PC は送り出せません。'; cls = 'ng'; }
-        else if (mac !== '02:00:00:00:10:01') { msg = '宛先 MAC をルータにしてください。'; cls = 'ng'; }
+        else if (!mac) { msg = 'フレームの宛先 MAC が決まっていません。'; cls = 'ng'; }
+        else if (mac === 'ff:ff:ff:ff:ff:ff') { msg = 'ブロードキャストはルータを越えないので、サーバには届きません。'; cls = 'ng'; }
+        else if (mac !== '02:00:00:00:10:01') { msg = '届きませんでした。その MAC アドレスの機器は LAN の中にいないので、フレームを受け取る機器がありません。'; cls = 'ng'; }
         else { stage = 3; msg = 'ルータ経由でサーバに届きました！'; cls = 'ok'; setTimeout(() => api.done(2), 1600); }
         draw();
       }
@@ -273,7 +280,7 @@
     const best = (d, rows) => rows.filter((r) => net(ip2n(d), r[1]) === ip2n(r[0])).sort((a, b) => b[1] - a[1])[0];
     const draw = () => {
       const rows = R.filter((r, i) => !(del && i === 3));
-      el.innerHTML = `${qi < Q.length ? `<p>届いたパケット：宛先 <b class="mono big">${Q[qi]}</b>（${qi + 1}/${Q.length}）→ 使う経路をタップ</p>` : `<p>振り分け完了。次はデフォルトルートを消してみましょう。</p>`}
+      el.innerHTML = `${qi < Q.length ? `<p>届いたパケット：宛先 <b class="mono big">${Q[qi]}</b>（${qi + 1}/${Q.length}）→ 使う経路をタップ</p>` : `<p>4 つの振り分けが完了しました。</p>`}
         <table class="tbl mono rtw">${R.map((r, i) => `<tr data-a="r:${i}" class="${del && i === 3 ? 'gone' : ''}"><td>${r[0]}/${r[1]}</td><td>${r[2]}</td></tr>`).join('')}</table>
         <div class="btns"><button data-a="del" ${qi < Q.length ? 'disabled' : ''}>${del ? 'デフォルトルートを戻す' : 'デフォルトルートを消す'}</button><button data-a="try" ${qi < Q.length || !del ? 'disabled' : ''}>198.51.100.10 宛てを送る</button></div><p class="wmsg ${cls}">${msg}</p>`;
       void rows;
@@ -377,8 +384,9 @@
       el.innerHTML = `<p>カメラの時計：<b class="mono big ${fixed ? 'ok' : 'warn'}">${fixed ? fmt(T.T4 + 300000) + '（補正後）' : fmt(T.T4) + '（受信時点）'}</b></p>
         <table class="tbl mono ts">${['T1', 'T2', 'T3', 'T4'].map((k, i) => `<tr><th>${k} ${['カメラが送った（カメラの時計）', 'サーバが受けた（サーバの時計）', 'サーバが返した（サーバの時計）', 'カメラが受けた（カメラの時計）'][i]}</th><td>${i < shown ? fmt(T[k]) : '—'}</td></tr>`).join('')}</table>
         <div class="btns"><button data-a="send" ${shown ? 'disabled' : ''}>SNTP 要求を送る（UDP 123）</button></div>
-        ${shown === 4 ? `<p>ずれ θ を求める式は？</p><div class="btns">${['(T4−T1)−(T3−T2)', '((T2−T1)+(T3−T4))/2', '(T1+T4)/2'].map((f, i) => `<button data-a="f:${i}">${f}</button>`).join('')}</div>` : ''}
-        ${stage >= 1 ? `<p>θ = ((T2−T1)+(T3−T4))/2 = ((5分0.050秒)+(4分59.950秒))/2 = <b>+5分0.000秒</b>（カメラは 5 分遅れ）<br>δ = (T4−T1)−(T3−T2) = 110 ms − 10 ms = <b>100 ms</b>（往復の遅延）</p><div class="btns"><button class="pri" data-a="fix" ${fixed ? 'disabled' : ''}>時計を θ だけ進めて補正</button></div>` : ''}
+        ${shown === 4 && stage === 0 ? `<p>ずれ θ を求める式は？</p><div class="btns">${['(T4−T1)−(T3−T2)', '((T2−T1)+(T3−T4))/2', '(T1+T4)/2'].map((f, i) => `<button data-a="f:${i}">${f}</button>`).join('')}</div>` : ''}
+        ${stage === 1 ? `<p>式 θ = ((T2−T1)+(T3−T4))/2 に T1〜T4 を入れると、θ はいくつ？</p><div class="btns">${['＋5 分', '−5 分', '＋100 ms', '＋50 ms'].map((v, i) => `<button data-a="v:${i}">${v}</button>`).join('')}</div>` : ''}
+        ${stage >= 2 ? `<p>θ = ((T2−T1)+(T3−T4))/2 = ((5分0.050秒)+(4分59.950秒))/2 = <b>+5分0.000秒</b>（カメラは 5 分遅れ）<br>δ = (T4−T1)−(T3−T2) = 110 ms − 10 ms = <b>100 ms</b>（往復の遅延）</p><div class="btns"><button class="pri" data-a="fix" ${fixed ? 'disabled' : ''}>時計を θ だけ進めて補正</button></div>` : ''}
         <p class="wmsg ${cls}">${msg}</p>`;
     };
     draw();
@@ -388,9 +396,17 @@
       const k = a.dataset.a;
       if (k === 'send') { for (let i = 1; i <= 4; i++) setTimeout(() => { shown = i; if (i === 4) api.done(0); draw(); }, 500 * i); return; }
       if (k.startsWith('f:')) {
-        if (k === 'f:1') { stage = 1; msg = '正解（RFC 5905）。'; cls = 'ok'; api.done(1); }
+        if (k === 'f:1') { stage = Math.max(stage, 1); msg = '正しい式です（RFC 5905）。'; cls = 'ok'; }
         else if (k === 'f:0') { msg = 'それは往復の遅延 δ の式です。'; cls = 'ng'; }
         else { msg = 'その式では、時計のずれは求まりません。'; cls = 'ng'; }
+        draw(); return;
+      }
+      if (k.startsWith('v:') && stage === 1) {
+        const i = +k.slice(2);
+        if (i === 0) { stage = 2; msg = '正解。カメラの時計は 5 分遅れています。'; cls = 'ok'; api.done(1); }
+        else if (i === 1) { msg = '符号に注意。T2−T1 はプラス（サーバの時刻の方が進んでいる）です。'; cls = 'ng'; }
+        else if (i === 2) { msg = '100 ms は往復の遅延 δ の値です。'; cls = 'ng'; }
+        else { msg = '50 ms は片道にかかった時間です。'; cls = 'ng'; }
         draw(); return;
       }
       if (k === 'fix') { fixed = true; msg = '受信時点のカメラの時計 10:00:00.110 に 5 分を足し、正しい時刻 10:05:00.110 になりました。'; cls = 'ok'; api.done(2); draw(); }
@@ -432,9 +448,9 @@
     const jobs = [
       { t: '正面入口のカメラ（事務所ラックから 35 m、PoE 受電 802.3af）', fig: () => `${A.dev('switch', 70, 50, { label: 'スイッチ', s: 0.9 })}<line class="ln" x1="110" y1="50" x2="400" y2="50"/><text class="ts" x="255" y="40" text-anchor="middle">35 m</text>${A.dev('camera', 450, 50, { label: '固定カメラ', s: 0.9 })}`,
         opts: [['LAN ケーブル＋PoE 対応スイッチ', 1, '35 m は LAN ケーブルの上限 100 m 以内。PoE 対応スイッチならカメラに電気も届きます。'], ['LAN ケーブル＋PoE 非対応スイッチ', 0, 'データは届いても電気が届かないので、PoE 受電専用のカメラは起動しません。'], ['光ファイバー＋SFP をカメラに直接', 0, 'このカメラには SFP スロットがなく、光ファイバーでは電気（PoE）も送れません。']] },
-      { t: '駐車場ポールのカメラ（事務所ラックから 150 m、PoE 受電 802.3af）', fig: () => `${A.dev('poesw', 70, 50, { label: 'PoEスイッチ', s: 0.9 })}<line class="ln fib" x1="110" y1="50" x2="330" y2="50"/><text class="ts" x="220" y="40" text-anchor="middle">150 m</text>${A.dev('mc', 370, 50, { label: 'メディアコンバータ', s: 0.9 })}<line class="ln" x1="405" y1="50" x2="440" y2="50"/>${A.dev('camera', 480, 50, { label: '固定カメラ', s: 0.9 })}`,
+      { t: '駐車場ポールのカメラ（事務所ラックから 150 m、PoE 受電 802.3af）', fig: () => `${A.dev('poesw', 70, 50, { label: '事務所ラック', s: 0.9 })}<line class="ln off" x1="110" y1="50" x2="430" y2="50" stroke-dasharray="6 5"/><text class="ts" x="270" y="40" text-anchor="middle">150 m（何でつなぐ？）</text>${A.dev('camera', 470, 50, { label: '駐車場ポール', s: 0.9 })}`,
         opts: [['LAN ケーブル 1 本で直接', 0, '150 m は LAN ケーブル 1 区間の上限 100 m を超えます。'], ['マルチモード光＋SFP-SX を両端に＋PoE 対応メディアコンバータ', 1, 'SX とマルチモードで最大 550 m。メディアコンバータの PoE 給電ポートからカメラへ電気も送れます。'], ['マルチモード光＋SFP-SX と SFP-LX を 1 つずつ', 0, 'SX（850 nm）と LX（1310 nm）は波長が違うので通信できません。両端を同じ規格にします。']] },
-      { t: 'PTZ カメラ（最大 20 W を使う例）を PoE 非対応スイッチの先につなぐ', fig: () => `${A.dev('switch', 70, 50, { label: 'L2スイッチ', s: 0.9 })}<line class="ln" x1="110" y1="50" x2="230" y2="50"/>${A.dev('injector', 270, 50, { label: 'インジェクタ', s: 0.9 })}<line class="ln" x1="300" y1="50" x2="420" y2="50"/>${A.dev('ptz', 470, 50, { label: 'PTZカメラ', s: 0.9 })}`,
+      { t: 'PTZ カメラ（最大 20 W を使う例）を PoE 非対応スイッチの先につなぐ', fig: () => `${A.dev('switch', 70, 50, { label: 'PoE非対応スイッチ', s: 0.9 })}<line class="ln" x1="110" y1="50" x2="225" y2="50"/><rect class="boxw" x="225" y="28" width="90" height="44" rx="8" stroke-dasharray="5 4"/><text class="tb" x="270" y="56" text-anchor="middle">？</text><line class="ln" x1="315" y1="50" x2="420" y2="50"/>${A.dev('ptz', 470, 50, { label: 'PTZ（最大 20 W）', s: 0.9 })}`,
         opts: [['802.3af のインジェクタ', 0, '802.3af で受電側が使えるのは 12.95 W まで。20 W には足りません。'], ['802.3at（PoE+）のインジェクタ', 1, '802.3at なら受電側で 25.5 W まで使えるので、20 W の機器が動きます。'], ['LAN ケーブルを 2 本つなぐ', 0, 'ケーブルを増やしても電力は増えません。給電の規格で決まります。']] },
     ];
     const pick = jobs.map(() => null);

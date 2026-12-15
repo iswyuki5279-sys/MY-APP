@@ -22,6 +22,7 @@
     pkt: (x, y, label, cls = '') => { const w = tw(label) + 16; return `<g class="pkt ${cls}" transform="translate(${x},${y})"><rect x="${-w / 2}" y="-11" width="${w}" height="22" rx="11"/><text y="4">${label}</text></g>`; },
     // (x1,y1) → (x2,y2) へ動くパケット
     move: (x1, y1, x2, y2, label, cls = '', dur = 0.9, delay = 0) => {
+      const sp = (window.NLSET && NLSET.anim) || 1; dur *= sp; delay *= sp;
       const w = tw(label) + 16;
       return `<g class="pkt ${cls}" opacity="${delay ? 0 : 1}"><rect x="${-w / 2}" y="-11" width="${w}" height="22" rx="11"/><text y="4">${label}</text>
         <animateMotion dur="${dur}s" begin="${delay}s" fill="freeze" path="M${x1},${y1} L${x2},${y2}"/>${delay ? `<set attributeName="opacity" to="1" begin="${delay}s" fill="freeze"/>` : ''}</g>`;
@@ -72,7 +73,7 @@
           clearInterval(timer);
           const step = () => { st.k++; if (st.k >= a.steps) { clearInterval(timer); if (a.after) { st.note = a.after; st.cls = 'ok'; } finish(); } draw(); };
           step();
-          if (st.k < a.steps) timer = setInterval(step, a.ms || 1100);
+          if (st.k < a.steps) timer = setInterval(step, (a.ms || 1100) * ((window.NLSET && NLSET.anim) || 1));
           return;
         }
         if (k[0] === 'c' && a.k === 'choose') {

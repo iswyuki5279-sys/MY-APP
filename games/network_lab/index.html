@@ -2,15 +2,14 @@
 <html lang="ja">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>NETWORK LAB | ネットワーク基礎シミュレータ</title>
 <link rel="stylesheet" href="./net.css">
 </head>
 <body>
 <header id="bar">
-  <a class="back" href="../../index.html" title="メニューへ戻る">← MENU</a>
-  <div class="brand">NETWORK <b>LAB</b></div>
-  <nav id="modes"><button data-m="sim" class="on">シミュレータ</button><button data-m="drill">基礎ドリル</button><button data-m="practice">練習問題</button><button data-m="dict">用語辞典</button></nav>
+  <button class="brand" data-m="home" title="ホームへ">NETWORK <b>LAB</b></button>
+  <span id="modeName"></span>
   <select id="scn" aria-label="学習シナリオ" class="simonly"></select>
   <div class="ctrl simonly">
     <button id="play">⏸ 一時停止</button>
@@ -30,9 +29,15 @@
       <div id="inv"></div>
     </div>
     <div id="tools">
-      <button data-mode="select" class="on">選択・移動</button>
-      <button data-mode="del">取り外す</button>
       <span id="toolHint"></span>
+      <button id="toolCancel" hidden>やめる</button>
+      <label class="layersel">表示 <select id="layer" aria-label="表示レイヤ">
+        <option value="need">必要な情報だけ</option>
+        <option value="phys">物理（ケーブル・電源）</option>
+        <option value="addr">アドレス（IP・経路）</option>
+        <option value="time">時刻</option>
+        <option value="all">すべて</option>
+      </select></label>
     </div>
     <div id="scroller">
     <svg id="stage" viewBox="0 0 1280 760" preserveAspectRatio="xMidYMid meet">
@@ -60,6 +65,16 @@
 <div id="learn" hidden></div>
 <div id="termPop" hidden></div>
 <div id="toast"></div>
+<nav id="dock" aria-label="メニュー">
+  <button data-m="home"><i>🏠</i><span>ホーム</span></button>
+  <button data-m="sim"><i>🖧</i><span>シミュレータ</span></button>
+  <button data-m="drill"><i>📘</i><span>レッスン</span></button>
+  <button data-m="practice"><i>✏️</i><span>練習</span></button>
+  <button data-m="dict"><i>📖</i><span>辞典</span></button>
+  <button id="menuBtn" aria-haspopup="dialog"><i>☰</i><span>メニュー</span></button>
+</nav>
+<div id="menu" hidden></div>
+<input type="file" id="restoreFile" accept="application/json,.json" hidden>
 <script src="./glossary.js"></script>
 <script src="./art.js"></script>
 <script src="./net.js"></script>
@@ -71,5 +86,6 @@
 <script src="./practice.js"></script>
 <script src="./review.js"></script>
 <script src="./learn.js"></script>
+<script src="./shell.js"></script>
 </body>
 </html>

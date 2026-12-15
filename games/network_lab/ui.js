@@ -10,7 +10,15 @@
   const rich = (t) => esc(t).replace(/\[\[([\w-]+)(?:\|([^\]]+))?\]\]/g, (m, id, lb) => (window.NLG && NLG.byId[id] ? `<a class="term" data-term="${id}">${lb || NLG.byId[id].t}</a>` : (lb || id)));
   const plain = (t) => String(t).replace(/\[\[([\w-]+)(?:\|([^\]]+))?\]\]/g, (m, id, lb) => lb || (window.NLG && NLG.byId[id] ? NLG.byId[id].t : id));
   window.NLrich = rich;
-  const UI = (window.UI = { sel: null, selLink: null, mode: 'select', wireFrom: null, cable: 'utp', placing: null, tab: 'scn', pkt: null, pktMeta: null, l2: true, lastLog: 0, dirty: true });
+  const UI = (window.UI = { sel: null, selLink: null, mode: 'select', wireFrom: null, cable: 'utp', placing: null, tab: 'scn', pkt: null, pktMeta: null, l2: true, lastLog: 0, dirty: true, layer: (window.NLSET && NLSET.layer) || 'need' });
+  // 表示レイヤ（SPEC §3.4）：need はシナリオが必要とする種類だけ。異常（電源なし・未接続など）はどのレイヤでも表示する
+  const LAYER_CATS = { phys: ['phys'], addr: ['addr'], time: ['time'], all: ['phys', 'addr', 'time', 'l2'] };
+  function cats() {
+    if (UI.layer === 'need') return (NL.cur && NL.cur.sc.layers) || LAYER_CATS.all;
+    return LAYER_CATS[UI.layer] || LAYER_CATS.all;
+  }
+  const shows = (cat) => cats().includes(cat);
+  UI.setLayer = (v) => { UI.layer = v; const el = $('#layer'); if (el) el.value = v; UI.dirty = true; };
   const svg = $('#stage');
   const W = 1280, H = 760, BW = 140, BH = 50;
 
@@ -62,14 +70,16 @@
   function badges(d) {
     const k = NL.TYPES[d.type].cls;
     const out = [];
-    if (k === 'host' && !NL.powerInfo(d).on) { out.push({ t: '⚡ 電源なし', c: 'err' }); return out; }
-    if (k === 'rep') { out.push({ t: d.type === 'onu' ? '通信事業者の設備' : 'L1 中継器', c: 'plain' }); return out; }
+    if (k === 'host' && !NL.powerInfo(d).on) { out.push({ t: '⚡ 電源なし', c: 'err', cat: 'alert' }); return out; }
+    if (k === 'rep') { out.push({ t: d.type === 'onu' ? '通信事業者の設備' : 'L1 中継器', c: 'plain', cat: 'phys' }); return out; }
     if (k === 'host') {
-      out.push(hostIpBadge(d));
-      out.push(clockBadge(d));
-      if (d.type === 'controller' && d.cfg.mgmt) out.push(d.mgmtOk == null ? { t: '管理通信 —', c: 'plain' } : d.mgmtOk ? { t: '管理通信 ✓', c: 'okb' } : { t: '管理通信 ✕', c: 'err' });
+      const ib = hostIpBadge(d);
+      ib.cat = d.phase === 'down' ? 'alert' : 'addr';
+      out.push(ib);
+      out.push(Object.assign(clockBadge(d), { cat: 'time' }));
+      if (d.type === 'controller' && d.cfg.mgmt) out.push(Object.assign(d.mgmtOk == null ? { t: '管理通信 —', c: 'plain' } : d.mgmtOk ? { t: '管理通信 ✓', c: 'okb' } : { t: '管理通信 ✕', c: 'err' }, { cat: 'addr' }));
     } else if (k === 'router') {
-      for (const i of d.ifs) out.push({ t: `${i.name} ${i.ip ? n2ip(i.ip) + '/' + i.prefix : '未設定'}`, c: d.portUp(i.pi) ? 'ip' : 'off' });
+      for (const i of d.ifs) out.push({ t: `${i.name} ${i.ip ? n2ip(i.ip) + '/' + i.prefix : '未設定'}`, c: d.portUp(i.pi) ? 'ip' : 'off', cat: 'addr' });
       const flags = [];
       if (d.type === 'router') {
         flags.push(d.hasDefault() ? '0.0.0.0/0 あり' : '0.0.0.0/0 なし');
@@ -77,12 +87,12 @@
         if (d.dhcp.on) flags.push('DHCP');
       }
       const drop = d.fw.rules.filter((r) => r.action === 'DROP');
-      if (flags.length) out.push({ t: flags.join('・'), c: d.hasDefault() || d.type !== 'router' ? 'plain' : 'warnb' });
-      if (drop.length) out.push({ t: `FW DROP: ${drop.map((r) => r.proto.toUpperCase() + (r.port ? ' ' + r.port : '')).join(', ')}`, c: 'err' });
+      if (flags.length) out.push({ t: flags.join('・'), c: d.hasDefault() || d.type !== 'router' ? 'plain' : 'warnb', cat: 'addr' });
+      if (drop.length) out.push({ t: `FW DROP: ${drop.map((r) => r.proto.toUpperCase() + (r.port ? ' ' + r.port : '')).join(', ')}`, c: 'err', cat: 'addr' });
     } else if (k === 'switch') {
-      out.push({ t: `MACテーブル ${d.mt.size}件`, c: 'plain' });
+      out.push({ t: `MACテーブル ${d.mt.size}件`, c: 'plain', cat: 'l2' });
     }
-    return out;
+    return out.filter((b) => b.cat === 'alert' || shows(b.cat));
   }
   function pill(x, y, b) {
     const w = Math.max(40, tw(b.t) + 16);
@@ -134,7 +144,8 @@
       const x = pt[0] + (dx / L) * 16, y = pt[1] + (dy / L) * 16;
       return `<circle class="led ${up ? 'on' : ''}" cx="${pt[0]}" cy="${pt[1]}" r="5"/><text class="pl" x="${x - (dy / L) * 10}" y="${y + (dx / L) * 10 + 3}">${esc(end.dev.ports[end.port].name)}</text>`;
     };
-    s += lab(p, q, l.a) + lab(q, p, l.b);
+    if (shows('phys')) s += lab(p, q, l.a) + lab(q, p, l.b);
+    else s += `<circle class="led ${up ? 'on' : ''}" cx="${p[0]}" cy="${p[1]}" r="5"/><circle class="led ${up ? 'on' : ''}" cx="${q[0]}" cy="${q[1]}" r="5"/>`;
     if (!l.plugged) {
       const mx = (p[0] + q[0]) / 2, my = (p[1] + q[1]) / 2;
       s += `<g class="unp" transform="translate(${mx},${my})"><rect x="-58" y="-11" width="116" height="22" rx="11"/><text y="4">✕ 未接続（タップで接続）</text></g>`;
@@ -147,7 +158,7 @@
     if (l.kind !== 'utp' && l.kind !== 'dc') {
       const mx = (p[0] + q[0]) / 2, my = (p[1] + q[1]) / 2;
       const tag = l.kind === 'carrier' ? '事業者回線' : `${l.kind === 'mmf' ? 'MM' : 'SM'} ${NL.distance(l.a.dev, l.b.dev)} m`;
-      if (l.plugged && up) s += `<text class="ctag" x="${mx}" y="${my - 8}">${tag}</text>`;
+      if (l.plugged && up && shows('phys')) s += `<text class="ctag" x="${mx}" y="${my - 8}">${tag}</text>`;
     }
     return s + '</g>';
   }
@@ -159,7 +170,7 @@
     for (const p of NL.places) {
       const hot = UI.placing && !p.cloud ? ' hot' : '';
       s += `<g class="place${p.cloud ? ' cl' : ''}${hot}" data-place="${p.id}"><rect x="${p.x}" y="${p.y}" width="${p.w}" height="${p.h}" rx="14"/>
-        <text class="pt" x="${p.x + 12}" y="${p.y + 20}">${esc(p.cloud ? 'クラウド／インターネット側（グローバルアドレス）' : p.name)}${p.dist ? `<tspan class="pd">　事務所ラックから ${p.dist} m</tspan>` : ''}</text></g>`;
+        <text class="pt" x="${p.x + 12}" y="${p.y + 20}">${esc(p.cloud ? 'クラウド／インターネット側（グローバルアドレス）' : p.name)}${p.dist && shows('phys') ? `<tspan class="pd">　事務所ラックから ${p.dist} m</tspan>` : ''}</text></g>`;
     }
     return s + '</g>';
   }
@@ -220,7 +231,7 @@
       if (r && r.err) { toast(r.err); return; }
       const e2 = NL.invGet(UI.placing);
       if (!e2 || e2.n <= 0) setPlacing(null);
-      select(r);
+      select(r, true);
       return;
     }
     if (de) {
@@ -243,10 +254,8 @@
         UI.dirty = true;
         return;
       }
-      select(d);
-      if (d.fixed) return;
-      if (e.pointerType === 'touch' && matchMedia('(max-width: 900px)').matches) return; // スマホは画面のスクロールを優先
-      drag = { d, ox: pt.x - d.x, oy: pt.y - d.y, sx: e.clientX, sy: e.clientY, moved: false, ox0: d.x, oy0: d.y };
+      select(d, true);
+      drag = { d, ox: pt.x - d.x, oy: pt.y - d.y, sx: e.clientX, sy: e.clientY, moved: false, ox0: d.x, oy0: d.y, fixed: d.fixed };
       svg.setPointerCapture(e.pointerId);
       return;
     }
@@ -259,6 +268,7 @@
       }
       if (!l.plugged) NL.setPlug(l, true);
       selectLink(l);
+      revealPane();
       return;
     }
     if (UI.mode === 'wire') { UI.wireFrom = null; UI.dirty = true; }
@@ -266,14 +276,15 @@
   svg.addEventListener('pointermove', (e) => {
     const pt = svgPt(e);
     UI.ptr = pt;
-    if (!drag) return;
-    if (!drag.moved && Math.hypot(e.clientX - drag.sx, e.clientY - drag.sy) < 4) return;
+    if (!drag || drag.fixed) return;
+    if (!drag.moved && Math.hypot(e.clientX - drag.sx, e.clientY - drag.sy) < 6) return;
     drag.moved = true;
     drag.d.x = Math.round(Math.min(W - BW / 2 - 10, Math.max(BW / 2 + 10, pt.x - drag.ox)));
     drag.d.y = Math.round(Math.min(H - 70, Math.max(BH / 2 + 40, pt.y - drag.oy)));
     UI.dirty = true;
   });
-  const endDrag = () => {
+  const endDrag = (e) => {
+    if (drag && !drag.moved && e && e.type === 'pointerup') revealPane(); // タップ：設定欄を見せる
     if (drag && drag.moved) {
       const pl = NL.placeOf(drag.d);
       if (!pl || pl.cloud) { toast('クラウド側には置けません'); drag.d.x = drag.ox0; drag.d.y = drag.oy0; }
@@ -284,13 +295,23 @@
   };
   svg.addEventListener('pointerup', endDrag);
   svg.addEventListener('pointercancel', endDrag);
+  // スマホ：機器の上から始めた指の動きは、画面のスクロールではなく機器の移動にする
+  svg.addEventListener('touchstart', (e) => {
+    const de = e.target.closest && e.target.closest('[data-dev]');
+    if (!de || UI.mode === 'wire' || UI.placing) return;
+    const d = NL.byId(de.dataset.dev);
+    if (d && !d.fixed) e.preventDefault();
+  }, { passive: false });
+  function revealPane() {
+    if (matchMedia('(max-width: 900px)').matches) $('#side').scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }
 
-  function select(d) {
+  function select(d, quiet) {
     UI.selLink = null;
     if (d) NL.emit('inspect', d, d.id);
     if (UI.sel !== d) { UI.sel = d; paneDev(); $('#pane-dev').scrollTop = 0; }
     setTab('dev');
-    if (matchMedia('(max-width: 900px)').matches) $('#side').scrollIntoView({ behavior: 'smooth', block: 'start' });
+    if (!quiet) revealPane();
     UI.dirty = true;
   }
   function selectLink(l) {
@@ -305,19 +326,23 @@
   function setMode(m) {
     UI.mode = m; UI.wireFrom = null;
     if (m !== 'place') UI.placing = null;
-    document.querySelectorAll('#tools [data-mode]').forEach((x) => x.classList.toggle('on', x.dataset.mode === m));
     hint();
     renderInv();
     UI.dirty = true;
   }
   function hint() {
-    let t = { select: '機器をタップで選択・ドラッグで移動。破線のケーブルをタップで接続', del: '取り外す機器またはケーブルをタップ（インベントリに戻ります）' }[UI.mode] || '';
+    let t = '機器はドラッグで移動、タップで設定。部材はインベントリから取り出します';
+    const act = !!UI.placing || UI.mode === 'wire';
     if (UI.placing) t = `「${NL.ITEMS[NL.invGet(UI.placing).item].label}」を置く設置場所をタップ`;
     if (UI.mode === 'wire') t = UI.wireFrom ? `${UI.wireFrom.name} から — つなぐ相手をタップ` : `「${NL.ITEMS[UI.cable].label}」でつなぐ 1 台目をタップ`;
     $('#toolHint').textContent = t;
+    $('#toolHint').classList.toggle('act', act);
+    $('#toolCancel').hidden = !act;
   }
-  function setPlacing(key) { UI.placing = key; UI.mode = key ? 'place' : 'select'; UI.wireFrom = null; document.querySelectorAll('#tools [data-mode]').forEach((x) => x.classList.toggle('on', x.dataset.mode === UI.mode)); hint(); renderInv(); UI.dirty = true; }
-  document.querySelectorAll('#tools [data-mode]').forEach((b) => b.addEventListener('click', () => setMode(b.dataset.mode)));
+  function setPlacing(key) { UI.placing = key; UI.mode = key ? 'place' : 'select'; UI.wireFrom = null; hint(); renderInv(); UI.dirty = true; }
+  $('#toolCancel').addEventListener('click', () => setMode('select'));
+  $('#layer').value = UI.layer;
+  $('#layer').addEventListener('change', (e) => { UI.layerTouched = true; UI.setLayer(e.target.value); });
 
   // ---------- インベントリ（SPEC §3.1） ----------
   const CAT_N = { dev: '機器', mod: 'SFP', cable: 'ケーブル' };
@@ -361,7 +386,7 @@
     UI.dirty = true;
     try { localStorage.setItem('netlab.scn', id); } catch (e) { /* 保存できない環境では無視 */ }
   }
-  scn.addEventListener('change', () => load(scn.value));
+  scn.addEventListener('change', () => { load(scn.value); if (window.NLL && NLL.touch) NLL.touch({ k: 'sim', id: scn.value }); });
   UI.load = (id) => { scn.value = id; load(id); };
   $('#play').addEventListener('click', () => {
     S.paused = !S.paused;
@@ -387,50 +412,54 @@
   }
 
   // ---------- シナリオ欄 ----------
+  const LAYER_T = { phys: '物理', addr: 'アドレス', time: '時刻', l2: 'MACテーブル' };
   function paneScn() {
     const c = NL.cur;
     if (!c) return;
     const sc = c.sc;
+    const docs = (sc.docs || []).map((d) => `<div class="sdoc"><h4>${esc(d.t)}</h4><div class="tblw"><table class="tbl"><tr>${d.head.map((h) => `<th>${esc(h)}</th>`).join('')}</tr>${d.rows.map((r) => `<tr>${r.map((x) => `<td>${rich(x)}</td>`).join('')}</tr>`).join('')}</table></div>${d.note ? `<p class="note">${rich(d.note)}</p>` : ''}</div>`).join('');
     $('#pane-scn').innerHTML = `
       <h2>${esc(sc.title)}</h2>
-      <p class="lead">${rich(sc.lead)}</p>
-      ${sc.body.map((b) => `<p>${rich(b)}</p>`).join('')}
-      ${c.goals.length ? '<h3>目標とサブ目標</h3><div id="goals"></div><div id="clear"></div>' : ''}
-      ${sc.hints.length ? `<details><summary>ヒント</summary><ul>${sc.hints.map((h) => `<li>${rich(h)}</li>`).join('')}</ul></details>` : ''}
+      <section class="ssec sit"><h3>状況</h3><p>${rich(sc.situation)}</p></section>
+      ${sc.conditions && sc.conditions.length ? `<section class="ssec"><h3>条件</h3><ul class="conds">${sc.conditions.map((x) => `<li>${rich(x)}</li>`).join('')}</ul></section>` : ''}
+      ${docs ? `<section class="ssec"><h3>手元の資料</h3>${docs}</section>` : ''}
+      ${c.goals.length ? '<section class="ssec"><h3>完了条件</h3><p class="note">すべて満たすとクリアです。困ったら各目標の「ヒント」を押してください（使った数はクリア時に表示されます）。</p><div id="goals"></div><div id="clear"></div></section>' : ''}
+      <p class="note">画面の表示：「必要な情報だけ」では、この Step に関係する ${cats().map((k) => LAYER_T[k]).join('・')} の情報と、異常（電源なし・未接続など）を表示します。</p>
       <div class="btns"><button data-act="reset">このシナリオを最初から</button></div>
-      <details class="howto"><summary>使い方・色の見かた</summary>
+      <details class="howto"><summary>操作のしかた・色の見かた</summary>
         <ul>
-          <li>インベントリの機器カード → 設置場所をタップで設置。ケーブルのカード → 2 台を順にタップで配線。「取り外す」で在庫に戻ります。</li>
-          <li>機器をタップ → 「機器設定」タブで IP・GW・SNTP・ポート・SFP モジュールを変更、Ping やポート疎通テストを実行。</li>
-          <li>ケーブルをタップ → 抜く／挿す。ポートの丸が緑ならリンクアップ、灰色はリンクダウン。</li>
+          <li>インベントリの機器カード → 設置場所をタップで設置。置いた機器はそのままドラッグで移動できます。</li>
+          <li>ケーブルのカード → つなぐ 2 台を順にタップで配線。途中でやめるときは「やめる」。</li>
+          <li>機器をタップ → 「機器設定」タブで IP・GW・SNTP・ポート・SFP モジュールの変更、Ping やポート疎通テスト、取り外し。</li>
+          <li>ケーブルをタップ → 抜く／挿す／取り外す。ポートの丸が緑ならリンクアップ、灰色はリンクダウン。</li>
+          ${(sc.howto || []).map((x) => `<li>${rich(x)}</li>`).join('')}
           <li>流れているパケットをタップ（またはログの行をタップ）→ 「パケット」タブでヘッダの中身を確認。</li>
+          <li>「表示」で、画面に出す情報（必要な情報だけ・物理・アドレス・時刻・すべて）を切り替えられます。</li>
           <li>IP バッジ: <span class="sw ip">固定IP</span> <span class="sw dhcp">DHCP</span> <span class="sw ll">リンクローカル 169.254</span> <span class="sw err">未設定</span></li>
           <li>パケット: <span class="sw p-arp">ARP</span> <span class="sw p-dhcp">DHCP</span> <span class="sw p-icmp">ICMP</span> <span class="sw p-sntp">SNTP</span> <span class="sw p-tcp">TCP</span> <span class="sw p-icmperr">ICMPエラー</span></li>
-          <li>時間はシミュレーション時間です。右上の倍速で早送りできます（DHCPの待ち時間は短縮、RFC 3927 の Probe/Announce 間隔は規定どおり）。</li>
-          <li>簡略化：1 ホップの伝送時間を見やすく長くしています。TCP は接続確立の最初の往復までを扱います。PoE はスイッチ全体の給電容量を扱いません。光モジュールは SX＝マルチモード、LX＝シングルモード専用として扱います。</li>
+          <li>時間はシミュレーション時間です。上の倍速で早送りできます（DHCPの待ち時間は短縮、RFC 3927 の Probe/Announce 間隔は規定どおり）。</li>
+          <li>簡略化：1 区間の伝送時間を見やすく長くしています。TCP は接続確立の最初の往復までを扱います。PoE はスイッチ全体の給電容量を扱いません。光モジュールは SX＝マルチモード、LX＝シングルモード専用として扱います。</li>
         </ul>
       </details>`;
     updGoals(true);
   }
+  const hintsUsed = () => Object.values((NL.cur && NL.cur.hint) || {}).reduce((a, b) => a + b, 0);
   function updGoals(force) {
     const c = NL.cur;
     const box = $('#goals');
     if (!c || !box) return;
     const ev = NL.evalGoals();
-    let nextSet = false;
     const html = ev.map((g, gi) => {
-      const subs = g.subs.map((x) => {
-        const next = !x.ok && !nextSet && !g.opt;
-        if (next) nextSet = true;
-        return `<li class="${x.ok ? 'done' : ''}${next ? ' next' : ''}"><span class="ck">${x.ok ? '✓' : ''}</span><span>${rich(x.t)}${next ? ' <em class="nx">← 次にやること</em>' : ''}</span></li>`;
-      }).join('');
+      const subs = g.subs.map((x) => `<li class="${x.ok ? 'done' : ''}"><span class="ck">${x.ok ? '✓' : ''}</span><span>${g.found && !x.ok ? '<span class="dimt">？？？（まだ見つかっていない）</span>' : rich(x.t)}</span></li>`).join('');
       const n = g.subs.filter((x) => x.ok).length;
-      return `<div class="goal${g.ok ? ' done' : ''}${g.opt ? ' opt' : ''}"><div class="gh"><span class="gk">${g.ok ? '✓' : gi + 1}</span><b>${rich(g.t)}</b><span class="gc">${n}/${g.subs.length}</span></div><ul class="goals">${subs}</ul></div>`;
+      const hn = c.hint[gi] || 0;
+      const hs = g.hints.length ? `<div class="hints">${g.hints.slice(0, hn).map((h, k) => `<p class="hint"><b>ヒント ${k + 1}</b>${rich(h)}</p>`).join('')}${hn < g.hints.length && !g.ok ? `<button data-hint="${gi}">💡 ヒント ${hn + 1} を見る（${['考え方', '見る場所', '答え'][hn] || ''}）</button>` : ''}</div>` : '';
+      return `<div class="goal${g.ok ? ' done' : ''}${g.opt ? ' opt' : ''}${g.found ? ' found' : ''}"><div class="gh"><span class="gk">${g.ok ? '✓' : g.found ? '🔎' : gi + 1}</span><b>${rich(g.t)}</b><span class="gc">${n}/${g.subs.length}</span></div><ul class="goals">${subs}</ul>${hs}</div>`;
     }).join('');
     if (force || box.dataset.h !== html) { box.innerHTML = html; box.dataset.h = html; }
     const all = ev.every((g) => g.opt || g.ok);
-    if (all && !c.done) { c.done = true; toast('🎉 このステップの目標をすべて達成しました'); }
-    $('#clear').innerHTML = c.done ? '<div class="clear">🎉 クリア！ 次のステップへ進みましょう</div>' : '';
+    if (all && !c.done) { c.done = true; toast('🎉 このステップの完了条件をすべて満たしました'); if (window.NLL && NLL.simDone) NLL.simDone(c.sc.id); }
+    $('#clear').innerHTML = c.done ? `<div class="clear">🎉 クリア！（使ったヒント ${hintsUsed()}）次のステップへ進みましょう</div>` : '';
   }
 
   // ---------- 機器設定欄 ----------
@@ -471,6 +500,7 @@
     let s = `<div class="dh"><div class="dic">${NLART.icon(NLART.kindOf(d), 56)}</div><div><input class="nmi" data-f="name" value="${esc(d.name)}"><div class="sub">${esc(d.label)} ・ ${esc((NL.placeOf(d) || {}).name || '')}${d.fixed ? ' ・ 🔒 事業者の設備' : ''}</div></div></div>`;
     const itm = d.item && NL.ITEMS[d.item];
     if (itm) s += `<p class="note">仕様：${esc(itm.spec)}</p>`;
+    if (!d.fixed) s += '<div class="btns"><button data-act="devdel">この機器を取り外す（インベントリに戻す）</button></div>';
     if (k === 'host') s += hostPane(d);
     else if (k === 'router') s += routerPane(d);
     else if (k === 'rep') s += '<section><h4>電源</h4><div data-dyn="power"></div></section>' + portsSection();
@@ -489,9 +519,9 @@
     <section><h4>IPアドレス設定（L3）</h4>
       <div class="seg"><label><input type="radio" name="mode" value="static" ${c.mode === 'static' ? 'checked' : ''}> 固定IP（Static）</label><label><input type="radio" name="mode" value="dhcp" ${c.mode === 'dhcp' ? 'checked' : ''}> 自動取得（DHCP）</label></div>
       <div class="frm ${c.mode === 'dhcp' ? 'dim' : ''}" id="staticFrm">
-        <label>IPアドレス<input data-c="ip" value="${esc(c.ip)}" placeholder="192.168.10.11" inputmode="decimal"></label>
-        <label>サブネットマスク<input data-c="mask" value="${esc(c.mask)}" placeholder="255.255.255.0 または /24"></label>
-        <label>デフォルトGW<input data-c="gw" value="${esc(c.gw)}" placeholder="192.168.10.1（空欄可）" inputmode="decimal"></label>
+        <label>IPアドレス<input data-c="ip" value="${esc(c.ip)}" placeholder="x.x.x.x" inputmode="decimal"></label>
+        <label>サブネットマスク<input data-c="mask" value="${esc(c.mask)}" placeholder="x.x.x.x または /nn"></label>
+        <label>デフォルトGW<input data-c="gw" value="${esc(c.gw)}" placeholder="x.x.x.x（空欄可）" inputmode="decimal"></label>
       </div>
       <div class="btns"><button class="pri" data-act="apply">設定を適用</button>${c.mode === 'dhcp' ? '<button data-act="renew">DHCP を今すぐ再取得</button>' : ''}</div>
       <div data-dyn="bits"></div>
@@ -499,16 +529,16 @@
     <section><h4>内部時計と SNTP（UDP 123）</h4>
       <div data-dyn="clock"></div>
       ${d.type === 'sntp' ? `<p class="note">この機器は SNTP サーバです（Stratum ${d.stratum}・参照 ${esc(d.refId)}）。UDP 123 が OPEN のとき要求に応答します。</p>` : `
-      <label class="one">SNTPサーバ<input data-c="sntp" value="${esc(c.sntp)}" placeholder="192.168.10.5" inputmode="decimal"></label>
+      <label class="one">SNTPサーバ<input data-c="sntp" value="${esc(c.sntp)}" placeholder="x.x.x.x" inputmode="decimal"></label>
       <div class="btns"><button class="pri" data-act="sync">今すぐ同期</button><button data-act="skew">時計をずらす</button></div>`}
       <div data-dyn="sntp"></div>
     </section>
     ${d.type === 'controller' ? `<section><h4>管理サーバへの定期ステータス通信</h4>
-      <label class="one">管理サーバIP<input data-c="mgmt" value="${esc(c.mgmt)}" placeholder="198.51.100.10" inputmode="decimal"></label>
+      <label class="one">管理サーバIP<input data-c="mgmt" value="${esc(c.mgmt)}" placeholder="x.x.x.x" inputmode="decimal"></label>
       <div class="btns"><button data-act="status">今すぐ送信（TCP 443）</button></div><div data-dyn="mgmt"></div></section>` : ''}
     <section><h4>通信テスト</h4>
-      <div class="row"><input id="tDst" placeholder="宛先IP 例: 192.168.10.11" value="${esc(UI.lastDst || '')}" inputmode="decimal"><button class="pri" data-act="ping">Ping</button></div>
-      <div class="row"><select id="tProto"><option value="tcp">TCP</option><option value="udp">UDP</option></select><input id="tPort" placeholder="ポート 例: 443" value="${esc(UI.lastPort || '')}" inputmode="numeric"><button data-act="port">ポート疎通</button></div>
+      <div class="row"><input id="tDst" placeholder="宛先IP x.x.x.x" value="${esc(UI.lastDst || '')}" inputmode="decimal"><button class="pri" data-act="ping">Ping</button></div>
+      <div class="row"><select id="tProto"><option value="tcp">TCP</option><option value="udp">UDP</option></select><input id="tPort" placeholder="ポート番号" value="${esc(UI.lastPort || '')}" inputmode="numeric"><button data-act="port">ポート疎通</button></div>
       <div data-dyn="test"></div>
     </section>
     <section><h4>ポート番号（待ち受け状態）</h4>
@@ -530,8 +560,7 @@
     return `
     <section><h4>インターフェース</h4>${ifRows}<div class="btns"><button class="pri" data-act="ifapply">インターフェース設定を適用</button></div></section>
     <section><h4>ルーティングテーブル</h4><div data-dyn="rtable"></div>
-      <div class="addrt"><input id="rDst" placeholder="宛先 0.0.0.0" inputmode="decimal"><input id="rMask" placeholder="マスク 0.0.0.0 または /0"><input id="rNh" placeholder="次ホップ" inputmode="decimal"><button data-act="radd">追加</button></div>
-      ${d.type === 'router' ? '<div class="btns"><button class="pri" data-act="rdef">デフォルトルート 0.0.0.0/0 → 203.0.113.1 を追加</button></div>' : ''}
+      <div class="addrt"><input id="rDst" placeholder="宛先ネットワーク x.x.x.x" inputmode="decimal"><input id="rMask" placeholder="マスク x.x.x.x または /nn"><input id="rNh" placeholder="次ホップ x.x.x.x" inputmode="decimal"><button data-act="radd">追加</button></div>
       <p class="note">宛先IPと各経路を「マスクで切り出したネットワーク部」で比べ、一致した中で最も長いマスク（ロンゲストマッチ）を使います。0.0.0.0/0 はどの宛先にも一致する最後の受け皿です。</p></section>
     ${d.type === 'router' ? `<section><h4>NAT（NAPT）</h4><label class="chk"><input type="checkbox" data-act="nat" ${d.nat.on ? 'checked' : ''}> 内側→外側の通信で送信元をWAN側アドレスに変換する</label><div data-dyn="nat"></div></section>
     <section><h4>ファイアウォール（内側 → 外側の転送に適用）</h4>${fwRows}<div class="btns"><button data-act="fwadd">ルールを追加</button></div></section>
@@ -670,13 +699,15 @@
     if (l) {
       if (a === 'unplug') NL.setPlug(l, false);
       if (a === 'plug') NL.setPlug(l, true);
-      if (a === 'ldel') { NL.unlink(l); UI.selLink = null; }
+      if (a === 'ldel') { if (l.fixed) { toast('事業者の配線は取り外せません'); return; } NL.unlink(l); UI.selLink = null; }
       paneDev(); UI.dirty = true;
       return;
     }
     if (!d) return;
     const val = (sel) => { const el = pd.querySelector(sel); return el ? el.value.trim() : ''; };
     switch (a) {
+      case 'devdel':
+        NL.removeDev(d); NL.log(null, 'info', `${d.name} を取り外し、インベントリに戻しました`); UI.sel = null; paneDev(); break;
       case 'apply': {
         const mode = pd.querySelector('input[name=mode]:checked').value;
         d.applyCfg({ mode, ip: val('[data-c=ip]'), mask: val('[data-c=mask]') || '255.255.255.0', gw: val('[data-c=gw]'), sntp: val('[data-c=sntp]') || d.cfg.sntp, mgmt: pd.querySelector('[data-c=mgmt]') ? val('[data-c=mgmt]') : d.cfg.mgmt });
@@ -719,6 +750,8 @@
     UI.dirty = true;
   });
   $('#pane-scn').addEventListener('click', (e) => {
+    const h = e.target.closest('[data-hint]');
+    if (h) { const gi = +h.dataset.hint; NL.cur.hint[gi] = (NL.cur.hint[gi] || 0) + 1; updGoals(true); return; }
     const b = e.target.closest('[data-act=reset]');
     if (b) load(NL.cur.sc.id);
   });
@@ -780,7 +813,7 @@
     if (m && m.nat) s += `<div class="layer nat"><h5>NAT（NAPT）変換</h5><p class="mono big">${esc(m.nat.before)} <b>→</b> ${esc(m.nat.after)}</p><p>${m.nat.dir === 'out' ? '内側（プライベートIP）から外側へ出るとき、送信元IPとポートをルータの WAN 側アドレスに書き換え、対応を変換表に記録します。' : '戻ってきたパケットの宛先を、変換表をもとに元の端末のIPとポートへ戻します。'}</p></div>`;
     if (m && m.sntp) {
       const L = m.sntp;
-      s += `<div class="layer sntp"><h5>SNTP の時刻計算（RFC 4330）</h5><table class="tbl mono ts"><tr><th>T1</th><td>${NL.fmtTs(L.T1)}</td></tr><tr><th>T2</th><td>${NL.fmtTs(L.T2)}</td></tr><tr><th>T3</th><td>${NL.fmtTs(L.T3)}</td></tr><tr><th>T4</th><td>${NL.fmtTs(L.T4)}</td></tr></table>
+      s += `<div class="layer sntp"><h5>SNTP の時刻計算（RFC 5905）</h5><table class="tbl mono ts"><tr><th>T1</th><td>${NL.fmtTs(L.T1)}</td></tr><tr><th>T2</th><td>${NL.fmtTs(L.T2)}</td></tr><tr><th>T3</th><td>${NL.fmtTs(L.T3)}</td></tr><tr><th>T4</th><td>${NL.fmtTs(L.T4)}</td></tr></table>
         <p>ズレ t = ((T2−T1)+(T3−T4))/2 = <b>${NL.fmtOff(L.t)}</b> ／ 往復遅延 d = (T4−T1)−(T3−T2) = <b>${L.d.toFixed(0)} ms</b></p></div>`;
     }
     if (f) {
