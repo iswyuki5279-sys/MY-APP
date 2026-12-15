@@ -19,7 +19,8 @@
   const sans = 'system-ui,-apple-system,"Hiragino Sans","Noto Sans JP",sans-serif';
   const st = {
     style: 'aerial', month: 6, base: 'none', baseAlpha: 0.72, vec: {}, abstr: 0.25, relief: 1, seaDepth: true, seaClear: true, vres: 'mid', tags: true,
-    terrains: ['island', 'archi', 'bay', 'coast', 'strait', 'continent'], dyn: 0.5, lat: 42, edit: false, play: false, panel: true, tab: 'view', ringMin: false, sheet: 'c', drawer: false,
+    terrains: ['island', 'archi', 'bay', 'coast', 'strait', 'continent'], dyn: 0.5, lat: 42, edit: false,
+    pre: !(typeof navigator !== 'undefined' && navigator.connection && navigator.connection.saveData), play: false, panel: true, tab: 'view', ringMin: false, sheet: 'c', drawer: false, // pre: V3.4.2c next-seed prefetch (off with Save-Data)
   };
   const isAer = () => st.style === 'aerial', isOld = () => st.style === 'old', isHex = () => st.style === 'hex';
   const mi = () => st.month; // 0..11, 12 = annual
@@ -27,7 +28,7 @@
   const seasonIdx = (m) => (MSEASON[m] + ((D ? D.phiC : st.lat) < 0 ? 2 : 0)) % 4;
   const seasonOf = (m) => (m >= 12 ? '年' : ['春', '夏', '秋', '冬'][seasonIdx(m)]);
   // V3.4 (SPEC 10): the version shown at the end of the top-left status (2D and 3D, every screen size) and in the 3D HUD
-  const APP_VER = 'v3.4.2b';
+  const APP_VER = 'v3.4.2c';
   const monthLabel = (m) => (m >= 12 ? '年平均' : `${MJ[m]} · ${seasonOf(m)}`);
 
   /* ---------------- declarative registries — Layer 5 entries reserved with enabled:false ---------------- */
@@ -98,7 +99,7 @@
 
   const scene = {
     id: 'map', tab: '架空地図', name: '架空地図シミュレーター ver 3.4', desc: '', controls: [], ownUI: true,
-    _dbg: () => ({ D, A, view, st, det, places, rect, mode, go: (kx, ky, z) => { view.z = z; view.x = kx / D.Lx - 0.5 / z; view.y = ky / (D.km * GH) - 0.5 / z; clampView(); }, rc: () => rivCache && { nc: rivCache.ops.nc, nn: rivCache.ops.nn, nobj: rivCache.ops.obj.length, nq: rivCache.r.length, bytes: rivCache.ops.code.byteLength + rivCache.ops.num.byteLength + rivCache.q.byteLength + rivCache.r.byteLength, objCanvasPx: rivCache.ops.obj.reduce((a, o) => a + (o && o.width ? o.width * o.height * 4 : o && o.tiles ? o.tiles.reduce((b, t) => b + (t.width ? t.width * t.height * 4 : 0), 0) : 0), 0), objCanvases: rivCache.ops.obj.filter((o) => o && (o.width || o.tiles)).length, uniqStr: new Set(rivCache.ops.obj.filter((o) => typeof o === 'string')).size, rcHits: rcHits, rcMiss: rcMiss, rcSeg: rcSeg }, runs: (FS) => riverRuns(FS || D, riverZ(FS || D), FS ? FS.x0 : 0, FS ? FS.y0 : 0, FS ? FS.w * FS.cs : GW, FS ? FS.h * FS.cs : GH) }),
+    _dbg: () => ({ D, A, view, st, det, places, rect, mode, regen: () => regenKeepSeed(), pre: () => ({ next: nextSeed, job: Pre.state }), go: (kx, ky, z) => { view.z = z; view.x = kx / D.Lx - 0.5 / z; view.y = ky / (D.km * GH) - 0.5 / z; clampView(); }, rc: () => rivCache && { nc: rivCache.ops.nc, nn: rivCache.ops.nn, nobj: rivCache.ops.obj.length, nq: rivCache.r.length, bytes: rivCache.ops.code.byteLength + rivCache.ops.num.byteLength + rivCache.q.byteLength + rivCache.r.byteLength, objCanvasPx: rivCache.ops.obj.reduce((a, o) => a + (o && o.width ? o.width * o.height * 4 : o && o.tiles ? o.tiles.reduce((b, t) => b + (t.width ? t.width * t.height * 4 : 0), 0) : 0), 0), objCanvases: rivCache.ops.obj.filter((o) => o && (o.width || o.tiles)).length, uniqStr: new Set(rivCache.ops.obj.filter((o) => typeof o === 'string')).size, rcHits: rcHits, rcMiss: rcMiss, rcSeg: rcSeg }, runs: (FS) => riverRuns(FS || D, riverZ(FS || D), FS ? FS.x0 : 0, FS ? FS.y0 : 0, FS ? FS.w * FS.cs : GW, FS ? FS.h * FS.cs : GH) }),
     init(stage) {
       host = stage;
       cv2 = document.createElement('canvas');
@@ -191,6 +192,8 @@
       get pool() { return poolN; },
       get busy() { return !!cur; },
       prewarm() { if (ok && !w) spawn(); },
+      cancel() { if (cur) { const c = cur; cur = null; drop(); c.rej({ cancelled: true }); } },
+      prime(seed, opt) { if (ok && (w || spawn())) w.postMessage({ type: 'prime', seed, opt: Object.assign({ reuse: true }, opt) }); },
       run(seed, opt) {
         return new Promise((res, rej) => {
           if (cur) { const c = cur; cur = null; drop(); c.rej({ cancelled: true }); } // supersede: kill the stale run
@@ -202,17 +205,97 @@
     };
   })();
   Gen.prewarm();
+  /* V3.4.2c (SPEC 10 / 11.1): next-seed prefetch. The next random seed is drawn in advance (nextSeed); once the
+     screen is idle (no generation, no bake), a second 'mapsim-gen' worker without a pool generates that seed with
+     the current options and keeps the map. 新規シード / R / ⟳ then take it at once (transfer, no generation); the
+     main generation worker only fills its L0 + L1 (a) cache for it ('prime'). Any other request (other options,
+     a latitude change …) terminates a running prefetch first, so it never competes with what is on screen. The
+     prefetched map is the same generate(seed, opt) → identical to generating it on demand. */
+  const sceneBusy = () => !!(bjob || job); // a bake or detail job of the scene (outside Pre: its `job` is its own)
+  const Pre = (() => {
+    const URL_W = './map_worker.js?v=' + APP_VER.slice(1);
+    let w = null, job = null, seq = 0, dead = typeof Worker === 'undefined', timer = 0, est = 4000; // est: last prefetch time (ms)
+    const keyOf = (seed, opt) => JSON.stringify([seed >>> 0, opt.terrain, opt.dyn, opt.latDeg]);
+    function drop() { if (w) { try { w.terminate(); } catch (_) {} } w = null; if (job && job.take) job.take.rej(); job = null; }
+    // forget the current job: a finished (held) map is just freed in the worker, which stays warm (JIT, no respawn);
+    // a running one can only be stopped by terminating the worker
+    function release() { if (!job) return; if (job.ready && w) { w.postMessage({ type: 'drop' }); job = null; } else drop(); }
+    function spawn() {
+      try { w = new Worker(URL_W, { name: 'mapsim-gen' }); } catch (_) { dead = true; return false; }
+      w.onmessage = (e) => {
+        const d = e.data;
+        if (!job || d.id !== job.id) return;
+        if (d.type === 'held') { job.ready = true; est = d.genMs; if (job.take) w.postMessage({ type: 'take', id: job.id }); return; }
+        const j = job; job = null;
+        if (d.type === 'done' && j.take) j.take.res(d); else if (j.take) j.take.rej();
+      };
+      w.onerror = (e) => { if (e && e.preventDefault) e.preventDefault(); dead = true; drop(); };
+      w.postMessage({ type: 'init', nsub: 0 });
+      return true;
+    }
+    return {
+      get active() { return !!job; },
+      get state() { return job && { ready: job.ready, key: job.key }; },
+      cancel() { clearTimeout(timer); timer = 0; if (job && !job.take) release(); },
+      start(seed, opt) {
+        if (dead || !st.pre || (typeof document !== 'undefined' && document.hidden)) return;
+        const key = keyOf(seed, opt);
+        if (job && job.key === key) return;
+        release();
+        if (!w && !spawn()) return;
+        job = { id: ++seq, key, ready: false, take: null, t0: performance.now() };
+        w.postMessage({ type: 'gen', id: job.id, seed, opt, nsub: 0, month: isAer() ? mi() : -1, hold: true });
+      },
+      // the prefetched map for (seed, opt) as a Promise, or null (none / other options)
+      // (a prefetch that is less than half done is dropped instead: the pooled generation worker is faster)
+      take(seed, opt) {
+        if (!job || job.key !== keyOf(seed, opt) || job.take) return null;
+        const j = job;
+        if (!j.ready && performance.now() - j.t0 < 0.5 * est) return null;
+        return new Promise((res, rej) => { j.take = { res, rej }; if (j.ready) w.postMessage({ type: 'take', id: j.id }); });
+      },
+      // start when idle: no generation running, no bake / detail job, the tab visible; re-checked every 0.6 s
+      schedule(delay) {
+        clearTimeout(timer);
+        timer = setTimeout(function tick() {
+          timer = 0;
+          if (!D || dead || !st.pre) return;
+          if (genT0 || sceneBusy() || (typeof document !== 'undefined' && document.hidden)) { timer = setTimeout(tick, 600); return; }
+          Pre.start(nextSeed, curOpt());
+        }, delay == null ? 900 : delay);
+      },
+    };
+  })();
+  let nextSeed = Lab.newSeed();
+  function takeSeed() { const s = nextSeed; nextSeed = Lab.newSeed(); return s; }
+  const curOpt = () => ({ terrain: st.terrains.slice(), dyn: st.dyn, latDeg: st.lat });
   let genSeq = 0, genT0 = 0;
   function regenerate(keepView) {
-    const id = ++genSeq, seed = seedNow, opt = { terrain: st.terrains.slice(), dyn: st.dyn, latDeg: st.lat };
+    const id = ++genSeq, seed = seedNow, opt = curOpt();
     genT0 = performance.now();
     if (!D) bootBusy(true); // first map only: nothing to interact with yet (the spinner keeps turning: no main-thread block)
     updateStatus();
-    Gen.run(seed, opt).then(
-      (r) => { if (id === genSeq) adopt(r.D, keepView, r.genMs, 'worker×' + (r.pool + 1)); },
+    const pre = Pre.take(seed, opt);
+    if (pre) {
+      // prefetched: cancel any older on-demand run, and let the generation worker cache L0 + L1 (a) of this seed
+      Gen.cancel();
+      Gen.prime(seed, opt);
+      pre.then(
+        (r) => { if (id === genSeq) adopt(r.D, keepView, r.genMs, 'prefetch'); },
+        () => { if (id === genSeq) runGen(id, seed, opt, keepView); }
+      );
+      return;
+    }
+    Pre.cancel(); // a running prefetch of another seed / options would compete for the cores
+    runGen(id, seed, opt, keepView);
+  }
+  function runGen(id, seed, opt, keepView) {
+    const o = Object.assign({ reuse: true }, opt);
+    Gen.run(seed, o).then(
+      (r) => { if (id === genSeq) adopt(r.D, keepView, r.genMs, 'worker×' + (r.pool + 1) + (r.reused ? ' L1-cache' : '')); },
       (e) => {
         if (!e || !e.fallback || id !== genSeq) return; // cancelled: a newer request owns the screen
-        Lab.busy(() => { if (id !== genSeq) return; const t0 = performance.now(); const D2 = S.generate(seed, opt); adopt(D2, keepView, performance.now() - t0, 'main'); });
+        Lab.busy(() => { if (id !== genSeq) return; const t0 = performance.now(); const D2 = S.generate(seed, o); adopt(D2, keepView, performance.now() - t0, 'main' + (S.lastReuse() ? ' L1-cache' : '')); });
       }
     );
   }
@@ -242,6 +325,7 @@
     scheduleDetail(0);
     particles = null;
     syncUI();
+    Pre.schedule();
     console.info('[map] generated', D.type, D.Lx + ' km', D.tect.style, Math.round(A.genMs) + ' ms', how, 'ready ' + Math.round(A.readyMs) + ' ms', 'adopt ' + Math.round(performance.now() - t0) + ' ms', D.timing);
     wake();
   }
@@ -370,7 +454,7 @@
       b.onclick = () => { st.tab = t; if (mode === 'phone' && st.sheet === 'c') st.sheet = 'h'; applyPanelState(); };
       return b;
     });
-    const rg = el('button', 'mp-regen-m', '⟳ 再生成', tabs); rg.type = 'button'; rg.onclick = () => rebuildWith(Lab.newSeed());
+    const rg = el('button', 'mp-regen-m', '⟳ 再生成', tabs); rg.type = 'button'; rg.onclick = () => rebuildWith(takeSeed());
     const body = el('div', 'mp-body', null, P);
     const sv = el('section', 'mp-sec', null, body); sv.dataset.t = 'view';
     const sg = el('section', 'mp-sec', null, body); sg.dataset.t = 'gen';
@@ -397,7 +481,7 @@
     const cp = el('button', 'mp-ib', '📋', F); cp.type = 'button'; cp.title = 'シードをコピー'; cp.setAttribute('aria-label', 'シードをコピー');
     cp.onclick = () => { const t = seedHex(); (navigator.clipboard ? navigator.clipboard.writeText(t) : Promise.reject()).then(() => flash(cp, '✓'), () => { ui.seed.select(); flash(cp, '⌘C'); }); };
     const rgn = el('button', 'mp-ib mp-primary', '⟳', F); rgn.type = 'button'; rgn.title = '再生成（新しいシード）'; rgn.setAttribute('aria-label', '再生成');
-    rgn.onclick = () => rebuildWith(Lab.newSeed());
+    rgn.onclick = () => rebuildWith(takeSeed());
     syncers.push(() => { if (document.activeElement !== ui.seed) ui.seed.value = seedHex(); });
     // ---- panel toggle (PC edge ‹ › / drawer ☰)
     ui.ptog = el('button', 'mp-ptog', '›', root); ui.ptog.type = 'button'; ui.ptog.onclick = togglePanel;
@@ -486,6 +570,7 @@
       fmt: (v) => { const span = D ? D.latSpan / 2 : 0; return `${fmtLat(v)}${span ? `（南北 ±${span.toFixed(span < 1 ? 2 : 1)}°）` : ''}`; },
       change: (v) => { st.lat = v; regenKeepSeed(); },
     }, box);
+    mkToggle('次のシードを先読み', '待機中に次の新規シードを裏で生成しておき、「新規シード」（R）を押すと即座に表示します（同じシード・同じ設定で生成したものと完全に同一）。CPU と電力を余分に使うので、省電力にしたいときはオフにしてください。', () => st.pre, (v) => { st.pre = v; if (v) Pre.schedule(300); else Pre.cancel(); }, box);
   }
   function buildToolNames(box) {
     mkToggle('地名配置・編集モード', '地図をクリックで地名を追加、ラベルをクリックで編集・削除、ドラッグで移動。全スタイルに反映されます。', () => st.edit, (v) => setEdit(v), box);
@@ -872,7 +957,7 @@
       else if (mode === 'phone' && !st.ringMin) { st.ringMin = true; applyPanelState(); }
       return true;
     }
-    if (k === 'r' || k === 'R') { rebuildWith(Lab.newSeed()); return true; }
+    if (k === 'r' || k === 'R') { rebuildWith(takeSeed()); return true; }
     return false;
   }
 

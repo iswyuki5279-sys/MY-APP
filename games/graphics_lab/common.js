@@ -27,13 +27,16 @@
 
   /* ---------- PRNG ---------- */
   function mulberry32(a) {
-    return function () {
+    const f = function () {
       a |= 0;
       a = (a + 0x6d2b79f5) | 0;
       let t = Math.imul(a ^ (a >>> 15), 1 | a);
       t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
       return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
     };
+    // read (and with an argument restore) the generator state — the sequence itself is unchanged (MapSim V3.4.2c cache)
+    f.state = function (s) { if (s !== undefined) a = s; return a; };
+    return f;
   }
   Lab.RNG = function (seed) {
     const r = mulberry32(seed >>> 0);
