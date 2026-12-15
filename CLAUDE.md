@@ -31,4 +31,5 @@
 
 ## 02 NETWORK LAB（games/network_lab）の仕様書
 - 正本仕様書は `games/network_lab/SPEC.md`。`net.js`・`scenarios.js`・`ui.js`・`glossary.js`・`lessons.js`・`learn.js` の改修は必ずこれに従い、変更した値・挙動・教材文は同じコミットで仕様書へ反映する（改訂履歴 §7 にも追記）。
+- 公開のたびに `games/network_lab/index.html` の読み込み（`net.css?v=…`・各 `*.js?v=…`）の版番号を上げる。上げないと、ブラウザに古い CSS・JS が残り、新しい HTML と食い違って表示崩れや「ボタンが効かない」が起きる。
 - 学習教材のため正確さを最優先する。数値・用語・挙動は SPEC.md §1 の一次資料（RFC・IEEE・JPNIC）で確認できたものだけを使い、簡略化した点は §1.1 と画面に明記する。

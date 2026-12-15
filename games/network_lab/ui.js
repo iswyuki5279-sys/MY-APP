@@ -10,6 +10,22 @@
   const rich = (t) => esc(t).replace(/\[\[([\w-]+)(?:\|([^\]]+))?\]\]/g, (m, id, lb) => (window.NLG && NLG.byId[id] ? `<a class="term" data-term="${id}">${lb || NLG.byId[id].t}</a>` : (lb || id)));
   const plain = (t) => String(t).replace(/\[\[([\w-]+)(?:\|([^\]]+))?\]\]/g, (m, id, lb) => lb || (window.NLG && NLG.byId[id] ? NLG.byId[id].t : id));
   window.NLrich = rich;
+  // IP アドレスをタップでコピーできるようにする（タグの属性は変えず、文字の部分だけを包む。SPEC §3.4）
+  const IPRE = /(^|[^\d.])(\d{1,3}(?:\.\d{1,3}){3}(?:\/\d{1,2})?)(?![\d.])/g;
+  const wrapIPs = (html) => html.replace(/>([^<]+)</g, (m, t) => '>' + t.replace(IPRE, (x, pre, ip) => `${pre}<span class="cpy" data-copy="${ip}" title="タップでコピー">${ip}</span>`) + '<');
+  function copyText(t) {
+    const ok = () => toast(`📋 ${t} をコピーしました`);
+    const fallback = () => { const ta = document.createElement('textarea'); ta.value = t; ta.setAttribute('readonly', ''); ta.style.position = 'fixed'; ta.style.opacity = '0'; document.body.appendChild(ta); ta.select(); try { document.execCommand('copy'); ok(); } catch (e) { toast('コピーできませんでした'); } ta.remove(); };
+    if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(t).then(ok, fallback); else fallback();
+  }
+  document.addEventListener('click', (e) => {
+    const c = e.target.closest && e.target.closest('.cpy[data-copy]');
+    if (!c) return;
+    e.preventDefault(); e.stopPropagation();
+    copyText(c.dataset.copy);
+  }, true);
+  // 貼り付けた「192.168.10.11/24」などを、アドレスとプレフィックスに分ける
+  const ipOnly = (v) => String(v || '').trim().split('/')[0].trim();
   const UI = (window.UI = { sel: null, selLink: null, mode: 'select', wireFrom: null, cable: 'utp', placing: null, tab: 'scn', pkt: null, pktMeta: null, l2: true, lastLog: 0, dirty: true, layer: (window.NLSET && NLSET.layer) || 'need' });
   // 表示レイヤ（SPEC §3.4）：need はシナリオが必要とする種類だけ。異常（電源なし・未接続など）はどのレイヤでも表示する
   const LAYER_CATS = { phys: ['phys'], addr: ['addr'], time: ['time'], all: ['phys', 'addr', 'time', 'l2'] };
@@ -239,6 +255,7 @@
     if (press && !press.moved && Math.hypot(e.clientX - press.x, e.clientY - press.y) > TAP_PX) press.moved = true;
     if (!drag) return;
     if (!drag.moved && Math.hypot(e.clientX - drag.sx, e.clientY - drag.sy) < 6) return;
+    if (!drag.moved) { HIST.pend = null; beginAction(`${drag.d.name} を移動`); clearTimeout(HIST.t); HIST.dragging = true; }
     drag.moved = true;
     drag.d.x = Math.round(Math.min(W - BW / 2 - 10, Math.max(BW / 2 + 10, pt.x - drag.ox)));
     drag.d.y = Math.round(Math.min(H - 70, Math.max(BH / 2 + 40, pt.y - drag.oy)));
@@ -252,6 +269,7 @@
     for (const p of d.ports) if (p.link && NL.linkCheck(p.link)) { NL.log(d, 'err', `移動により配線が成り立たなくなりました: ${NL.linkCheck(p.link)}`); toast(NL.linkCheck(p.link)); }
     if (UI.sel !== d) select(d, true);
     UI.dirty = true;
+    HIST.dragging = false; endAction();
   }
   svg.addEventListener('pointerup', () => {
     if (drag && drag.moved) finishDrag();
@@ -281,6 +299,7 @@
     const de = t.closest('[data-dev]');
     const le = t.closest('[data-link]');
     if (UI.placing && !de) {
+      beginAction(`「${NL.ITEMS[NL.invGet(UI.placing).item].short}」を設置`);
       const r = NL.placeItem(UI.placing, pt.x, pt.y);
       if (r && r.err) { toast(r.err); return; }
       setPlacing(null); // 1 台置いたら通常の操作に戻る（続けて置くときは、もう一度カードを押す）
@@ -295,6 +314,7 @@
         else if (UI.wireFrom !== d) {
           const e2 = NL.invGet(UI.cable);
           if (!e2 || e2.n <= 0) { toast(`${NL.ITEMS[UI.cable].label} の在庫がありません`); UI.wireFrom = null; UI.dirty = true; return; }
+          beginAction(`${NL.ITEMS[UI.cable].short}で ${UI.wireFrom.name} と ${d.name} を配線`);
           const r = NL.connect(UI.wireFrom, d, UI.cable, true, null, null, { inv: UI.cable });
           UI.wireFrom = null;
           if (r && r.err) { toast(r.err); NL.log(null, 'err', `接続できません: ${r.err}`); }
@@ -312,7 +332,7 @@
       const l = S.links.find((x) => x.id === le.dataset.link);
       if (!l) return;
       if (UI.mode === 'wire') return; // 配線中にケーブルをタップしても配線は続ける
-      if (!l.plugged) NL.setPlug(l, true);
+      if (!l.plugged) { beginAction('ケーブルを挿す'); NL.setPlug(l, true); }
       selectLink(l);
       revealPane();
       return;
@@ -367,8 +387,8 @@
   // ---------- 元に戻す／やり直す（SPEC §3.4） ----------
   // 構成（機器・位置・設定・配線・在庫）が変わるたびに、変わる直前の状態を記録する。
   // 戻すときは記録から構成を組み立て直す。アドレスの取得などの動きは、組み立て直したあとにやり直される。
-  const HIST = { undo: [], redo: [], last: null, sig: '', at: 0, restoring: false };
-  const HIST_MAX = 60;
+  const HIST = { undo: [], redo: [], pend: null, base: null, restoring: false };
+  const HIST_MAX = 200;
   const cp = (o) => JSON.parse(JSON.stringify(o));
   function snapshot() {
     const devs = S.devs.map((d) => {
@@ -426,38 +446,63 @@
     UI.dirty = true;
     HIST.restoring = false;
   }
-  function histReset() { HIST.undo = []; HIST.redo = []; HIST.last = null; HIST.sig = ''; updHistBtns(); }
-  function histTick() {
-    if (HIST.restoring || (drag && drag.moved)) return;
-    const sn = snapshot(), sig = sigOf(sn);
-    if (!HIST.last) { HIST.last = sn; HIST.sig = sig; return; }
-    if (sig === HIST.sig) { HIST.last = sn; return; } // 構成が同じなら、時計などの最新の状態に更新しておく
-    const now = performance.now();
-    const nameOnly = sigOf(sn, true) === sigOf(HIST.last, true);
-    if (!(nameOnly && now - HIST.at < 2000)) { HIST.undo.push(HIST.last); if (HIST.undo.length > HIST_MAX) HIST.undo.shift(); } // 名前の入力中は 1 回分にまとめる
+  // ユーザーの操作 1 回ごとに、操作の直前の状態を記録する（SPEC §3.4）
+  function histReset() { HIST.undo = []; HIST.redo = []; HIST.pend = null; HIST.base = null; setTimeout(() => { if (!HIST.base && NL.cur) HIST.base = snapshot(); }, 0); updHistBtns(); }
+  // label：操作の名前。force：構成が変わらなくても記録する（同期・時計・再取得など、動きが変わる操作）。key：同じ key の操作が 2 秒以内に続いたら 1 回にまとめる（名前の入力）
+  function beginAction(label, o = {}) {
+    if (HIST.restoring || HIST.pend) return;
+    HIST.pend = { sn: snapshot(), label, force: !!o.force, key: o.key || null };
+    setTimeout(endAction, 0);
+  }
+  function endAction() {
+    if (HIST.dragging) return; // 移動の途中は、指を離すまで待つ
+    const p = HIST.pend; HIST.pend = null;
+    if (!p) return;
+    if (!p.force && sigOf(snapshot()) === sigOf(p.sn)) return; // 何も変わらなかった
+    const top = HIST.undo[HIST.undo.length - 1], now = performance.now();
+    if (p.key && top && top.key === p.key && now - top.at < 2000) { top.at = now; return; }
+    HIST.undo.push({ sn: p.sn, label: p.label, key: p.key, at: now });
+    if (HIST.undo.length > HIST_MAX) HIST.undo.shift();
     HIST.redo = [];
-    HIST.last = sn; HIST.sig = sig; HIST.at = now;
     updHistBtns();
   }
+  UI.beginAction = beginAction;
+  // テストや外部からの操作を 1 回分として記録する
+  UI.record = (label, fn, o) => { beginAction(label, o); const r = fn(); endAction(); return r; };
+  function histTick() { endAction(); }
   function updHistBtns() {
-    const u = $('#undoBtn'), r = $('#redoBtn');
-    if (u) { u.disabled = !HIST.undo.length; u.textContent = `↶ 元に戻す${HIST.undo.length ? `（${HIST.undo.length}）` : ''}`; }
-    if (r) r.disabled = !HIST.redo.length;
+    const u = $('#undoBtn'), r = $('#redoBtn'), a = $('#resetBtn');
+    const tu = HIST.undo[HIST.undo.length - 1], tr = HIST.redo[HIST.redo.length - 1];
+    if (u) { u.disabled = !HIST.undo.length; u.title = tu ? `元に戻す：${tu.label}（Ctrl+Z）` : '元に戻す（Ctrl+Z）'; u.querySelector('.n').textContent = HIST.undo.length ? `（${HIST.undo.length}）` : ''; }
+    if (r) { r.disabled = !HIST.redo.length; r.title = tr ? `進める：${tr.label}（Ctrl+Shift+Z）` : '進める（Ctrl+Shift+Z）'; }
+    if (a) a.disabled = !HIST.undo.length;
   }
   function histStep(dir) {
-    histTick(); // 直前の変更を記録してから
+    endAction();
     const from = dir < 0 ? HIST.undo : HIST.redo, to = dir < 0 ? HIST.redo : HIST.undo;
     if (!from.length) return;
-    to.push(snapshot());
-    restore(from.pop());
-    HIST.last = snapshot(); HIST.sig = sigOf(HIST.last); HIST.at = 0;
-    NL.log(null, 'info', dir < 0 ? '操作を 1 つ元に戻しました' : '元に戻した操作をやり直しました');
-    toast(dir < 0 ? '↶ 1 つ前の状態に戻しました（アドレスの取得などは、もう一度行われます）' : '↷ やり直しました');
+    const e = from.pop();
+    to.push({ sn: snapshot(), label: e.label, key: null, at: 0 });
+    restore(e.sn);
+    NL.log(null, 'info', dir < 0 ? `「${e.label}」を元に戻しました` : `「${e.label}」をもう一度行いました`);
+    toast(dir < 0 ? `↶ 「${e.label}」を元に戻しました` : `↷ 「${e.label}」を進めました`);
     updHistBtns();
   }
-  UI.undo = () => histStep(-1); UI.redo = () => histStep(1); UI.histTick = histTick;
+  // 全てやり直す：このステップを始めたときの状態に戻す（「進める」で、戻す前の状態に戻れる）
+  function histReset0() {
+    endAction();
+    if (!HIST.base || !HIST.undo.length) return;
+    HIST.redo = [{ sn: snapshot(), label: '全てやり直す前の状態', key: null, at: 0 }];
+    HIST.undo = [];
+    restore(HIST.base);
+    NL.log(null, 'info', 'このステップを始めたときの状態に戻しました');
+    toast('⟲ 始めたときの状態に戻しました（「進める」で元に戻せます）');
+    updHistBtns();
+  }
+  UI.undo = () => histStep(-1); UI.redo = () => histStep(1); UI.resetAll = histReset0; UI.histTick = histTick;
   $('#undoBtn').addEventListener('click', UI.undo);
   $('#redoBtn').addEventListener('click', UI.redo);
+  $('#resetBtn').addEventListener('click', UI.resetAll);
   document.addEventListener('keydown', (e) => {
     if (document.body.dataset.mode !== 'sim' || !(e.ctrlKey || e.metaKey) || e.altKey) return;
     if (e.target.closest && e.target.closest('input, textarea, select')) return;
@@ -576,7 +621,7 @@
     const c = NL.cur;
     if (!c) return;
     const sc = c.sc;
-    const docs = (sc.docs || []).map((d) => `<div class="sdoc"><h4>${esc(d.t)}</h4><div class="tblw"><table class="tbl"><tr>${d.head.map((h) => `<th>${esc(h)}</th>`).join('')}</tr>${d.rows.map((r) => `<tr>${r.map((x) => `<td>${rich(x)}</td>`).join('')}</tr>`).join('')}</table></div>${d.note ? `<p class="note">${rich(d.note)}</p>` : ''}</div>`).join('');
+    const docs = wrapIPs('<i></i>' + (sc.docs || []).map((d) => `<div class="sdoc"><h4>${esc(d.t)}</h4><div class="tblw"><table class="tbl"><tr>${d.head.map((h) => `<th>${esc(h)}</th>`).join('')}</tr>${d.rows.map((r) => `<tr>${r.map((x) => `<td>${rich(x)}</td>`).join('')}</tr>`).join('')}</table></div>${d.note ? `<p class="note">${rich(d.note)}</p>` : ''}</div>`).join('')).replace(/^<i><\/i>/, '');
     $('#pane-scn').innerHTML = `
       <h2>${esc(sc.title)}</h2>
       <section class="ssec sit"><h3>状況</h3><p>${rich(sc.situation)}</p></section>
@@ -665,7 +710,7 @@
     else if (k === 'router') s += routerPane(d);
     else if (k === 'rep') s += '<section><h4>電源</h4><div data-dyn="power"></div></section>' + portsSection();
     else s += switchPane(d);
-    p.innerHTML = s.replace(/\[\[([\w-]+)(?:\|([^\]]+))?\]\]/g, (m, id, lb) => (window.NLG && NLG.byId[id] ? `<a class="term" data-term="${id}">${lb || NLG.byId[id].t}</a>` : (lb || id)));
+    p.innerHTML = wrapIPs(s.replace(/\[\[([\w-]+)(?:\|([^\]]+))?\]\]/g, (m, id, lb) => (window.NLG && NLG.byId[id] ? `<a class="term" data-term="${id}">${lb || NLG.byId[id].t}</a>` : (lb || id))));
     updDyn(true);
   }
   function portsSection() {
@@ -747,7 +792,7 @@
   // 動的部分（入力欄は再描画しない）
   function setDyn(key, html) {
     const el = document.querySelector(`#pane-dev [data-dyn="${key}"]`);
-    if (el && el.dataset.h !== html) { el.innerHTML = html; el.dataset.h = html; }
+    if (el && el.dataset.h !== html) { el.innerHTML = wrapIPs(html); el.dataset.h = html; }
   }
   function portsHtml(d) {
     return '<table class="tbl">' + d.ports.map((p, i) => {
@@ -824,7 +869,8 @@
     const t = e.target, d = UI.sel;
     if (t.matches('input[name=mode]')) { $('#staticFrm').classList.toggle('dim', t.value === 'dhcp'); return; }
     if (!d) return;
-    if (t.dataset.f === 'name') { d.name = t.value.trim() || d.name; UI.dirty = true; return; }
+    if (t.dataset.f !== 'name' && !(t.dataset.c && !['sntp', 'mgmt'].includes(t.dataset.c)) && !t.dataset.if) beginAction(t.dataset.sfp != null ? `${d.name} の SFP モジュール` : t.dataset.svc ? `${d.name} の待ち受けポート` : t.dataset.fw != null ? `${d.name} のファイアウォール` : t.dataset.act === 'nat' ? `${d.name} の NAT` : t.dataset.act === 'dhcp' || t.dataset.dh ? `${d.name} の DHCP サーバ` : t.dataset.c === 'sntp' ? `${d.name} の SNTP サーバ` : t.dataset.c === 'mgmt' ? `${d.name} の管理サーバ` : `${d.name} の設定`);
+    if (t.dataset.f === 'name') { beginAction('名前の変更', { key: 'name:' + d.id }); d.name = t.value.trim() || d.name; UI.dirty = true; return; }
     if (t.dataset.sfp != null) {
       const r = NL.setSfp(d, +t.dataset.sfp, t.value || null);
       if (r.err) toast(r.err);
@@ -847,7 +893,7 @@
       return;
     }
     if (t.dataset.c === 'sntp' || t.dataset.c === 'mgmt') {
-      d.cfg[t.dataset.c] = t.value.trim();
+      d.cfg[t.dataset.c] = ipOnly(t.value);
       NL.log(d, 'info', `${t.dataset.c === 'sntp' ? 'SNTPサーバ' : '管理サーバ'}を ${t.value.trim() || '（なし）'} に設定`);
       if (d.ip) d.services();
     }
@@ -856,6 +902,9 @@
     const b = e.target.closest('[data-act]');
     if (!b || b.tagName === 'SELECT' || b.type === 'checkbox') return;
     const a = b.dataset.act, d = UI.sel, l = UI.selLink;
+    // 元に戻せる操作として記録する（Ping・ポート疎通・定期通信の送信は、構成も時計も変えないので記録しない）
+    const ACT_LABEL = { unplug: 'ケーブルを抜く', plug: 'ケーブルを挿す', ldel: 'ケーブルを取り外す', devdel: '機器を取り外す', apply: 'IP アドレスの設定', renew: 'DHCP の再取得', sync: '今すぐ同期', skew: '時計をずらす', punplug: 'ケーブルを抜く', pplug: 'ケーブルを挿す', padmin: 'ポートの有効／無効', ifapply: 'インターフェースの設定', radd: '経路の追加', rdel: '経路の削除', fwadd: 'ファイアウォールのルール追加', fwdel: 'ファイアウォールのルール削除', mtclear: 'MAC アドレステーブルのクリア' };
+    if (ACT_LABEL[a]) beginAction((d && !l ? d.name + '：' : '') + ACT_LABEL[a], { force: ['renew', 'sync', 'skew', 'mtclear'].includes(a) });
     if (l) {
       if (a === 'unplug') NL.setPlug(l, false);
       if (a === 'plug') NL.setPlug(l, true);
@@ -870,16 +919,17 @@
         NL.removeDev(d); NL.log(null, 'info', `${d.name} を取り外し、インベントリに戻しました`); UI.sel = null; paneDev(); break;
       case 'apply': {
         const mode = pd.querySelector('input[name=mode]:checked').value;
-        d.applyCfg({ mode, ip: val('[data-c=ip]'), mask: val('[data-c=mask]') || '255.255.255.0', gw: val('[data-c=gw]'), sntp: val('[data-c=sntp]') || d.cfg.sntp, mgmt: pd.querySelector('[data-c=mgmt]') ? val('[data-c=mgmt]') : d.cfg.mgmt });
+        const ipIn = val('[data-c=ip]'), cidr = ipIn.includes('/') ? '/' + ipIn.split('/')[1].trim() : '';
+        d.applyCfg({ mode, ip: ipOnly(ipIn), mask: val('[data-c=mask]') || cidr || '255.255.255.0', gw: ipOnly(val('[data-c=gw]')), sntp: ipOnly(val('[data-c=sntp]')) || d.cfg.sntp, mgmt: pd.querySelector('[data-c=mgmt]') ? ipOnly(val('[data-c=mgmt]')) : d.cfg.mgmt });
         paneDev();
         break;
       }
       case 'renew': d.startAddr(); break;
-      case 'sync': d.cfg.sntp = val('[data-c=sntp]'); d.sntpSync(true); break;
+      case 'sync': d.cfg.sntp = ipOnly(val('[data-c=sntp]')); d.sntpSync(true); break;
       case 'skew': d.skew(); break;
-      case 'status': d.cfg.mgmt = val('[data-c=mgmt]'); d.statusSend(); break;
-      case 'ping': UI.lastDst = val('#tDst'); d.ping(UI.lastDst); break;
-      case 'port': UI.lastDst = val('#tDst'); UI.lastPort = val('#tPort'); d.portTest(val('#tProto'), UI.lastPort, UI.lastDst); break;
+      case 'status': d.cfg.mgmt = ipOnly(val('[data-c=mgmt]')); d.statusSend(); break;
+      case 'ping': UI.lastDst = ipOnly(val('#tDst')); d.ping(UI.lastDst); break;
+      case 'port': UI.lastDst = ipOnly(val('#tDst')); UI.lastPort = val('#tPort'); d.portTest(val('#tProto'), UI.lastPort, UI.lastDst); break;
       case 'punplug': NL.setPlug(d.ports[+b.dataset.k].link, false); break;
       case 'pplug': NL.setPlug(d.ports[+b.dataset.k].link, true); break;
       case 'padmin': NL.setAdmin(d, +b.dataset.k, !d.ports[+b.dataset.k].admin); NL.log(d, 'info', `ポート ${d.ports[+b.dataset.k].name} を${d.ports[+b.dataset.k].admin ? '有効化' : '無効化'}`); break;
@@ -889,7 +939,7 @@
         paneDev();
         break;
       case 'radd': {
-        const r = { dst: val('#rDst'), mask: val('#rMask'), nh: val('#rNh') };
+        const dIn = val('#rDst'), r = { dst: ipOnly(dIn), mask: val('#rMask') || (dIn.includes('/') ? '/' + dIn.split('/')[1].trim() : ''), nh: ipOnly(val('#rNh')) };
         if (ip2n(r.dst) == null || parsePrefix(r.mask) == null || ip2n(r.nh) == null) { toast('宛先・マスク・次ホップを正しく入力してください'); break; }
         d.routes.push(r);
         NL.log(d, 'ok', `経路を追加: ${r.dst}/${parsePrefix(r.mask)} → ${r.nh}`);
@@ -928,7 +978,7 @@
       const li = document.createElement('li');
       li.className = 'lg ' + (KCLS[e.kind] || '') + (e.frame || e.meta ? ' clk' : '');
       li.dataset.id = e.id;
-      li.innerHTML = `<span class="lt">${(e.t / 1000).toFixed(1)}s</span><span class="ld">${esc(e.dev || '—')}</span><span class="lx">${esc(plain(e.text))}${e.frame ? ' <span class="lk">▸詳細</span>' : e.meta ? ' <span class="lk">▸判定</span>' : ''}</span>`;
+      li.innerHTML = wrapIPs(`<span class="lt">${(e.t / 1000).toFixed(1)}s</span><span class="ld">${esc(e.dev || '—')}</span><span class="lx">${esc(plain(e.text))}${e.frame ? ' <span class="lk">▸詳細</span>' : e.meta ? ' <span class="lk">▸判定</span>' : ''}</span>`);
       frag.prepend(li);
     }
     list.prepend(frag);
@@ -1006,7 +1056,7 @@
         }
       }
     }
-    p.innerHTML = s;
+    p.innerHTML = wrapIPs(s);
   }
 
   // ---------- メインループ ----------
@@ -1022,7 +1072,7 @@
     if (UI.dirty || acc > 250) {
       safe(renderStatic);
       UI.dirty = false;
-      if (acc > 250) { acc = 0; safe(fitCanvas); safe(histTick); safe(updDyn); safe(updGoals); safe(updLog); safe(renderInv); }
+      if (acc > 250) { acc = 0; safe(fitCanvas); safe(updDyn); safe(updGoals); safe(updLog); safe(renderInv); }
     }
     safe(renderDynamic);
   }

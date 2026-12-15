@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>NETWORK LAB | ネットワーク基礎シミュレータ</title>
-<link rel="stylesheet" href="./net.css">
+<link rel="stylesheet" href="./net.css?v=5.4">
 </head>
 <body>
 <header id="bar">
@@ -25,7 +25,7 @@
 <div id="main">
   <section id="stageWrap">
     <div id="tools">
-      <button id="undoBtn" disabled title="元に戻す（Ctrl+Z）">↶ 元に戻す</button><button id="redoBtn" disabled title="やり直す（Ctrl+Shift+Z）">↷ やり直す</button>
+      <button id="undoBtn" disabled title="元に戻す（Ctrl+Z）">↶ <span class="lg">元に</span>戻す<span class="n"></span></button><button id="redoBtn" disabled title="進める（Ctrl+Shift+Z）">↷ 進める</button><button id="resetBtn" disabled title="このステップを始めたときの状態に戻す">⟲ 全てやり直す</button>
       <span id="toolHint"></span>
       <button id="toolCancel" hidden>やめる</button>
       <label class="layersel"><span class="lyt">表示</span> <select id="layer" aria-label="表示レイヤ">
@@ -78,17 +78,17 @@
 </nav>
 <div id="menu" hidden></div>
 <input type="file" id="restoreFile" accept="application/json,.json" hidden>
-<script src="./glossary.js"></script>
-<script src="./art.js"></script>
-<script src="./net.js"></script>
-<script src="./scenarios.js"></script>
-<script src="./ui.js"></script>
-<script src="./scenes.js"></script>
-<script src="./widgets.js"></script>
-<script src="./lessons.js"></script>
-<script src="./practice.js"></script>
-<script src="./review.js"></script>
-<script src="./learn.js"></script>
-<script src="./shell.js"></script>
+<script src="./glossary.js?v=5.4"></script>
+<script src="./art.js?v=5.4"></script>
+<script src="./net.js?v=5.4"></script>
+<script src="./scenarios.js?v=5.4"></script>
+<script src="./ui.js?v=5.4"></script>
+<script src="./scenes.js?v=5.4"></script>
+<script src="./widgets.js?v=5.4"></script>
+<script src="./lessons.js?v=5.4"></script>
+<script src="./practice.js?v=5.4"></script>
+<script src="./review.js?v=5.4"></script>
+<script src="./learn.js?v=5.4"></script>
+<script src="./shell.js?v=5.4"></script>
 </body>
 </html>
