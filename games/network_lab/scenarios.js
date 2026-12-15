@@ -295,7 +295,8 @@
         const ctl = () => S.devs.find((d) => d.name === '制御コントローラ');
         return [
           { t: '止まっている場所を突き止める', subs: [
-            ['SNTP の要求がどこで止まっているかを、ログで確かめる', () => !!S.flags.fwdrop],
+            // ログで DROP を見た、または（先に原因に気づいて）遮断のルールを直した
+            ['SNTP の要求がどこで止まっているかを突き止める', () => !!S.flags.fwdrop || (!!first('router') && !first('router').fw.rules.some((r) => r.proto === 'udp' && +r.port === 123 && r.action === 'DROP'))],
           ], hints: [
             '機器を選んで「今すぐ同期」を押し、ログで要求がどこまで進んだかを見ます。',
             '内側から外へ出るときに通る機器（ルータ）の設定を確かめましょう。',

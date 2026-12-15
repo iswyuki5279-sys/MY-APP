@@ -229,8 +229,7 @@
     if (UI.placing && !de) {
       const r = NL.placeItem(UI.placing, pt.x, pt.y);
       if (r && r.err) { toast(r.err); return; }
-      const e2 = NL.invGet(UI.placing);
-      if (!e2 || e2.n <= 0) setPlacing(null);
+      setPlacing(null); // 1 台置いたら通常の操作に戻る（続けて置くときは、もう一度カードを押す）
       select(r, true);
       return;
     }
@@ -248,8 +247,9 @@
           const e2 = NL.invGet(UI.cable);
           if (!e2 || e2.n <= 0) { toast(`${NL.ITEMS[UI.cable].label} の在庫がありません`); UI.wireFrom = null; UI.dirty = true; return; }
           const r = NL.connect(UI.wireFrom, d, UI.cable, true, null, null, { inv: UI.cable });
-          if (r && r.err) { toast(r.err); NL.log(null, 'err', `接続できません: ${r.err}`); }
           UI.wireFrom = null;
+          if (r && r.err) { toast(r.err); NL.log(null, 'err', `接続できません: ${r.err}`); }
+          else { setMode('select'); toast('つなぎました。続けて配線するときは、もう一度ケーブルのカードを押します'); } // 1 本つないだら通常の操作に戻る
         }
         UI.dirty = true;
         return;
@@ -271,7 +271,8 @@
       revealPane();
       return;
     }
-    if (UI.mode === 'wire') { UI.wireFrom = null; UI.dirty = true; }
+    // 何もないところをタップしたら、配線・設置をやめる
+    if (UI.mode === 'wire' || UI.placing) { if (!e.target.closest('[data-place]') || UI.mode === 'wire') setMode('select'); }
   });
   svg.addEventListener('pointermove', (e) => {
     const pt = svgPt(e);
@@ -652,7 +653,7 @@
         setDyn('leases', ls.length ? '<table class="tbl mono">' + ls.map(([m, ip]) => `<tr><td>${n2ip(ip)}</td><td>${m}</td><td class="dimt">${esc(NL.byMac(m))}</td></tr>`).join('') + '</table>' : '');
       }
       setDyn('rarp', d.ifs.map((i) => `<div class="sub">${esc(i.name)}</div>${arpHtml(i.arp)}`).join(''));
-    } else {
+    } else if (d.mt) { // スイッチだけが MAC アドレステーブルを持つ（メディアコンバータ・インジェクタ・ONU は持たない）
       const now = performance.now();
       setDyn('mt', d.mt.size ? '<table class="tbl mono"><tr><th>MACアドレス</th><th>ポート</th><th>機器</th></tr>' + [...d.mt].map(([m, e]) => `<tr class="${now - (d.flash[m] || 0) < 1500 ? 'flash' : ''}"><td>${m}</td><td>${esc(d.ports[e.port].name)}</td><td class="dimt">${esc(NL.byMac(m))}</td></tr>`).join('') + '</table>' : '<p class="dimt">（まだ何も学習していません）</p>');
     }
@@ -852,17 +853,19 @@
   // ---------- メインループ ----------
   let last = performance.now(), acc = 0;
   function frame(now) {
+    // 画面の更新で例外が起きても、シミュレーションの時間は止めない（次のフレームを必ず予約する）
+    requestAnimationFrame(frame);
     const dt = Math.min(100, now - last);
     last = now;
     if (!S.paused) NL.advance(dt * S.speed);
     acc += dt;
+    const safe = (f) => { try { f(); } catch (e) { console.error('[NETWORK LAB] 画面の更新に失敗', e); } };
     if (UI.dirty || acc > 250) {
-      renderStatic();
+      safe(renderStatic);
       UI.dirty = false;
-      if (acc > 250) { acc = 0; updDyn(); updGoals(); updLog(); renderInv(); }
+      if (acc > 250) { acc = 0; safe(updDyn); safe(updGoals); safe(updLog); safe(renderInv); }
     }
-    renderDynamic();
-    requestAnimationFrame(frame);
+    safe(renderDynamic);
   }
 
   // 起動
