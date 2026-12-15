@@ -13,7 +13,8 @@
   // IP アドレスをタップでコピーできるようにする（タグの属性は変えず、文字の部分だけを包む。SPEC §3.4）
   const IPRE = /(^|[^\d.])(\d{1,3}(?:\.\d{1,3}){3}(?:\/\d{1,2})?)(?![\d.])/g;
   // 「/24」などのプレフィックス長はコピーに含めない（表示はそのまま）
-  const wrapIPs = (html) => html.replace(/>([^<]+)</g, (m, t) => '>' + t.replace(IPRE, (x, pre, ip) => { const [a4, pl] = ip.split('/'); return `${pre}<span class="cpy" data-copy="${a4}" title="タップでコピー">${a4}</span>${pl ? '/' + pl : ''}`; }) + '<');
+  const wrapIPs = (html) => html.split(/(<textarea[\s\S]*?<\/textarea>)/).map((seg) => (seg.startsWith('<textarea') ? seg : wrapIPs0(seg))).join('');
+  const wrapIPs0 = (html) => html.replace(/>([^<]+)</g, (m, t) => '>' + t.replace(IPRE, (x, pre, ip) => { const [a4, pl] = ip.split('/'); return `${pre}<span class="cpy" data-copy="${a4}" title="タップでコピー">${a4}</span>${pl ? '/' + pl : ''}`; }) + '<');
   function copyText(t) {
     const ok = () => toast(`📋 ${t} をコピーしました`);
     const fallback = () => { const ta = document.createElement('textarea'); ta.value = t; ta.setAttribute('readonly', ''); ta.style.position = 'fixed'; ta.style.opacity = '0'; document.body.appendChild(ta); ta.select(); try { document.execCommand('copy'); ok(); } catch (e) { toast('コピーできませんでした'); } ta.remove(); };
@@ -56,6 +57,7 @@
       case 'pc': return `<g ${c}><rect x="-12" y="-11" width="24" height="16" rx="2"/><path d="M-5 9 H5 M0 5 V9"/></g>`;
       case 'server': case 'mgmt': return `<g ${c}><rect x="-11" y="-12" width="22" height="7" rx="1.5"/><rect x="-11" y="-3" width="22" height="7" rx="1.5"/><rect x="-11" y="6" width="22" height="7" rx="1.5"/><circle cx="6" cy="-8.5" r="1.3"/><circle cx="6" cy="0.5" r="1.3"/><circle cx="6" cy="9.5" r="1.3"/></g>`;
       case 'sntp': return `<g ${c}><circle cx="0" cy="0" r="11"/><path d="M0 -7 V0 L5 4"/></g>`;
+      case 'nvr': return `<g ${c}><rect x="-13" y="-8" width="26" height="16" rx="2"/><path d="M-9 -4 V4 M-5 -4 V4 M-1 -4 V4"/><circle cx="8" cy="0" r="2.2"/></g>`;
       case 'switch': return `<g ${c}><rect x="-14" y="-7" width="28" height="14" rx="2"/><path d="M-9 -2 H-5 M-2 -2 H2 M5 -2 H9 M-9 3 H-5 M-2 3 H2 M5 3 H9"/></g>`;
       case 'router': return `<g ${c}><circle cx="0" cy="0" r="12"/><path d="M-7 -3 H5 L2 -6 M7 3 H-5 L-2 6"/></g>`;
       case 'ptz': return `<g ${c}><path d="M-10 -10 H10 V-6 H-10 Z"/><circle cx="0" cy="3" r="8"/><circle cx="0" cy="3" r="3.5"/></g>`;
@@ -726,7 +728,8 @@
   }
   function infHead() {
     const r = infStat();
-    return `<div class="infhead"><span>問題 <b>#${NL.endless.seed}</b>・障害 ${(NL.endless.faults || []).length} つ</span><span>クリア ${r.n} 回（ヒントなし ${r.clean} 回）</span><span>ヒントなしの連続 ${r.streak}（最高 ${r.best}）</span></div>`;
+    const E = NL.endless, T = E.TYPES;
+    return `<div class="infhead"><label>問題の種類 <select id="infType"><option value="auto" ${E.pick === 'auto' ? 'selected' : ''}>おまかせ（ランダム）</option>${Object.keys(T).map((k) => `<option value="${k}" ${E.pick === k ? 'selected' : ''}>${T[k]}</option>`).join('')}</select></label><span>問題 <b>#${E.seed}</b>・${T[E.type]}${E.type === 'trouble' ? `（障害 ${(E.faults || []).length} つ）` : ''}</span><span>クリア ${r.n} 回（ヒントなし ${r.clean} 回）</span><span>ヒントなしの連続 ${r.streak}（最高 ${r.best}）</span></div>`;
   }
   const hintsUsed = () => Object.values((NL.cur && NL.cur.hint) || {}).reduce((a, b) => a + b, 0);
   function updGoals(force) {
@@ -832,6 +835,11 @@
     ${d.type === 'controller' ? `<section><h4>管理サーバへの定期ステータス通信</h4>
       <label class="one">管理サーバIP<input data-c="mgmt" value="${esc(c.mgmt)}" placeholder="x.x.x.x" inputmode="decimal"></label>
       <div class="btns"><button data-act="status">今すぐ送信（TCP 443）</button></div><div data-dyn="mgmt"></div></section>` : ''}
+    ${d.type === 'nvr' ? `<section><h4>録画（カメラの登録）</h4>
+      <p class="note">機種：${esc(d.label)}。録画できるカメラは <b>${d.ch} 台</b>まで、HDD は <b>${d.tb} TB</b>（1 TB＝10<sup>12</sup> バイト）。登録したカメラへ [[rtsp|RTSP]]（TCP 554）で接続し、映像を受け取って録画します（このシミュレータでは接続できるかだけを確かめます）。</p>
+      <label class="recl">録画するカメラの IP（1 行に 1 台）<textarea id="recCams" rows="4" placeholder="x.x.x.x" inputmode="decimal">${esc(d.recList().join('\n'))}</textarea></label>
+      <div class="btns"><button class="pri" data-act="recset">登録を保存</button><button data-act="reccheck">今すぐ接続を確認</button></div>
+      <div data-dyn="rec"></div></section>` : ''}
     <section><h4>通信テスト</h4>
       <div class="row"><input id="tDst" placeholder="宛先IP x.x.x.x" value="${esc(UI.lastDst || '')}" inputmode="decimal"><button class="pri" data-act="ping">Ping</button></div>
       <div class="row"><select id="tProto"><option value="tcp">TCP</option><option value="udp">UDP</option></select><input id="tPort" placeholder="ポート番号" value="${esc(UI.lastPort || '')}" inputmode="numeric"><button data-act="port">ポート疎通</button></div>
@@ -935,6 +943,10 @@
           <tr><th>ズレ t=((T2−T1)+(T3−T4))/2</th><td>${NL.fmtOff(L.t)}</td></tr><tr><th>往復遅延 d=(T4−T1)−(T3−T2)</th><td>${L.d.toFixed(0)} ms</td></tr>
           <tr><th>サーバ</th><td>${n2ip(L.srv)}（Stratum ${L.stratum}・${esc(L.ref)}）</td></tr></table>` : '<p class="dimt">まだ同期していません。</p>'));
       }
+      if (d.type === 'nvr') {
+        const L = d.recList();
+        setDyn('rec', !L.length ? '<p class="dimt">まだカメラを登録していません</p>' : `<table class="tbl mono rec"><tr><th>カメラ</th><th>状態</th></tr>${L.map((x, i) => { const r = (d.rec || {})[x]; const cls = !r ? 'dimt' : r.st === 'ok' ? 'ok' : r.st === 'wait' ? 'dimt' : 'err'; return `<tr><td>${i + 1}. ${esc(x)}</td><td class="${cls}">${r ? esc(r.msg) : '未確認'}</td></tr>`; }).join('')}</table>`);
+      }
       if (d.type === 'controller') setDyn('mgmt', d.mgmtOk == null ? '<p class="dimt">未送信</p>' : d.mgmtOk ? '<p class="ok">✓ 管理サーバへ到達しています</p>' : `<p class="err">✕ ${esc(d.mgmtErr || '失敗')}</p>`);
       const lt = d.lastTest;
       setDyn('test', lt ? `<p class="${lt.ok ? 'ok' : 'err'}">${lt.ok ? '✓' : '✕'} ${lt.kind === 'ping' ? 'Ping' : lt.proto.toUpperCase() + ' ' + lt.port} → ${n2ip(lt.dst)}：${esc(lt.ok ? (lt.msg || '成功') : lt.msg)}</p>` : '');
@@ -996,7 +1008,7 @@
     if (!b || b.tagName === 'SELECT' || b.type === 'checkbox') return;
     const a = b.dataset.act, d = UI.sel, l = UI.selLink;
     // 元に戻せる操作として記録する（Ping・ポート疎通・定期通信の送信は、構成も時計も変えないので記録しない）
-    const ACT_LABEL = { unplug: 'ケーブルを抜く', plug: 'ケーブルを挿す', ldel: 'ケーブルを取り外す', devdel: '機器を取り外す', apply: 'IP アドレスの設定', renew: 'DHCP の再取得', sync: '今すぐ同期', skew: '時計をずらす', punplug: 'ケーブルを抜く', pplug: 'ケーブルを挿す', padmin: 'ポートの有効／無効', ifapply: 'インターフェースの設定', radd: '経路の追加', rdel: '経路の削除', fwadd: 'ファイアウォールのルール追加', fwdel: 'ファイアウォールのルール削除', mtclear: 'MAC アドレステーブルのクリア' };
+    const ACT_LABEL = { recset: '録画するカメラの登録', unplug: 'ケーブルを抜く', plug: 'ケーブルを挿す', ldel: 'ケーブルを取り外す', devdel: '機器を取り外す', apply: 'IP アドレスの設定', renew: 'DHCP の再取得', sync: '今すぐ同期', skew: '時計をずらす', punplug: 'ケーブルを抜く', pplug: 'ケーブルを挿す', padmin: 'ポートの有効／無効', ifapply: 'インターフェースの設定', radd: '経路の追加', rdel: '経路の削除', fwadd: 'ファイアウォールのルール追加', fwdel: 'ファイアウォールのルール削除', mtclear: 'MAC アドレステーブルのクリア' };
     if (ACT_LABEL[a]) beginAction((d && !l ? d.name + '：' : '') + ACT_LABEL[a], { force: ['renew', 'sync', 'skew', 'mtclear'].includes(a) });
     if (l) {
       if (a === 'unplug') NL.setPlug(l, false);
@@ -1020,6 +1032,15 @@
       case 'renew': if (d.cfg.mode === 'dhcp') { const r = NL.S.devs.find((x) => x.type === 'router'); watchTest(d, r ? r.ifs[0].ip : 0, /DHCP 取得|169\.254|IP 競合/); } d.startAddr(); break;
       case 'sync': d.cfg.sntp = ipOnly(val('[data-c=sntp]')); watchTest(d, d.sntpTarget(), /時刻同期|同期失敗|送信不可/); d.sntpSync(true); break;
       case 'skew': d.skew(); break;
+      case 'recset': {
+        const v = ($('#recCams') || {}).value || '';
+        d.cfg.cams = v.split(/[\s,、]+/).map((x) => ipOnly(x.trim())).filter(Boolean).join('\n');
+        NL.log(d, 'info', `録画するカメラを登録しました（${d.recList().length} 台）`);
+        d.rec = {}; d.bump('rec');
+        if (d.ip) { watchTest(d, 0, /録画/); d.recCheck(); const loop = () => { d.recCheck(); d.timer('rec', NL.T.REC_INTERVAL, loop); }; d.timer('rec', NL.T.REC_INTERVAL, loop); }
+        paneDev(); break;
+      }
+      case 'reccheck': watchTest(d, 0, /録画/); d.recCheck(); break;
       case 'status': d.cfg.mgmt = ipOnly(val('[data-c=mgmt]')); watchTest(d, NL.u.ip2n(d.cfg.mgmt), /管理通信|送信不可/); d.statusSend(); break;
       case 'ping': UI.lastDst = ipOnly(val('#tDst')); watchTest(d, NL.u.ip2n(UI.lastDst), /^Ping |送信不可/); d.ping(UI.lastDst); break;
       case 'port': UI.lastDst = ipOnly(val('#tDst')); UI.lastPort = val('#tPort'); watchTest(d, NL.u.ip2n(UI.lastDst), / (OPEN|NG)$|送信不可/); d.portTest(val('#tProto'), UI.lastPort, UI.lastDst); break;
@@ -1067,6 +1088,12 @@
     const b = e.target.closest('[data-act=reset]');
     if (b) load(NL.cur.sc.id);
     if (e.target.closest('[data-act=nextinf]')) { NL.endless.seed = NL.endless.newSeed(); load('inf'); }
+  });
+  $('#pane-scn').addEventListener('change', (e) => {
+    if (e.target.id !== 'infType') return;
+    NL.endless.pick = e.target.value;
+    try { const r = JSON.parse(localStorage.getItem(INF_KEY) || '{}'); r.pick = e.target.value; localStorage.setItem(INF_KEY, JSON.stringify(r)); } catch (er) { /* 保存できない環境では無視 */ }
+    NL.endless.seed = NL.endless.newSeed(); load('inf');
   });
 
   // ---------- ログ ----------

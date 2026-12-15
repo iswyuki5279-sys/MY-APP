@@ -70,104 +70,6 @@
     return !!m && sw.ports.some((p) => p.kind === 'sfp' && p.sfp === m);
   };
 
-  // ---------- 無限モードの問題づくり（SPEC §3.7） ----------
-  // 再現できるように、問題番号（シード）から擬似乱数を作る
-  const rng32 = (seed) => () => { seed |= 0; seed = (seed + 0x6d2b79f5) | 0; let t = Math.imul(seed ^ (seed >>> 15), 1 | seed); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
-  NL.endless = NL.endless || { seed: 0, faults: [] };
-  NL.endless.newSeed = () => 1000 + Math.floor(Math.random() * 9000);
-  const INF_DOCS = [
-    { t: 'あるべき設定（設計書）', head: ['機器', 'アドレス・設定'], rows: [
-      ['拠点ルータ', 'LAN 192.168.10.1/24 ／ WAN 203.0.113.2/30（事業者側 203.0.113.1）'],
-      ['拠点ルータの経路', 'デフォルトルート 0.0.0.0/0 → ネクストホップ 203.0.113.1'],
-      ['拠点ルータの機能', 'NAT 有効 ／ ファイアウォールのルールなし ／ DHCP サーバ有効（NTP サーバのオプション 192.168.10.5）'],
-      ['カメラA', '192.168.10.11/24（固定）・SNTP サーバ 192.168.10.5'],
-      ['カメラB', 'DHCP で取得（アドレスと SNTP サーバをルータから受け取る）・光ファイバー経由'],
-      ['制御コントローラ', '192.168.10.20/24（固定）・SNTP サーバ 192.168.10.5・管理サーバ 198.51.100.10（TCP 443）'],
-      ['オンプレ SNTP サーバ', '192.168.10.5/24（UDP 123 で待ち受け）'],
-      ['全機器のゲートウェイ', '192.168.10.1'],
-    ] },
-    { t: '切り分けの手順書', head: ['順番', '確かめること'], rows: [['①', 'ランプ・ケーブル・ポートの有効／無効'], ['②', 'IP アドレス・マスク'], ['③', 'ゲートウェイ・SNTP サーバの設定'], ['④', 'ルータの経路・NAT・ファイアウォール・DHCP'], ['⑤', 'ポート（待ち受け）']] },
-  ];
-  // 障害の一覧。aff は症状（A=カメラA の時刻／B=カメラB の時刻／C=コントローラの時刻／S=管理サーバへの定期通信）
-  const nmd = (n) => S.devs.find((d) => d.name === n);
-  const cfgIs = (d, k, v) => !!d && ip2n(String(d.cfg[k] || '').trim()) === ip2n(v);
-  const linkOk = (d) => !!d && d.ports.some((p) => p.link && NL.linkUp(p.link));
-  const FAULTS = [
-    { id: 'a_cable', aff: 'A', t: () => 'カメラA のケーブルが抜けていた', fix: 'カメラA とスイッチの間のケーブルをタップし、「挿す」を押します。', ok: () => linkOk(nmd('カメラA')) },
-    { id: 'a_ip', aff: 'A', t: (v) => `カメラA の IP アドレスが ${v.aip} になっていた（別のネットワーク）`, fix: 'カメラA を選び、IP アドレスを設計書のとおり 192.168.10.11 にして「設定を適用」を押します。', ok: () => cfgIs(nmd('カメラA'), 'ip', '192.168.10.11') },
-    { id: 'a_sntp', aff: 'A', t: (v) => `カメラA の SNTP サーバが ${v.asntp} になっていた`, fix: 'カメラA を選び、SNTP サーバを 192.168.10.5 にして「設定を適用」を押します。', ok: () => cfgIs(nmd('カメラA'), 'sntp', '192.168.10.5') },
-    { id: 'c_gw', aff: 'S', t: (v) => `制御コントローラのゲートウェイが ${v.cgw} になっていた`, fix: '制御コントローラを選び、デフォルトGW を 192.168.10.1 にして「設定を適用」を押します。', ok: () => cfgIs(nmd('制御コントローラ'), 'gw', '192.168.10.1') },
-    { id: 'c_port', aff: 'CS', t: () => '制御コントローラがつながるスイッチのポートが「無効」になっていた', fix: 'PoEスイッチ1 を選び、ポートの一覧で制御コントローラのつながるポートを「有効化」します。', ok: () => linkOk(nmd('制御コントローラ')) },
-    { id: 'fiber', aff: 'B', t: () => 'スイッチとメディアコンバータの間の光ファイバーが抜けていた', fix: 'PoEスイッチ1 とメディアコンバータ1 の間の光ファイバーをタップし、「挿す」を押します。', ok: () => { const m = nmd('メディアコンバータ1'); return !!m && linkedTo(m, ['poesw', 'switch']); } },
-    { id: 'r_def', aff: 'S', t: () => '拠点ルータにデフォルトルートがなかった', fix: '拠点ルータを選び、「経路を追加」に 宛先ネットワーク 0.0.0.0・マスク /0・ネクストホップ 203.0.113.1 を入れて「追加」を押します。', ok: () => !!nmd('拠点ルータ') && nmd('拠点ルータ').hasDefault('203.0.113.1') },
-    { id: 'r_fw', aff: 'S', t: () => '拠点ルータのファイアウォールに TCP 443 を遮断（DROP）するルールがあった', fix: '拠点ルータを選び、ファイアウォールの TCP 443・DROP のルールを「削除」します。', ok: () => { const r = nmd('拠点ルータ'); return !!r && !r.fw.rules.some((x) => x.action === 'DROP' && x.proto === 'tcp' && +x.port === 443); } },
-    { id: 'r_nat', aff: 'S', t: () => '拠点ルータの NAT が無効になっていた（送信元がプライベートアドレスのまま外へ出ていた）', fix: '拠点ルータを選び、NAT（NAPT）の「内側→外側の通信で送信元をWAN側アドレスに変換する」にチェックを入れます。', ok: () => !!nmd('拠点ルータ') && nmd('拠点ルータ').nat.on },
-    { id: 'r_wan', aff: 'S', t: () => '拠点ルータの WAN 側のケーブル（ONU との間）が抜けていた', fix: '拠点ルータと ONU の間のケーブルをタップし、「挿す」を押します。', ok: () => !!nmd('拠点ルータ') && nmd('拠点ルータ').portUp(1) },
-    { id: 'r_dhcp', aff: 'B', t: () => '拠点ルータの DHCP サーバが無効だった（カメラB が 169.254 になっていた）', fix: '拠点ルータを選び、「DHCP サーバ機能を有効にする」にチェックを入れます。次にカメラB を選び、「DHCP を今すぐ再取得」を押します。', ok: () => !!nmd('拠点ルータ') && nmd('拠点ルータ').dhcp.on },
-    { id: 'r_dntp', aff: 'B', t: (v) => `拠点ルータの DHCP で配る NTP サーバが ${v.dntp} になっていた`, fix: '拠点ルータを選び、DHCP サーバの「NTPサーバ（オプション42）」を 192.168.10.5 にします。次にカメラB を選び、「DHCP を今すぐ再取得」を押して、新しい設定を受け取らせます。', ok: () => { const r = nmd('拠点ルータ'); return !!r && ip2n(String(r.dhcp.ntp || '').trim()) === ip2n('192.168.10.5'); } },
-    { id: 'n_closed', aff: 'ABC', t: () => 'SNTP サーバが UDP 123 で待ち受けていなかった（CLOSED）', fix: 'オンプレSNTPサーバを選び、「ポート番号（待ち受け状態）」の UDP 123 を OPEN にします。', ok: () => !!nmd('オンプレSNTPサーバ') && nmd('オンプレSNTPサーバ').svc['udp/123'] === 'open' },
-    { id: 'n_cable', aff: 'ABC', t: () => 'SNTP サーバのケーブルが抜けていた', fix: 'オンプレSNTPサーバとスイッチの間のケーブルをタップし、「挿す」を押します。', ok: () => linkOk(nmd('オンプレSNTPサーバ')) },
-    { id: 'n_ip', aff: 'ABC', t: (v) => `SNTP サーバの IP アドレスが ${v.nip} になっていた`, fix: 'オンプレSNTPサーバを選び、IP アドレスを設計書のとおり 192.168.10.5 にして「設定を適用」を押します。', ok: () => cfgIs(nmd('オンプレSNTPサーバ'), 'ip', '192.168.10.5') },
-  ];
-  NL.endless.FAULTS = FAULTS;
-  function buildEndless(sc) {
-    const E = NL.endless;
-    if (!E.seed) E.seed = E.newSeed();
-    const R = rng32(E.seed), pick = (a) => a[Math.floor(R() * a.length)];
-    // 障害の数（2〜4）と種類をシードから決める
-    const pool = FAULTS.slice();
-    for (let i = pool.length - 1; i > 0; i--) { const j = Math.floor(R() * (i + 1)); [pool[i], pool[j]] = [pool[j], pool[i]]; }
-    const n = 2 + Math.floor(R() * 3);
-    const F = new Set(E.force || pool.slice(0, n).map((f) => f.id)); // E.force はテスト用（障害を指定する）
-    const v = { aip: pick(['192.168.11.11', '192.168.1.11', '10.0.10.11']), asntp: pick(['192.168.10.50', '192.168.10.55', '192.168.10.1']), cgw: pick(['192.168.10.2', '192.168.10.254', '192.168.1.1']), dntp: pick(['192.168.10.50', '192.168.10.15']), nip: pick(['192.168.10.15', '192.168.10.50']) };
-    E.faults = FAULTS.filter((f) => F.has(f.id)).map((f) => ({ id: f.id, aff: f.aff, t: f.t(v), fix: f.fix, ok: f.ok }));
-    // 拠点の構成（Step 6 と同じ配置）
-    site(['entrance', 'panel', 'pole', 'rack']);
-    const sw = mk('poesw', 620, 430, { name: 'PoEスイッチ1' });
-    sw.ports[8].sfp = 'sx';
-    const camA = mk('camera', 170, 150, { name: 'カメラA', clock: '1970', cfg: st(F.has('a_ip') ? v.aip : '192.168.10.11', '192.168.10.1', { sntp: F.has('a_sntp') ? v.asntp : '192.168.10.5' }) });
-    const ctl = mk('controller', 170, 370, { name: '制御コントローラ', skew: 6 * 60000, cfg: st('192.168.10.20', F.has('c_gw') ? v.cgw : '192.168.10.1', { sntp: '192.168.10.5', mgmt: '198.51.100.10' }) });
-    const mc = mk('mc', 240, 560, { name: 'メディアコンバータ1' });
-    mc.ports[0].sfp = 'sx';
-    const camB = mk('camera', 110, 660, { name: 'カメラB', clock: '1970', cfg: { mode: 'dhcp', mask: '255.255.255.0', sntp: '' } });
-    const ntp = mk('sntp', 640, 640, { name: 'オンプレSNTPサーバ', stratum: 1, refId: 'GPS', svc: { 'udp/123': F.has('n_closed') ? 'closed' : 'open' }, cfg: st(F.has('n_ip') ? v.nip : '192.168.10.5', '192.168.10.1') });
-    const p = provider({ mgmt: true });
-    const rt = mk('router', 590, 150, ROUTER_PRESET({ noDefault: F.has('r_def'), fw: F.has('r_fw') ? [{ proto: 'tcp', port: 443, action: 'DROP' }] : [], dhcp: { on: !F.has('r_dhcp'), ntp: F.has('r_dntp') ? v.dntp : '192.168.10.5' } }));
-    if (F.has('r_nat')) rt.nat.on = false;
-    wire(camA, sw, 'utp', !F.has('a_cable'));
-    wire(ctl, sw); wire(ntp, sw, 'utp', !F.has('n_cable'));
-    wire(sw, mc, 'mmf', !F.has('fiber'), 8, 0);
-    wire(camB, mc);
-    wire(rt, sw); wire(rt, p.onu, 'utp', !F.has('r_wan'));
-    if (F.has('c_port')) { const k = sw.ports.findIndex((x) => x.link && (x.link.a.dev === ctl || x.link.b.dev === ctl)); if (k >= 0) NL.setAdmin(sw, k, false); }
-    inv([{ item: 'utp', n: 2 }, { item: 'camera', n: 1, note: '交換用' }]);
-    // 報告（症状）と条件
-    const has = (c) => E.faults.some((f) => f.aff.includes(c));
-    const rep = [];
-    const tm = ['A', 'B', 'C'].filter(has).map((c) => ({ A: 'カメラA', B: 'カメラB', C: '制御コントローラ' })[c]);
-    if (tm.length) rep.push(`「${tm.join('・')}の時刻が合わない」`);
-    if (has('S')) rep.push('「コントローラの状態がクラウドに上がらない」');
-    sc.situation = `引き渡し前の点検で、${rep.join('、')}と報告されました。設計書（手元の資料）と見比べながら機器を調べ、すべて直します。`;
-    sc.conditions = [`障害は ${E.faults.length} つあります。どれも設定か配線の問題で、機器の故障ではありません。`, 'あるべき設定は「手元の資料」の設計書のとおりです。', `問題番号 #${E.seed}。「最初から」で同じ問題をやり直せます。`];
-  }
-  function endlessGoals() {
-    const E = NL.endless, fs = E.faults || [];
-    if (!fs.length) return [];
-    const has = (c) => fs.some((f) => f.aff.includes(c));
-    const goals = [];
-    const tm = [['A', 'カメラA'], ['B', 'カメラB'], ['C', '制御コントローラ']].filter(([c]) => has(c));
-    if (tm.length) goals.push({ t: '報告：' + tm.map((x) => x[1]).join('・') + ' の時刻が合わない', subs: tm.map(([, n]) => [`${n} が同期済になる`, () => synced(nmd(n))]), hints: [
-      '何台も同じ症状なら共通の部分（時刻サーバ）を、1 台だけなら、その機器の配線・アドレス・設定を疑います。機器を選んで「今すぐ同期」を押し、ログでどこで止まるかを見ましょう。',
-      '設計書と見比べる場所：ケーブルとランプ → IP アドレス → SNTP サーバの設定 → 時刻サーバの待ち受け（UDP 123）。DHCP の機器は、ルータの DHCP サーバと、そこで配る NTP サーバも確かめます。',
-    ] });
-    if (has('S')) goals.push({ t: '報告：コントローラの状態がクラウドに上がらない', subs: [['制御コントローラ → 管理サーバ（TCP 443）へ届く', () => { const c = nmd('制御コントローラ'); return !!c && !!S.flags['status:' + c.id] && !!c.mgmtOk; }]], hints: [
-      'コントローラから管理サーバ（198.51.100.10）へ Ping し、「今すぐ送信」も押して、ログでどこで止まるかを見ます。端末の中・ルータ・ルータより先のどこで止まるかで切り分けます。',
-      '設計書と見比べる場所：コントローラのゲートウェイ → ルータの経路・NAT・ファイアウォール → WAN 側のケーブル。Ping は通るのに定期通信（TCP 443）だけ失敗するなら、ポートの遮断を疑います。',
-    ] });
-    goals.push({ t: '見つけて直した障害', found: true, subs: fs.map((f) => [f.t, f.ok, f.fix]) });
-    return goals;
-  }
-
   const SC = (NL.SCENARIOS = [
     {
       id: 's1', title: 'Step 1：現場機器の初期キッティング（リンクローカルとL2疎通）',
@@ -476,13 +378,13 @@
     },
     // ---------- 無限モード（SPEC §3.7）：Step 6 と同じ拠点に、ランダムな障害を 2〜4 個入れる ----------
     {
-      id: 'inf', endless: true, title: 'Step ∞：無限モード（ランダムな障害の切り分け）',
-      situation: '引き渡し前の点検で、不具合が報告されました。',
+      id: 'inf', endless: true, title: 'Step ∞：無限モード（設計・設定・リプレイス・切り分け）',
+      situation: '新規構築・機器設定・リプレイス・障害切り分けの問題を出し続けます。[[nvr|録画機]]の選定や、[[rtsp|RTSP]] での録画も扱います。',
       conditions: [],
-      docs: INF_DOCS,
+      docs: [],
       layers: ['phys', 'addr', 'time', 'l2'],
-      build() { buildEndless(this); },
-      goals: () => endlessGoals(),
+      build() { NL.endless.build(this); },  // 問題づくりは endless.js
+      goals: () => (NL.endless && NL.endless.goals ? NL.endless.goals() : []),
     },
     {
       id: 'free', title: 'フリー配置（白紙から構成を作る）',
@@ -504,8 +406,11 @@
     },
   ]);
 
+  // 無限モード（endless.js）が使う部品
+  NL._sc = { PLACES, site, mk, wire, inv, provider, ROUTER_PRESET, st, devs, at, first, peers, linkedTo, synced };
   NL.loadScenario = function (id) {
     const sc = SC.find((s) => s.id === id) || SC[0];
+    NL.onTopo = null; NL.onFx = null;
     NL.reset(1000 + SC.indexOf(sc));
     sc.build();
     NL.cur = { sc, goals: sc.goals(), done: false, hint: {} };
@@ -516,7 +421,7 @@
     const c = NL.cur;
     if (!c) return [];
     return c.goals.map((g) => {
-      const subs = g.subs.map(([t, f, fix]) => { let ok = false; try { ok = !!f(); } catch (e) { ok = false; } return { t, ok, fix: fix || '' }; });
+      const subs = g.subs.map(([t, f, fix]) => { let ok = false; try { ok = !!f(); } catch (e) { ok = false; } return { t: typeof t === 'function' ? t() : t, ok, fix: fix || '' }; });
       return { t: g.t, opt: !!g.opt, found: !!g.found, hints: g.hints || [], subs, ok: subs.every((x) => x.ok) };
     });
   };

@@ -28,6 +28,7 @@
     SNTP_POLL: 64000, // 2^6 秒。RFC 5905 の MINPOLL は 2^4=16 秒、RFC 4330 は 15 秒未満を禁止
     SNTP_TIMEOUT: 30000,
     STATUS_INTERVAL: 30000,
+    REC_INTERVAL: 20000, // 録画機がカメラへの接続（RTSP・TCP 554）を確かめる間隔（シミュレーション用）
   };
   NL.T = T;
   NL.HOP = HOP;
@@ -134,6 +135,7 @@
     for (const l of S.listeners) l(ev, data);
   };
   NL.fx = function (dev, kind, text) {
+    if (NL.onFx) { try { NL.onFx(dev, kind, text); } catch (e) { console.error(e); } }
     S.fx.push({ devId: dev.id, kind, text, at: performance.now() });
     if (S.fx.length > 40) S.fx.shift();
   };
@@ -176,6 +178,7 @@
     mc: { label: 'PoE対応メディアコンバータ', cls: 'rep' },
     onu: { label: 'ONU（回線終端装置）', cls: 'rep' },
     controller: { label: '制御コントローラ', cls: 'host', auto: true, watch: true },
+    nvr: { label: 'ネットワーク録画機（NVR）', cls: 'host', auto: true, watch: true },
     server: { label: 'オンプレサーバ', cls: 'host' },
     sntp: { label: 'SNTPサーバ', cls: 'host' },
     mgmt: { label: '管理サーバ', cls: 'host' },
@@ -191,6 +194,7 @@
     camera: { 'tcp/80': 'open', 'tcp/443': 'open', 'tcp/554': 'open' },
     ptz: { 'tcp/80': 'open', 'tcp/443': 'open', 'tcp/554': 'open' },
     controller: { 'tcp/22': 'open', 'tcp/502': 'open' },
+    nvr: { 'tcp/80': 'open', 'tcp/443': 'open' },
     sntp: { 'udp/123': 'open' },
     mgmt: { 'tcp/443': 'open', 'tcp/22': 'open' },
     server: { 'tcp/22': 'open', 'tcp/443': 'open' },
@@ -204,6 +208,10 @@
     camera: { type: 'camera', cat: 'dev', label: '固定ネットワークカメラ', short: '固定カメラ', power: 'poe', pd: 'af', spec: 'RJ45×1 ／ PoE 受電専用 IEEE 802.3af（12.95 W 以下）' },
     ptz: { type: 'ptz', cat: 'dev', label: 'PTZネットワークカメラ', short: 'PTZカメラ', power: 'poe', pd: 'at', spec: 'RJ45×1 ／ PoE 受電専用 IEEE 802.3at（25.5 W 以下）。旋回・ズームのモーターがあるため 802.3af では電力が足りない' },
     controller: { type: 'controller', cat: 'dev', label: '制御コントローラ', short: 'コントローラ', power: 'ac', spec: 'RJ45×1 ／ AC 電源' },
+    nvr4: { type: 'nvr', cat: 'dev', label: 'ネットワーク録画機 NVR-4（4ch・2 TB）', short: 'NVR-4', power: 'ac', ch: 4, tb: 2, price: 1, spec: 'RJ45×1 ／ AC 電源 ／ 録画できるカメラ 4 台まで ／ HDD 2 TB ／ カメラの映像を RTSP（TCP 554）で受け取る' },
+    nvr8: { type: 'nvr', cat: 'dev', label: 'ネットワーク録画機 NVR-8（8ch・4 TB）', short: 'NVR-8', power: 'ac', ch: 8, tb: 4, price: 2, spec: 'RJ45×1 ／ AC 電源 ／ 録画できるカメラ 8 台まで ／ HDD 4 TB ／ カメラの映像を RTSP（TCP 554）で受け取る' },
+    nvr8l: { type: 'nvr', cat: 'dev', label: 'ネットワーク録画機 NVR-8L（8ch・8 TB）', short: 'NVR-8L', power: 'ac', ch: 8, tb: 8, price: 3, spec: 'RJ45×1 ／ AC 電源 ／ 録画できるカメラ 8 台まで ／ HDD 8 TB ／ カメラの映像を RTSP（TCP 554）で受け取る' },
+    nvr16: { type: 'nvr', cat: 'dev', label: 'ネットワーク録画機 NVR-16（16ch・12 TB）', short: 'NVR-16', power: 'ac', ch: 16, tb: 12, price: 4, spec: 'RJ45×1 ／ AC 電源 ／ 録画できるカメラ 16 台まで ／ HDD 12 TB ／ カメラの映像を RTSP（TCP 554）で受け取る' },
     sntp: { type: 'sntp', cat: 'dev', label: 'SNTPサーバ（GPS受信機付き）', short: 'SNTPサーバ', power: 'ac', spec: 'RJ45×1 ／ AC 電源 ／ GPS から時刻を得る Stratum 1' },
     switch: { type: 'switch', cat: 'dev', label: 'L2スイッチ（PoE非対応）', short: 'L2スイッチ', power: 'ac', ports: [1, 2, 3, 4, 5, 6, 7, 8].map((i) => RJ('P' + i)), spec: 'RJ45×8 ／ PoE 給電なし ／ AC 電源' },
     poesw: { type: 'switch', cat: 'dev', label: 'PoE対応L2スイッチ', short: 'PoEスイッチ', power: 'ac', ports: [1, 2, 3, 4, 5, 6, 7, 8].map((i) => RJ('P' + i, 'at')).concat([SF('S1'), SF('S2')]), spec: 'RJ45×8（PoE+ IEEE 802.3at 給電）＋ SFP スロット×2 ／ AC 電源' },
@@ -387,6 +395,7 @@
     const k = NL.CABLE[l.kind].label;
     NL.log(null, v ? 'ok' : 'err', `${k}（${l.a.dev.name} ${l.a.dev.ports[l.a.port].name} ⇔ ${l.b.dev.name} ${l.b.dev.ports[l.b.port].name}）を${v ? '接続' : '抜線'}`);
     NL.refreshLinks();
+    NL.topo('plug', l);
   };
   NL.unlink = function (l) {
     if (l.plugged) { l.plugged = false; NL.refreshLinks(); }
@@ -395,8 +404,9 @@
     S.links = S.links.filter((x) => x !== l);
     if (l.inv) NL.invGive(l.inv);
     NL.refreshLinks();
+    NL.topo('unlink', l);
   };
-  NL.setAdmin = function (dev, pi, v) { dev.ports[pi].admin = v; NL.refreshLinks(); };
+  NL.setAdmin = function (dev, pi, v) { dev.ports[pi].admin = v; NL.refreshLinks(); NL.topo('admin', dev); };
   NL.removeDev = function (d) {
     for (const p of d.ports) {
       if (p.link) NL.unlink(p.link);
@@ -406,7 +416,10 @@
     S.devs = S.devs.filter((x) => x !== d);
     if (d.invKey) NL.invGive(d.invKey);
     NL.refreshLinks();
+    NL.topo('remove', d);
   };
+  // 配線・機器の変化を、無限モードの「作業の順番」の判定に知らせる（SPEC §3.7）
+  NL.topo = function (kind, obj) { if (NL.onTopo) { try { NL.onTopo(kind, obj); } catch (e) { console.error(e); } } };
   NL.byId = (id) => S.devs.find((d) => d.id === id);
   NL.byMac = function (mac) {
     if (mac === BC) return 'ブロードキャスト';
@@ -569,8 +582,42 @@
       this.dhcpOpt = {}; this.dhcp = null; this.ll = { conflicts: 0, probe: 0, cand: 0 };
       this.stratum = o.stratum || 1; this.refId = o.refId || 'GPS';
       this.lastTest = null;
+      if (type === 'nvr') { const it = NL.ITEMS[o.item] || NL.ITEMS.nvr8; this.ch = it.ch; this.tb = it.tb; this.cfg.cams = this.cfg.cams || ''; this.rec = {}; }
     }
     get up() { return this.portUp(0); }
+    // 録画機：登録したカメラの IP（1 行に 1 つ、または読点・カンマ区切り）
+    recList() { return String(this.cfg.cams || '').split(/[\s,、]+/).map((x) => x.trim()).filter(Boolean); }
+    // 録画機：登録したカメラそれぞれに RTSP（TCP 554）で接続できるかを確かめる（SPEC §3.8。映像そのものは扱わない）
+    recCheck() {
+      if (this.type !== 'nvr' || !this.ip) return;
+      const list = this.recList();
+      const prev = this.rec || {};
+      const rec = {}; // 確認中は前回の結果を残す（結果が届いたら置き換える）
+      let left = 0, okN = 0;
+      const done = () => { if (--left === 0) { NL.fx(this, okN === list.length ? 'ok' : 'err', `録画 ${okN}/${list.length}`); S.ver++; } };
+      list.forEach((s, i) => {
+        if (i >= this.ch) { rec[s] = { st: 'over', msg: `チャンネル不足（この機種は ${this.ch} 台まで）` }; return; }
+        const dst = ip2n(s);
+        if (dst == null) { rec[s] = { st: 'bad', msg: 'IP アドレスの形式が正しくありません' }; return; }
+        rec[s] = prev[s] && prev[s].st !== 'over' && prev[s].st !== 'bad' ? prev[s] : { st: 'wait', msg: '接続を確認中' };
+        left++;
+        const sp = eph();
+        const o = this.op('tcp:' + sp, T.PING_TIMEOUT, {
+          ok: (ip) => {
+            if (ip.tcp.flags === 'SYN/ACK') { rec[s] = { st: 'ok', msg: '録画中（RTSP 接続 OK）', at: S.t, okFrom: prev[s] && prev[s].st === 'ok' && prev[s].okFrom != null ? prev[s].okFrom : S.t }; okN++; NL.log(this, 'ok', `カメラ ${s} の RTSP（TCP 554）に接続しました → 録画中`); }
+            else { rec[s] = { st: 'ng', msg: '接続を拒否（RST：554 が CLOSED）', at: S.t }; NL.log(this, 'err', `カメラ ${s} の TCP 554 が CLOSED（RST）→ 録画できません`); }
+            done();
+          },
+          fail: (m) => { rec[s] = { st: 'ng', msg: m, at: S.t }; NL.log(this, 'err', `カメラ ${s} に接続できません: ${m}`); done(); },
+          timeoutMsg: '応答なし（タイムアウト）',
+        });
+        this.sendIp(dst, { proto: 'TCP', tcp: { sp, dp: 554, flags: 'SYN' } }, { onFail: (m) => o.fail(m) });
+      });
+      this.rec = rec;
+      if (!left) { NL.fx(this, okN === list.length && list.length ? 'ok' : 'err', `録画 ${okN}/${list.length}`); S.ver++; }
+      NL.log(this, 'info', `録画機：登録したカメラ ${list.length} 台へ RTSP（TCP 554）で接続を確認します`);
+    }
+    recOk(ipS, since) { const r = this.rec && this.rec[ipS]; return !!r && r.st === 'ok' && (since == null || r.at > since); }
     clock() { return NL.now() + this.clockOff; }
 
     onLink(pi, up) {
@@ -579,7 +626,7 @@
         this.startAddr();
       } else {
         NL.log(this, 'err', 'リンクダウン（LED 消灯）: このポートからはフレームが一切流れません');
-        ['addr', 'dhcp', 'sntp', 'status'].forEach((s) => this.bump(s));
+        ['addr', 'dhcp', 'sntp', 'status', 'rec'].forEach((s) => this.bump(s));
         this.arp.clear(); this.pend.clear(); this.cancelOps();
         if (this.cfg.mode === 'dhcp') { this.ip = 0; this.prefix = 0; this.gw = 0; this.src = null; }
         this.phase = powered(this) ? 'down' : 'off';
@@ -589,7 +636,7 @@
     cancelOps() { for (const o of this.ops.values()) o.tm.dead = true; this.ops.clear(); }
     startAddr() {
       this.cancelOps(); // アドレスが変わると、応答待ちの要求は意味を失う
-      ['addr', 'dhcp', 'sntp', 'status'].forEach((s) => this.bump(s));
+      ['addr', 'dhcp', 'sntp', 'status', 'rec'].forEach((s) => this.bump(s));
       this.arp.clear(); this.pend.clear(); this.dhcpOpt = {}; this.dhcp = null;
       if (!this.up) {
         this.phase = powered(this) ? 'down' : 'off';
@@ -929,6 +976,11 @@
       if (TYPES[this.type].auto && this.sntpTarget()) {
         const loop = () => { this.sntpSync(false); this.timer('sntp', T.SNTP_POLL, loop); };
         this.timer('sntp', 1800 + S.rng() * 800, loop);
+      }
+      if (this.type === 'nvr') {
+        this.bump('rec');
+        const loop = () => { this.recCheck(); this.timer('rec', T.REC_INTERVAL, loop); };
+        this.timer('rec', 2500 + S.rng() * 800, loop);
       }
       if (this.type === 'controller' && ip2n(this.cfg.mgmt) != null) {
         const loop = () => { this.statusSend(); this.timer('status', T.STATUS_INTERVAL, loop); };

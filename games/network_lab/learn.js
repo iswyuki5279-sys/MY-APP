@@ -42,7 +42,7 @@
     });
     (window.NL && NL.SCENARIOS || []).forEach((sc) => {
       let txt = strings([sc.situation, sc.conditions, sc.docs, sc.howto]).join(' ');
-      try { txt += sc.goals().map((g) => g.t + ' ' + g.subs.map((x) => x[0]).join(' ') + ' ' + (g.hints || []).join(' ')).join(' '); } catch (e) { /* 続ける */ }
+      try { txt += sc.goals().map((g) => g.t + ' ' + g.subs.map((x) => (typeof x[0] === 'function' ? '' : x[0])).join(' ') + ' ' + (g.hints || []).join(' ')).join(' '); } catch (e) { /* 続ける */ }
       for (const m of txt.matchAll(TERM_RE)) add(Sm, m[1], sc.id);
     });
     G.list.forEach((g) => { g.l = [...(Lm[g.id] || [])].sort((a, b) => a - b); g.st = [...(Sm[g.id] || [])]; });
