@@ -215,17 +215,71 @@
     const m = svg.getScreenCTM();
     return m ? pt.matrixTransform(m.inverse()) : { x: 0, y: 0 };
   }
-  let drag = null;
+  // 押した瞬間ではなく「タップ（指やマウスを動かさずに離した）」で操作する（SPEC §3.4）。
+  // 指で画面をスクロールしたときに、機器が置かれたり選択や配線が解除されたりしないようにするため。
+  let drag = null, press = null;
+  const TAP_PX = 8;
   svg.addEventListener('pointerdown', (e) => {
+    if (e.button > 0) return;
     const pt = svgPt(e);
-    const pk = e.target.closest('[data-uid]');
+    press = { x: e.clientX, y: e.clientY, pt, target: e.target, moved: false };
+    const de = e.target.closest('[data-dev]');
+    if (de && UI.mode !== 'wire' && !UI.placing) {
+      const d = NL.byId(de.dataset.dev);
+      // マウスはそのままドラッグできる。タッチは、選択中の機器だけをドラッグできる（ほかはスクロール）
+      if (d && !d.fixed && (e.pointerType === 'mouse' || UI.sel === d)) {
+        drag = { d, ox: pt.x - d.x, oy: pt.y - d.y, sx: e.clientX, sy: e.clientY, moved: false, ox0: d.x, oy0: d.y };
+        try { svg.setPointerCapture(e.pointerId); } catch (err) { /* 無視 */ }
+      }
+    }
+  });
+  svg.addEventListener('pointermove', (e) => {
+    const pt = svgPt(e);
+    UI.ptr = pt;
+    if (press && !press.moved && Math.hypot(e.clientX - press.x, e.clientY - press.y) > TAP_PX) press.moved = true;
+    if (!drag) return;
+    if (!drag.moved && Math.hypot(e.clientX - drag.sx, e.clientY - drag.sy) < 6) return;
+    drag.moved = true;
+    drag.d.x = Math.round(Math.min(W - BW / 2 - 10, Math.max(BW / 2 + 10, pt.x - drag.ox)));
+    drag.d.y = Math.round(Math.min(H - 70, Math.max(BH / 2 + 40, pt.y - drag.oy)));
+    UI.dirty = true;
+  });
+  function finishDrag() {
+    const d = drag.d;
+    const pl = NL.placeOf(d);
+    if (!pl || pl.cloud) { toast('クラウド側には置けません'); d.x = drag.ox0; d.y = drag.oy0; }
+    NL.refreshLinks();
+    for (const p of d.ports) if (p.link && NL.linkCheck(p.link)) { NL.log(d, 'err', `移動により配線が成り立たなくなりました: ${NL.linkCheck(p.link)}`); toast(NL.linkCheck(p.link)); }
+    if (UI.sel !== d) select(d, true);
+    UI.dirty = true;
+  }
+  svg.addEventListener('pointerup', () => {
+    if (drag && drag.moved) finishDrag();
+    else if (press && !press.moved) tapAt(press);
+    drag = null; press = null;
+  });
+  svg.addEventListener('pointercancel', () => { // ブラウザがスクロールを始めた
+    if (drag && drag.moved) finishDrag();
+    drag = null; press = null;
+  });
+  // スマホ：選択中の機器の上から始めた指の動きだけは、スクロールではなく移動にする
+  svg.addEventListener('touchstart', (e) => {
+    const de = e.target.closest && e.target.closest('[data-dev]');
+    if (!de || UI.mode === 'wire' || UI.placing) return;
+    const d = NL.byId(de.dataset.dev);
+    if (d && !d.fixed && UI.sel === d) e.preventDefault();
+  }, { passive: false });
+
+  function tapAt(p) {
+    const t = p.target, pt = p.pt;
+    const pk = t.closest('[data-uid]');
     if (pk) {
       const fl = S.flights.find((f) => String(f.f.uid) === pk.dataset.uid);
       if (fl) showPkt(fl.f, null);
       return;
     }
-    const de = e.target.closest('[data-dev]');
-    const le = e.target.closest('[data-link]');
+    const de = t.closest('[data-dev]');
+    const le = t.closest('[data-link]');
     if (UI.placing && !de) {
       const r = NL.placeItem(UI.placing, pt.x, pt.y);
       if (r && r.err) { toast(r.err); return; }
@@ -236,11 +290,6 @@
     if (de) {
       const d = NL.byId(de.dataset.dev);
       if (!d) return;
-      if (UI.mode === 'del') {
-        if (d.fixed) { toast('通信事業者・クラウド事業者の設備は取り外せません'); return; }
-        if (UI.sel === d) UI.sel = null;
-        NL.removeDev(d); NL.log(null, 'info', `${d.name} を取り外し、インベントリに戻しました`); paneDev(); UI.dirty = true; return;
-      }
       if (UI.mode === 'wire') {
         if (!UI.wireFrom) UI.wireFrom = d;
         else if (UI.wireFrom !== d) {
@@ -251,58 +300,26 @@
           if (r && r.err) { toast(r.err); NL.log(null, 'err', `接続できません: ${r.err}`); }
           else { setMode('select'); toast('つなぎました。続けて配線するときは、もう一度ケーブルのカードを押します'); } // 1 本つないだら通常の操作に戻る
         }
+        hint();
         UI.dirty = true;
         return;
       }
       select(d, true);
-      drag = { d, ox: pt.x - d.x, oy: pt.y - d.y, sx: e.clientX, sy: e.clientY, moved: false, ox0: d.x, oy0: d.y, fixed: d.fixed };
-      svg.setPointerCapture(e.pointerId);
+      revealPane();
       return;
     }
     if (le) {
       const l = S.links.find((x) => x.id === le.dataset.link);
       if (!l) return;
-      if (UI.mode === 'del') {
-        if (l.fixed) { toast('事業者の配線は取り外せません'); return; }
-        NL.unlink(l); if (UI.selLink === l) UI.selLink = null; UI.dirty = true; return;
-      }
+      if (UI.mode === 'wire') return; // 配線中にケーブルをタップしても配線は続ける
       if (!l.plugged) NL.setPlug(l, true);
       selectLink(l);
       revealPane();
       return;
     }
     // 何もないところをタップしたら、配線・設置をやめる
-    if (UI.mode === 'wire' || UI.placing) { if (!e.target.closest('[data-place]') || UI.mode === 'wire') setMode('select'); }
-  });
-  svg.addEventListener('pointermove', (e) => {
-    const pt = svgPt(e);
-    UI.ptr = pt;
-    if (!drag || drag.fixed) return;
-    if (!drag.moved && Math.hypot(e.clientX - drag.sx, e.clientY - drag.sy) < 6) return;
-    drag.moved = true;
-    drag.d.x = Math.round(Math.min(W - BW / 2 - 10, Math.max(BW / 2 + 10, pt.x - drag.ox)));
-    drag.d.y = Math.round(Math.min(H - 70, Math.max(BH / 2 + 40, pt.y - drag.oy)));
-    UI.dirty = true;
-  });
-  const endDrag = (e) => {
-    if (drag && !drag.moved && e && e.type === 'pointerup') revealPane(); // タップ：設定欄を見せる
-    if (drag && drag.moved) {
-      const pl = NL.placeOf(drag.d);
-      if (!pl || pl.cloud) { toast('クラウド側には置けません'); drag.d.x = drag.ox0; drag.d.y = drag.oy0; }
-      NL.refreshLinks();
-      for (const p of drag.d.ports) if (p.link && NL.linkCheck(p.link)) { NL.log(drag.d, 'err', `移動により配線が成り立たなくなりました: ${NL.linkCheck(p.link)}`); toast(NL.linkCheck(p.link)); }
-    }
-    drag = null;
-  };
-  svg.addEventListener('pointerup', endDrag);
-  svg.addEventListener('pointercancel', endDrag);
-  // スマホ：機器の上から始めた指の動きは、画面のスクロールではなく機器の移動にする
-  svg.addEventListener('touchstart', (e) => {
-    const de = e.target.closest && e.target.closest('[data-dev]');
-    if (!de || UI.mode === 'wire' || UI.placing) return;
-    const d = NL.byId(de.dataset.dev);
-    if (d && !d.fixed) e.preventDefault();
-  }, { passive: false });
+    if (UI.mode === 'wire' || UI.placing) setMode('select');
+  }
   function revealPane() {
     if (matchMedia('(max-width: 900px)').matches) $('#side').scrollIntoView({ behavior: 'smooth', block: 'start' });
   }
@@ -332,7 +349,7 @@
     UI.dirty = true;
   }
   function hint() {
-    let t = '機器はドラッグで移動、タップで設定。部材はインベントリから取り出します';
+    let t = '機器はタップで選んで設定、ドラッグで移動。部材はインベントリから取り出します';
     const act = !!UI.placing || UI.mode === 'wire';
     if (UI.placing) t = `「${NL.ITEMS[NL.invGet(UI.placing).item].label}」を置く設置場所をタップ`;
     if (UI.mode === 'wire') t = UI.wireFrom ? `${UI.wireFrom.name} から — つなぐ相手をタップ` : `「${NL.ITEMS[UI.cable].label}」でつなぐ 1 台目をタップ`;
@@ -344,6 +361,108 @@
   $('#toolCancel').addEventListener('click', () => setMode('select'));
   $('#layer').value = UI.layer;
   $('#layer').addEventListener('change', (e) => { UI.layerTouched = true; UI.setLayer(e.target.value); });
+
+  // ---------- 元に戻す／やり直す（SPEC §3.4） ----------
+  // 構成（機器・位置・設定・配線・在庫）が変わるたびに、変わる直前の状態を記録する。
+  // 戻すときは記録から構成を組み立て直す。アドレスの取得などの動きは、組み立て直したあとにやり直される。
+  const HIST = { undo: [], redo: [], last: null, sig: '', at: 0, restoring: false };
+  const HIST_MAX = 60;
+  const cp = (o) => JSON.parse(JSON.stringify(o));
+  function snapshot() {
+    const devs = S.devs.map((d) => {
+      const k = NL.TYPES[d.type].cls;
+      const c = { id: d.id, type: d.type, cls: k, item: d.item, name: d.name, x: d.x, y: d.y, fixed: d.fixed, place: d.fixedPlace, invKey: d.invKey || null, power: d.power, pd: d.pd,
+        ports: d.ports.map((p) => [p.name, p.kind, p.pse, p.sfp, p.admin]) };
+      if (k === 'host') Object.assign(c, { hcfg: cp(d.cfg), svc: cp(d.svc), stratum: d.stratum, refId: d.refId });
+      if (k === 'router') Object.assign(c, { ifs: d.ifs.map((i) => ({ name: i.name, ip: i.cfgIp, mask: i.cfgMask, nat: i.nat })), routes: cp(d.routes), nat: d.nat.on, fw: cp(d.fw.rules), dhcp: { on: d.dhcp.on, start: d.dhcp.start, end: d.dhcp.end, ntp: d.dhcp.ntp }, svc: cp(d.svc) });
+      return c;
+    });
+    const links = S.links.map((l) => [l.id, l.a.dev.id, l.a.port, l.b.dev.id, l.b.port, l.kind, l.plugged, l.fixed, l.inv || null]);
+    const inv = NL.inv.map((e) => [e.key, e.n]);
+    const dyn = {};
+    S.devs.forEach((d) => { dyn[d.id] = { mac: d.mac, clockOff: d.clockOff, synced: d.synced, sntpLast: d.sntpLast || null, ifmacs: d.ifs ? d.ifs.map((i) => i.mac) : null }; });
+    return { cfg: { devs, links, inv }, dyn };
+  }
+  const sigOf = (sn, noName) => JSON.stringify(noName ? sn.cfg.devs.map((d) => Object.assign({}, d, { name: '' })).concat([sn.cfg.links, sn.cfg.inv]) : sn.cfg);
+  function restore(sn) {
+    HIST.restoring = true;
+    S.devs.forEach((d) => { d.removed = true; }); // 古い機器のタイマーを止める
+    S.q = []; S.flights = []; S.fx = [];
+    S.devs = []; S.links = [];
+    for (const c of sn.cfg.devs) {
+      const o = { name: c.name, x: c.x, y: c.y, item: c.item, fixed: c.fixed, place: c.place, power: c.power, pd: c.pd };
+      if (c.cls === 'host') Object.assign(o, { cfg: cp(c.hcfg), svc: cp(c.svc), stratum: c.stratum, refId: c.refId });
+      if (c.cls === 'router') Object.assign(o, { ifnames: c.ifs.map((i) => i.name), ifs: c.ifs.map((i) => ({ ip: i.ip, mask: i.mask, nat: i.nat })), routes: cp(c.routes), nat: c.nat, fw: cp(c.fw), dhcp: cp(c.dhcp) });
+      if (c.cls === 'switch') o.portsDef = c.ports.map(([name, kind, pse]) => ({ name, kind, pse }));
+      const d = NL.add(c.type, o);
+      d.id = c.id; d.invKey = c.invKey;
+      if (c.cls === 'router') d.svc = cp(c.svc);
+      d.ports.forEach((p, i) => { const q = c.ports[i]; if (q) { p.sfp = q[3]; p.admin = q[4]; } });
+      const y = sn.dyn[c.id];
+      if (y) {
+        if (y.mac) d.mac = y.mac;
+        if (d.ifs && y.ifmacs) { d.ifs.forEach((i, k) => { if (y.ifmacs[k]) i.mac = y.ifmacs[k]; }); d.mac = d.ifs[0].mac; }
+        if (typeof y.clockOff === 'number') d.clockOff = y.clockOff;
+        if ('synced' in d) { d.synced = !!y.synced; d.sntpLast = y.sntpLast; }
+      }
+    }
+    for (const [id, a, pa, b, pb, kind, plugged, fixed, inv] of sn.cfg.links) {
+      const A = NL.byId(a), B = NL.byId(b);
+      if (!A || !B) continue;
+      const l = { id, a: { dev: A, port: pa }, b: { dev: B, port: pb }, kind, plugged: !!plugged, was: false, fixed: !!fixed, inv: inv || undefined };
+      A.ports[pa].link = l; B.ports[pb].link = l;
+      S.links.push(l);
+    }
+    for (const [key, n] of sn.cfg.inv) { const e = NL.invGet(key); if (e) e.n = n; }
+    NL.refreshLinks();
+    S.ver++;
+    UI.sel = UI.sel ? NL.byId(UI.sel.id) || null : null;
+    UI.selLink = UI.selLink ? S.links.find((x) => x.id === UI.selLink.id) || null : null;
+    UI.pkt = null; UI.pktMeta = null; drag = null; press = null;
+    UI.wireFrom = null; UI.placing = null; UI.mode = 'select';
+    paneDev(); hint(); renderInv(); updGoals(true);
+    UI.dirty = true;
+    HIST.restoring = false;
+  }
+  function histReset() { HIST.undo = []; HIST.redo = []; HIST.last = null; HIST.sig = ''; updHistBtns(); }
+  function histTick() {
+    if (HIST.restoring || (drag && drag.moved)) return;
+    const sn = snapshot(), sig = sigOf(sn);
+    if (!HIST.last) { HIST.last = sn; HIST.sig = sig; return; }
+    if (sig === HIST.sig) { HIST.last = sn; return; } // 構成が同じなら、時計などの最新の状態に更新しておく
+    const now = performance.now();
+    const nameOnly = sigOf(sn, true) === sigOf(HIST.last, true);
+    if (!(nameOnly && now - HIST.at < 2000)) { HIST.undo.push(HIST.last); if (HIST.undo.length > HIST_MAX) HIST.undo.shift(); } // 名前の入力中は 1 回分にまとめる
+    HIST.redo = [];
+    HIST.last = sn; HIST.sig = sig; HIST.at = now;
+    updHistBtns();
+  }
+  function updHistBtns() {
+    const u = $('#undoBtn'), r = $('#redoBtn');
+    if (u) { u.disabled = !HIST.undo.length; u.textContent = `↶ 元に戻す${HIST.undo.length ? `（${HIST.undo.length}）` : ''}`; }
+    if (r) r.disabled = !HIST.redo.length;
+  }
+  function histStep(dir) {
+    histTick(); // 直前の変更を記録してから
+    const from = dir < 0 ? HIST.undo : HIST.redo, to = dir < 0 ? HIST.redo : HIST.undo;
+    if (!from.length) return;
+    to.push(snapshot());
+    restore(from.pop());
+    HIST.last = snapshot(); HIST.sig = sigOf(HIST.last); HIST.at = 0;
+    NL.log(null, 'info', dir < 0 ? '操作を 1 つ元に戻しました' : '元に戻した操作をやり直しました');
+    toast(dir < 0 ? '↶ 1 つ前の状態に戻しました（アドレスの取得などは、もう一度行われます）' : '↷ やり直しました');
+    updHistBtns();
+  }
+  UI.undo = () => histStep(-1); UI.redo = () => histStep(1); UI.histTick = histTick;
+  $('#undoBtn').addEventListener('click', UI.undo);
+  $('#redoBtn').addEventListener('click', UI.redo);
+  document.addEventListener('keydown', (e) => {
+    if (document.body.dataset.mode !== 'sim' || !(e.ctrlKey || e.metaKey) || e.altKey) return;
+    if (e.target.closest && e.target.closest('input, textarea, select')) return;
+    const k = e.key.toLowerCase();
+    if (k === 'z' && !e.shiftKey) { e.preventDefault(); UI.undo(); }
+    else if ((k === 'z' && e.shiftKey) || k === 'y') { e.preventDefault(); UI.redo(); }
+  });
 
   // ---------- インベントリ（SPEC §3.1） ----------
   const CAT_N = { dev: '機器', mod: 'SFP', cable: 'ケーブル' };
@@ -381,6 +500,7 @@
     UI.sel = null; UI.selLink = null; UI.pkt = null; UI.pktMeta = null; UI.lastLog = 0; UI.wireFrom = null; UI.placing = null; UI.mode = 'select';
     $('#invInfo').textContent = '部材カードをタップすると仕様が表示されます。機器は設置場所をタップして置き、ケーブルは 2 台を順にタップしてつなぎます。';
     setMode('select');
+    histReset();
     $('#logList').innerHTML = '';
     paneScn(); paneDev(); panePkt();
     setTab('scn');
@@ -429,7 +549,8 @@
       <div class="btns"><button data-act="reset">このシナリオを最初から</button></div>
       <details class="howto"><summary>操作のしかた・色の見かた</summary>
         <ul>
-          <li>インベントリの機器カード → 設置場所をタップで設置。置いた機器はそのままドラッグで移動できます。</li>
+          <li>インベントリの機器カード → 設置場所をタップで設置。置いた機器はドラッグで移動できます（スマホは、機器をタップして選んでから指でなぞる。選んでいない機器の上をなぞると画面がスクロールします）。</li>
+          <li>「↶ 元に戻す」「↷ やり直す」で、設置・配線・移動・設定の変更を 1 つずつ戻せます（Ctrl+Z／Ctrl+Shift+Z）。戻したあと、アドレスの取得などはもう一度行われます。</li>
           <li>ケーブルのカード → つなぐ 2 台を順にタップで配線。途中でやめるときは「やめる」。</li>
           <li>機器をタップ → 「機器設定」タブで IP・GW・SNTP・ポート・SFP モジュールの変更、Ping やポート疎通テスト、取り外し。</li>
           <li>ケーブルをタップ → 抜く／挿す／取り外す。ポートの丸が緑ならリンクアップ、灰色はリンクダウン。</li>
@@ -863,7 +984,7 @@
     if (UI.dirty || acc > 250) {
       safe(renderStatic);
       UI.dirty = false;
-      if (acc > 250) { acc = 0; safe(updDyn); safe(updGoals); safe(updLog); safe(renderInv); }
+      if (acc > 250) { acc = 0; safe(histTick); safe(updDyn); safe(updGoals); safe(updLog); safe(renderInv); }
     }
     safe(renderDynamic);
   }

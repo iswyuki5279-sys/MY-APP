@@ -29,9 +29,10 @@
       <div id="inv"></div>
     </div>
     <div id="tools">
+      <button id="undoBtn" disabled title="元に戻す（Ctrl+Z）">↶ 元に戻す</button><button id="redoBtn" disabled title="やり直す（Ctrl+Shift+Z）">↷ やり直す</button>
       <span id="toolHint"></span>
       <button id="toolCancel" hidden>やめる</button>
-      <label class="layersel">表示 <select id="layer" aria-label="表示レイヤ">
+      <label class="layersel"><span class="lyt">表示</span> <select id="layer" aria-label="表示レイヤ">
         <option value="need">必要な情報だけ</option>
         <option value="phys">物理（ケーブル・電源）</option>
         <option value="addr">アドレス（IP・経路）</option>
