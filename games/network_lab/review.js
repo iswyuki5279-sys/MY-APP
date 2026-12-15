@@ -4,7 +4,10 @@
  * 記録は学習記録とは別のキー netlab.review.v1 に保存し、レポート画面で集計・書き出しする。 */
 (function () {
   const KEY = 'netlab.review.v1';
-  const VER = 'v4.0';
+  const VER = 'v5.5';
+  const REPO = 'iswyuki5279-sys/MY-APP';
+  const LABEL = 'network-lab-review';
+  const ARCH_KEY = 'netlab.review.arch.v1';
   const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
   // [[id|表示]] → 表示、[[id]] → 用語名、HTML タグを除く
   const plain = (t) => String(t == null ? '' : t)
@@ -57,7 +60,27 @@
   try { const j = JSON.parse(localStorage.getItem(KEY) || 'null'); if (j && typeof j === 'object') db = j; } catch (e) { /* 保存できない環境 */ }
   // v3.1 の「わかりやすい」「ふつう」の記録は使わないので取り除く
   Object.keys(db).forEach((k) => { if (db[k].rating && db[k].rating !== 1) delete db[k]; else delete db[k].rating; });
-  const save = () => { try { localStorage.setItem(KEY, JSON.stringify(db)); } catch (e) { /* 無視 */ } };
+  let arch = {};
+  try { const j = JSON.parse(localStorage.getItem(ARCH_KEY) || 'null'); if (j && typeof j === 'object') arch = j; } catch (e) { /* 無視 */ }
+  const save = () => { try { localStorage.setItem(KEY, JSON.stringify(db)); localStorage.setItem(ARCH_KEY, JSON.stringify(arch)); } catch (e) { /* 無視 */ } };
+
+  // ---------- 対応済みのアーカイブ（SPEC §4.4） ----------
+  // 修正が終わった報告は reviews/resolved.json に「ID」と「この日時より前の記録」を載せて公開する。
+  // 読み込んだとき、当てはまる手元の報告をアーカイブへ移す（新しく出した同じ設問の報告は残る）。
+  function applyResolved(entries) {
+    let n = 0;
+    for (const e of entries || []) {
+      const r = db[e.id];
+      if (!r || !e.before || new Date(r.at) > new Date(e.before)) continue;
+      arch[r.id + '@' + r.at] = Object.assign({}, r, { resolved: { before: e.before, ver: e.ver || '', note: e.note || '', issue: e.issue || null } });
+      delete db[e.id]; n++;
+    }
+    if (n) { save(); toast(`✓ 対応済みの報告 ${n} 件をアーカイブしました`); }
+    return n;
+  }
+  if (/^https?:/.test(location.protocol)) {
+    fetch(`./reviews/resolved.json?t=${Date.now()}`, { cache: 'no-store' }).then((r) => (r.ok ? r.json() : null)).then((j) => { if (j) applyResolved(j.resolved); }).catch(() => { /* オフラインなど */ });
+  }
 
   const draft = {}; // 入力途中（再描画しても消えないように）
   const items = {}; // 画面に出した設問の情報（id → item）
@@ -161,6 +184,7 @@
 
   // ---------- レポート ----------
   const ORDER = { scene: 0, task: 1, quiz: 2, practice: 3 };
+  const archList = () => Object.values(arch).sort((a, b) => (b.resolved.before || '').localeCompare(a.resolved.before || ''));
   function list() {
     return Object.values(db).sort((a, b) => (a.li < 0 ? 999 : a.li) - (b.li < 0 ? 999 : b.li) || ORDER[a.kind] - ORDER[b.kind] || a.n - b.n || a.id.localeCompare(b.id));
   }
@@ -181,6 +205,7 @@
     const rs = list(), s = stats(rs);
     const L = [];
     L.push('# NETWORK LAB 教材レビューレポート（わかりづらい点の報告）', '');
+    L.push('> 修正する人へ：対応が終わった報告は `games/network_lab/reviews/resolved.json` に ID と「記録日時（ISO）」以降の時刻を `before` として追記してください。利用者の端末で自動的にアーカイブされます。', '');
     L.push(`- 書き出し日時：${new Date().toLocaleString('ja-JP')}`, `- 教材の版：${VER}`, `- 報告件数：${rs.length}（図解 ${s.byK.scene} ／ 操作課題 ${s.byK.task} ／ 確認問題 ${s.byK.quiz} ／ 練習問題 ${s.byK.practice}）`, `- 画面幅：${window.innerWidth} px`, '');
     L.push('## 原因の集計', '');
     const cs = Object.entries(s.byC).sort((a, b) => b[1] - a[1]);
@@ -197,7 +222,7 @@
       if (r.result) L.push(`- 回答：${r.result}`);
       if (r.causes && r.causes.length) L.push(`- 原因：${r.causes.map(causeT).join('／')}`);
       if (r.comment) L.push(`- 自由記述：${r.comment.replace(/\n+/g, ' ')}`);
-      L.push(`- 日時：${new Date(r.at).toLocaleString('ja-JP')}`, '');
+      L.push(`- 日時：${new Date(r.at).toLocaleString('ja-JP')}（記録日時 ISO：\`${r.at}\`）`, '');
     });
     return L.join('\n');
   }
@@ -208,21 +233,41 @@
     document.body.appendChild(a); a.click(); a.remove();
     setTimeout(() => URL.revokeObjectURL(a.href), 2000);
   }
-  function copy(text) {
-    const done = () => toast('レポートをコピーしました');
+  function copy(text, quiet) {
+    const done = () => { if (!quiet) toast('レポートをコピーしました'); };
     if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(text).then(done, fallback); else fallback();
     function fallback() { const t = document.createElement('textarea'); t.value = text; document.body.appendChild(t); t.select(); try { document.execCommand('copy'); done(); } catch (e) { toast('コピーできませんでした。ダウンロードを使ってください'); } t.remove(); }
   }
 
-  const RP = { f: 'all', clear: false };
+  // GitHub の Issue として送る（静的なサイトなのでサーバへ直接保存はできない。下書きを開き、送信は利用者が押す）
+  function sendGitHub() {
+    const rs = list();
+    if (!rs.length) { toast('送る報告がありません'); return; }
+    const md = markdown();
+    const title = `NETWORK LAB 教材レビュー ${new Date().toLocaleDateString('ja-JP')}（${rs.length} 件）`;
+    const base = `https://github.com/${REPO}/issues/new?labels=${encodeURIComponent(LABEL)}&title=${encodeURIComponent(title)}`;
+    let url = `${base}&body=${encodeURIComponent(md)}`, viaClip = false;
+    if (url.length > 7000) { // URL に入りきらないときは、クリップボード経由で貼ってもらう
+      viaClip = true;
+      copy(md, true);
+      url = `${base}&body=${encodeURIComponent('（ここに、コピーされたレビューの Markdown を貼り付けてから「Submit new issue」を押してください）\n\n— NETWORK LAB から送信（' + rs.length + ' 件・本文が長いためクリップボード経由）')}`;
+    }
+    window.open(url, '_blank', 'noopener');
+    const now = new Date().toISOString();
+    rs.forEach((r) => { r.sent = now; });
+    save();
+    toast(viaClip ? '📋 レビューをコピーしました。開いた GitHub の画面に貼り付けて送信してください' : '📤 GitHub の画面を開きました。「Submit new issue」を押すと送信されます');
+  }
+
+  const RP = { f: 'all', clear: false, aclear: false };
   function renderReport(el, ctx) {
     const all = list(), s = stats(all);
     const rs = RP.f === 'all' ? all : all.filter((r) => r.kind === RP.f);
     const max = Math.max(1, ...Object.values(s.byC));
     const stamp = new Date().toISOString().slice(0, 10);
     el.innerHTML = `<div class="lwrap rvrep"><div class="lhead"><button data-rp="back">← レッスン</button><b>教材レビューレポート</b></div>
-      <p class="dimt">レッスンの図解・操作課題・確認問題と練習問題の下にある「📝 わかりづらい点を報告」で送った内容の一覧です。記録はこの端末のこのブラウザだけに保存されます。改善に使うときは、下のボタンで書き出して渡してください。</p>
-      <div class="btns"><button class="pri" data-rp="copy" ${all.length ? '' : 'disabled'}>Markdown をコピー</button><button data-rp="md" ${all.length ? '' : 'disabled'}>Markdown を保存</button><button data-rp="json" ${all.length ? '' : 'disabled'}>JSON を保存</button>
+      <p class="dimt">各設問の下の「📝」で付けた報告の一覧です。記録はこの端末のこのブラウザに保存されます。「レビューを送る」で GitHub に送ると、改善のときにそれを元に直します。直し終わった報告は、次に開いたとき自動でアーカイブされます。</p>
+      <div class="btns"><button class="pri" data-rp="send" ${all.length ? '' : 'disabled'}>📤 レビューを送る（GitHub）</button><button data-rp="copy" ${all.length ? '' : 'disabled'}>Markdown をコピー</button><button data-rp="md" ${all.length ? '' : 'disabled'}>Markdown を保存</button><button data-rp="json" ${all.length ? '' : 'disabled'}>JSON を保存</button>
         <button data-rp="clear" class="${RP.clear ? 'danger' : ''}" ${all.length ? '' : 'disabled'}>${RP.clear ? '本当に全部消す（もう一度押す）' : '報告を全部消す'}</button></div>
       <div class="rvsum">${Object.keys(KINDS).map((k) => `<div class="rvk"><span>${KINDS[k].t}</span><b>${s.byK[k]}</b></div>`).join('')}</div>
       ${all.length ? `<div class="card"><h3>わかりづらさの原因（全 ${all.length} 件）</h3>${Object.keys(s.byC).length ? `<div class="rvbars">${Object.entries(s.byC).sort((a, b) => b[1] - a[1]).map(([c, n]) => `<div class="rvbar"><span class="l">${esc(causeT(c))}</span><span class="g"><i style="width:${(n / max) * 100}%"></i></span><b>${n}</b></div>`).join('')}</div>` : '<p class="dimt">原因が選ばれた報告はまだありません。</p>'}</div>
@@ -230,11 +275,14 @@
       <div class="card"><h3>個別の報告</h3><div class="btns rvfil">${[['all', 'すべて'], ...Object.keys(KINDS).map((k) => [k, KINDS[k].t])].map(([k, t]) => `<button data-rpf="${k}" class="${RP.f === k ? 'on' : ''}">${t}</button>`).join('')}</div>
         ${rs.length ? rs.map((r) => `<div class="rvi"><div class="rvih"><b>${esc(where(r))}</b><span></span>${r.kind === 'practice' ? '' : `<button data-rpo="${esc(r.id)}">開く</button>`}</div>
           ${r.title ? `<div class="rvit">${esc(r.title)}</div>` : ''}<div class="rvtx">${esc(r.text)}</div>${r.extra ? `<div class="rvtx dimt">${esc(r.extra)}</div>` : ''}${r.result ? `<div class="rvtx dimt">回答：${esc(r.result)}</div>` : ''}
-          ${r.causes && r.causes.length ? `<div class="rvcs">${r.causes.map((c) => `<span>${esc(causeT(c))}</span>`).join('')}</div>` : ''}${r.comment ? `<div class="rvcm">${esc(r.comment)}</div>` : ''}<div class="rvat">${esc(new Date(r.at).toLocaleString('ja-JP'))}　ID ${esc(r.id)}</div></div>`).join('') : '<p class="dimt">該当する報告はありません。</p>'}</div>`
-      : '<div class="card"><p>まだ報告がありません。レッスンを進めながら、わかりづらいところがあれば各設問の下の「📝 わかりづらい点を報告」から送ってください。</p></div>'}</div>`;
+          ${r.causes && r.causes.length ? `<div class="rvcs">${r.causes.map((c) => `<span>${esc(causeT(c))}</span>`).join('')}</div>` : ''}${r.comment ? `<div class="rvcm">${esc(r.comment)}</div>` : ''}<div class="rvat">${esc(new Date(r.at).toLocaleString('ja-JP'))}　ID ${esc(r.id)}${r.sent ? `　<span class="sent">送信済み ${esc(new Date(r.sent).toLocaleString('ja-JP'))}</span>` : ''}</div></div>`).join('') : '<p class="dimt">該当する報告はありません。</p>'}</div>`
+      : '<div class="card"><p>未対応の報告はありません。レッスンを進めながら、わかりづらいところがあれば各設問の下の「📝」から選んでください。</p></div>'}
+      ${archList().length ? `<details class="card rvarch"><summary>アーカイブ（対応済み ${archList().length} 件）</summary>${archList().map((r) => `<div class="rvi done"><div class="rvih"><b>${esc(where(r))}</b></div><div class="rvtx dimt">${esc((r.causes || []).map(causeT).join('／'))}${r.comment ? '　「' + esc(r.comment) + '」' : ''}</div><div class="rvat">対応：${esc(r.resolved.ver || '')} ${esc(r.resolved.note || '')}${r.resolved.issue ? `（Issue #${esc(r.resolved.issue)}）` : ''}</div></div>`).join('')}<div class="btns"><button data-rp="aclear" class="${RP.aclear ? 'danger' : ''}">${RP.aclear ? '本当にアーカイブを消す（もう一度押す）' : 'アーカイブを消す'}</button></div></details>` : ''}</div>`;
     el.onclick = (e) => {
       const b = e.target.closest('button'); if (!b) return;
       if (b.dataset.rp === 'back') { RP.clear = false; ctx.back(); return; }
+      if (b.dataset.rp === 'send') { sendGitHub(); renderReport(el, ctx); return; }
+      if (b.dataset.rp === 'aclear') { if (RP.aclear) { arch = {}; save(); RP.aclear = false; toast('アーカイブを消しました'); } else RP.aclear = true; renderReport(el, ctx); return; }
       if (b.dataset.rp === 'copy') copy(markdown());
       if (b.dataset.rp === 'md') download(`network_lab_review_${stamp}.md`, markdown(), 'text/markdown');
       if (b.dataset.rp === 'json') download(`network_lab_review_${stamp}.json`, JSON.stringify({ app: 'NETWORK LAB', ver: VER, exported: new Date().toISOString(), causes: CAUSES.map(({ id, t }) => ({ id, t })), reviews: list() }, null, 2), 'application/json');
@@ -247,6 +295,6 @@
 
   const stampD = () => new Date().toISOString().slice(0, 10);
   const jsonOut = () => JSON.stringify({ app: 'NETWORK LAB', ver: VER, exported: new Date().toISOString(), causes: CAUSES.map(({ id, t }) => ({ id, t })), reviews: list() }, null, 2);
-  window.NLREV = { bar, click, input, renderReport, markdown, plain, count: () => Object.keys(db).length, CAUSES, KINDS, _db: () => db,
+  window.NLREV = { bar, click, input, renderReport, markdown, plain, count: () => Object.keys(db).length, CAUSES, KINDS, _db: () => db, _arch: () => arch, applyResolved, sendGitHub,
     copyMd: () => copy(markdown()), saveMd: () => download(`network_lab_review_${stampD()}.md`, markdown(), 'text/markdown'), saveJson: () => download(`network_lab_review_${stampD()}.json`, jsonOut(), 'application/json'), download };
 })();

@@ -8,7 +8,7 @@
   const TH = window.NLPRACTICE || [];
   const G = window.NLG;
   const toast = (m) => window.NLtoast && window.NLtoast(m);
-  const KEYS = ['netlab.v2', 'netlab.review.v1', 'netlab.settings', 'netlab.scn'];
+  const KEYS = ['netlab.v2', 'netlab.review.v1', 'netlab.review.arch.v1', 'netlab.settings', 'netlab.scn'];
 
   // ---------- 線のアイコン（下部メニュー・☰ メニュー） ----------
   const IC = {
@@ -98,7 +98,7 @@
     if (view === 'top') {
       menu.innerHTML = sheet('メニュー', `
         <h4 class="mh">${icon('review')}教材レビュー（${nrev} 件）</h4>
-        <div class="mlist"><button data-mn="rv:open">レポートを見る</button><button data-mn="rv:copy" ${nrev ? '' : 'disabled'}>Markdown をコピー</button><button data-mn="rv:md" ${nrev ? '' : 'disabled'}>Markdown を保存</button><button data-mn="rv:json" ${nrev ? '' : 'disabled'}>JSON を保存</button></div>
+        <div class="mlist"><button data-mn="rv:send" ${nrev ? '' : 'disabled'}>📤 レビューを送る（GitHub）</button><button data-mn="rv:open">レポートを見る</button><button data-mn="rv:copy" ${nrev ? '' : 'disabled'}>Markdown をコピー</button><button data-mn="rv:md" ${nrev ? '' : 'disabled'}>Markdown を保存</button><button data-mn="rv:json" ${nrev ? '' : 'disabled'}>JSON を保存</button></div>
         <h4 class="mh">${icon('backup')}学習記録</h4>
         <div class="mlist"><button data-mn="bk:save">バックアップを保存</button><button data-mn="bk:load">バックアップから復元</button><button data-mn="bk:reset" class="${clearSure ? 'danger' : ''}">${clearSure ? '本当にリセットする（もう一度押す）' : '学習記録をリセット'}</button></div>
         <p class="note">記録はこの端末のこのブラウザだけに保存されています。端末を替えるときは、バックアップを保存して新しい端末で復元してください。リセットしても教材レビューは消えません。</p>
@@ -160,6 +160,7 @@
     if (a === 'close') return closeMenu();
     if (a === 'top' || a === 'settings' || a === 'howto' || a === 'about') { view = a; renderMenu(); return; }
     if (a === 'rv:open') { closeMenu(); NLL.setMode('report'); return; }
+    if (a === 'rv:send') NLREV.sendGitHub();
     if (a === 'rv:copy') NLREV.copyMd();
     if (a === 'rv:md') NLREV.saveMd();
     if (a === 'rv:json') NLREV.saveJson();

@@ -562,3 +562,4 @@ button.big { width: 100%; padding: 14px; font-size: 15px; border-radius: 14px; t
 .cpy { cursor: copy; border-bottom: 1px dotted #8aa4c8; border-radius: 3px; padding: 0 1px; }
 .cpy:hover, .cpy:active { background: #e8f0fc; }
 .cpy::after { content: '⧉'; font-size: 0.75em; margin-left: 2px; color: #8aa4c8; }
+.rvat .sent { color: var(--ok); } .rvarch summary { cursor: pointer; font-weight: 700; } .rvi.done { border-left-color: var(--ok); opacity: 0.85; }

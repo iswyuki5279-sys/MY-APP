@@ -12,7 +12,8 @@
   window.NLrich = rich;
   // IP アドレスをタップでコピーできるようにする（タグの属性は変えず、文字の部分だけを包む。SPEC §3.4）
   const IPRE = /(^|[^\d.])(\d{1,3}(?:\.\d{1,3}){3}(?:\/\d{1,2})?)(?![\d.])/g;
-  const wrapIPs = (html) => html.replace(/>([^<]+)</g, (m, t) => '>' + t.replace(IPRE, (x, pre, ip) => `${pre}<span class="cpy" data-copy="${ip}" title="タップでコピー">${ip}</span>`) + '<');
+  // 「/24」などのプレフィックス長はコピーに含めない（表示はそのまま）
+  const wrapIPs = (html) => html.replace(/>([^<]+)</g, (m, t) => '>' + t.replace(IPRE, (x, pre, ip) => { const [a4, pl] = ip.split('/'); return `${pre}<span class="cpy" data-copy="${a4}" title="タップでコピー">${a4}</span>${pl ? '/' + pl : ''}`; }) + '<');
   function copyText(t) {
     const ok = () => toast(`📋 ${t} をコピーしました`);
     const fallback = () => { const ta = document.createElement('textarea'); ta.value = t; ta.setAttribute('readonly', ''); ta.style.position = 'fixed'; ta.style.opacity = '0'; document.body.appendChild(ta); ta.select(); try { document.execCommand('copy'); ok(); } catch (e) { toast('コピーできませんでした'); } ta.remove(); };
