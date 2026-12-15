@@ -222,10 +222,10 @@
     const sc = l.scenes[si];
     const a = sc.act || {};
     const how = a.k === 'choose' ? `選択：${pl(a.q)}（${a.opts.map(pl).join('／')}・正解 ${pl(a.opts[a.ans])}）` : a.k === 'toggle' ? `切り替え：${a.opts.map(pl).join('／')}` : a.prompt && typeof a.prompt === 'string' ? `操作：${pl(a.prompt)}` : '';
-    return { id: `L:${l.id}:s${si + 1}`, kind: 'scene', lesson: l.id, li: i, lessonTitle: l.title, n: si + 1, title: sc.t, text: pl(sc.cap), extra: how };
+    return { id: `L:${l.id}:s${si + 1}`, kind: 'scene', lesson: l.id, li: i, lessonTitle: l.title, n: si + 1, title: sc.t, text: pl(sc.cap), extra: how, act: a.k, hasTerm: /\[\[/.test(sc.cap) };
   }
   function taskItem(l, i) {
-    return { id: `L:${l.id}:task`, kind: 'task', lesson: l.id, li: i, lessonTitle: l.title, n: 0, title: pl(l.task.title), text: l.task.subs.map((t, j) => `${j + 1}) ${pl(t)}`).join(' ') };
+    return { id: `L:${l.id}:task`, kind: 'task', lesson: l.id, li: i, lessonTitle: l.title, n: 0, title: pl(l.task.title), text: l.task.subs.map((t, j) => `${j + 1}) ${pl(t)}`).join(' '), hasTerm: /\[\[/.test(JSON.stringify(l.task)) };
   }
   function quizItem(q) {
     const w = lesOfQ(q.id), l = L[w.i] || { id: '', title: '' };
@@ -237,7 +237,7 @@
       result = `${P.ok ? '正解' : '不正解'}（選んだもの：${mine}）`;
     }
     return { id: `Q:${q.id}`, kind: 'quiz', lesson: l.id, li: w.i, lessonTitle: l.title, n: w.n + 1, title: '', text: pl(q.q),
-      extra: `${q.type === 'order' ? '並べ替え' : q.type === 'tf' ? '○×' : '選択肢：' + list.join('／')}・正解：${right}・解説：${pl(q.exp)}`, result };
+      act: q.type, hasTerm: /\[\[/.test(q.q + q.exp), extra: `${q.type === 'order' ? '並べ替え' : q.type === 'tf' ? '○×' : '選択肢：' + list.join('／')}・正解：${right}・解説：${pl(q.exp)}`, result };
   }
   function practiceItem(th, q, answered, pick) {
     const qt = pl(q.q); let h = 0; for (const c of qt) h = (h * 31 + c.charCodeAt(0)) >>> 0;

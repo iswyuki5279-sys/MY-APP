@@ -440,10 +440,17 @@ button.danger { border-color: var(--err); color: var(--err); font-weight: 700; }
 /* ---------- 下部メニュー・☰メニュー・ホーム（SPEC §2） ---------- */
 #dock { position: fixed; z-index: 60; left: 50%; transform: translateX(-50%); bottom: calc(10px + env(safe-area-inset-bottom)); display: grid; grid-template-columns: repeat(6, 1fr); gap: 2px; width: min(560px, calc(100vw - 20px)); padding: 6px; background: rgba(255, 255, 255, 0.96); border: 1px solid var(--line); border-radius: 20px; box-shadow: 0 8px 28px rgba(31, 42, 55, 0.18); backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px); }
 #dock button { border: 0; background: transparent; border-radius: 14px; padding: 6px 2px 4px; display: flex; flex-direction: column; align-items: center; gap: 1px; color: var(--dim); min-height: 52px; }
-#dock button i { font-style: normal; font-size: 20px; line-height: 1.1; }
-#dock button span { font-size: 11px; white-space: nowrap; }
-#dock button.on { background: var(--pri-bg); color: var(--pri); font-weight: 700; }
-body.menuopen #menuBtn { background: var(--pri-bg); color: var(--pri); }
+#dock button i { display: grid; place-items: center; width: 40px; height: 28px; border-radius: 999px; transition: background 0.15s; }
+#dock .lic { width: 22px; height: 22px; }
+#dock button span { font-size: 10.5px; letter-spacing: 0.02em; white-space: nowrap; }
+#dock button.on { background: transparent; color: var(--pri); font-weight: 700; }
+#dock button.on i { background: var(--pri-bg); }
+#dock button.on .lic { stroke-width: 2.2; }
+#dock button:active i { background: #eef2f8; }
+body.menuopen #menuBtn { color: var(--pri); }
+body.menuopen #menuBtn i { background: var(--pri-bg); }
+.mh { display: flex; align-items: center; gap: 8px; }
+.mh .lic { width: 18px; height: 18px; color: var(--pri); }
 #menu { position: fixed; inset: 0; z-index: 80; background: rgba(31, 42, 55, 0.35); display: flex; align-items: flex-end; justify-content: center; }
 #menu[hidden] { display: none; }
 .msheet { width: min(560px, 100vw); max-height: 86vh; background: #fff; border-radius: 20px 20px 0 0; box-shadow: 0 -8px 30px rgba(31, 42, 55, 0.2); display: flex; flex-direction: column; padding-bottom: env(safe-area-inset-bottom); animation: sheetup 0.18s ease-out; }
@@ -501,3 +508,8 @@ button.big { width: 100%; padding: 14px; font-size: 15px; border-radius: 14px; t
   .invh { flex-wrap: wrap; }
 }
 .home .hhero > svg { flex: none; }
+.rvchips { display: flex; flex-wrap: wrap; gap: 6px; }
+.rvchip { display: inline-flex; align-items: center; gap: 4px; background: #fce4ec; color: #880e4f; border-radius: 999px; padding: 3px 4px 3px 10px; font-size: 12.5px; }
+.rvchip button { border: 0; background: transparent; color: inherit; padding: 0 6px; font-size: 12px; line-height: 1.4; }
+.rvsel { width: 100%; font-size: 13.5px; padding: 8px; border-radius: 8px; }
+.hic { width: 18px; height: 18px; vertical-align: -3px; margin-right: 6px; color: var(--pri); }

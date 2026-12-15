@@ -10,6 +10,22 @@
   const toast = (m) => window.NLtoast && window.NLtoast(m);
   const KEYS = ['netlab.v2', 'netlab.review.v1', 'netlab.settings', 'netlab.scn'];
 
+  // ---------- 線のアイコン（下部メニュー・☰ メニュー） ----------
+  const IC = {
+    home: '<path d="M3.5 11 12 4l8.5 7"/><path d="M6 9.8V20h12V9.8"/><path d="M10 20v-5h4v5"/>',
+    sim: '<rect x="9" y="3" width="6" height="5" rx="1.2"/><rect x="3" y="16" width="6" height="5" rx="1.2"/><rect x="15" y="16" width="6" height="5" rx="1.2"/><path d="M12 8v4M6 16v-4h12v4"/>',
+    lesson: '<path d="M12 6.5C10 5 7 4.5 3.5 5v13c3.5-.5 6.5 0 8.5 1.5 2-1.5 5-2 8.5-1.5V5C17 4.5 14 5 12 6.5Z"/><path d="M12 6.5v13"/>',
+    practice: '<path d="M4 20h4L19 9a2.1 2.1 0 0 0-3-3L5 17v3Z"/><path d="m14.5 7.5 3 3"/>',
+    dict: '<path d="M5 4.5A1.5 1.5 0 0 1 6.5 3H19v15H6.5A1.5 1.5 0 0 0 5 19.5Z"/><path d="M5 19.5A1.5 1.5 0 0 0 6.5 21H19"/><path d="m9.5 13 2-6 2 6M10.2 11h2.6"/>',
+    menu: '<path d="M4 7h16M4 12h16M4 17h16"/>',
+    review: '<path d="M14 3H6.5A1.5 1.5 0 0 0 5 4.5v15A1.5 1.5 0 0 0 6.5 21h11a1.5 1.5 0 0 0 1.5-1.5V8Z"/><path d="M14 3v5h5M8.5 13h7M8.5 17h4.5"/>',
+    backup: '<rect x="3" y="4" width="18" height="5" rx="1.2"/><path d="M5 9v10.5A1.5 1.5 0 0 0 6.5 21h11a1.5 1.5 0 0 0 1.5-1.5V9M10 13h4"/>',
+    settings: '<path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/>',
+  };
+  const icon = (k, cls = 'lic') => `<svg class="${cls}" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${IC[k] || ''}</svg>`;
+  window.NLICON = icon;
+  document.querySelectorAll('[data-ic]').forEach((el) => { el.innerHTML = icon(el.dataset.ic); });
+
   // ---------- 設定 ----------
   const SKEY = 'netlab.settings';
   const SET = (window.NLSET = { anim: 1, layer: 'need', font: 'm' });
@@ -48,8 +64,8 @@
         <button data-h="go:dict"><span>集めた用語</span><b>${terms}<small> ／ ${G.list.length}</small></b></button>
       </div>
       <div class="card"><h3>次にやること</h3>
-        ${next >= 0 ? `<button class="hrow" data-h="les:${next}"><b>📘 レッスン ${next}：${esc(L[next].title)}</b><span>${esc(L[next].goal)}</span></button>` : '<p>すべてのレッスンを終えました。シミュレータの Step で腕試しをしましょう。</p>'}
-        ${today.length ? `<p class="dimt" style="margin:10px 0 4px">今日の練習（まだ習熟していないテーマ）</p>${today.map((t) => `<button class="hrow" data-h="prac:${t.id}"><b>✏️ ${esc(t.t)}</b><span>連続 10 問正解で習熟</span></button>`).join('')}` : ''}
+        ${next >= 0 ? `<button class="hrow" data-h="les:${next}"><b>${icon('lesson', 'lic hic')}レッスン ${next}：${esc(L[next].title)}</b><span>${esc(L[next].goal)}</span></button>` : '<p>すべてのレッスンを終えました。シミュレータの Step で腕試しをしましょう。</p>'}
+        ${today.length ? `<p class="dimt" style="margin:10px 0 4px">今日の練習（まだ習熟していないテーマ）</p>${today.map((t) => `<button class="hrow" data-h="prac:${t.id}"><b>${icon('practice', 'lic hic')}${esc(t.t)}</b><span>連続 10 問正解で習熟</span></button>`).join('')}` : ''}
       </div>
       <div class="card"><h3>はじめての方へ</h3><p>レッスンで図を見て操作しながら基礎を学び、シミュレータで現場の機器を設置・設定して試します。わかりづらいところは、各設問の下の「📝 わかりづらい点を報告」から送れます。</p>
         <div class="btns"><button data-h="menu:howto">使い方を見る</button><button data-h="menu:about">この教材について</button></div></div>
@@ -81,12 +97,12 @@
     const nrev = window.NLREV ? NLREV.count() : 0;
     if (view === 'top') {
       menu.innerHTML = sheet('メニュー', `
-        <h4>📝 教材レビュー（${nrev} 件）</h4>
+        <h4 class="mh">${icon('review')}教材レビュー（${nrev} 件）</h4>
         <div class="mlist"><button data-mn="rv:open">レポートを見る</button><button data-mn="rv:copy" ${nrev ? '' : 'disabled'}>Markdown をコピー</button><button data-mn="rv:md" ${nrev ? '' : 'disabled'}>Markdown を保存</button><button data-mn="rv:json" ${nrev ? '' : 'disabled'}>JSON を保存</button></div>
-        <h4>💾 学習記録</h4>
+        <h4 class="mh">${icon('backup')}学習記録</h4>
         <div class="mlist"><button data-mn="bk:save">バックアップを保存</button><button data-mn="bk:load">バックアップから復元</button><button data-mn="bk:reset" class="${clearSure ? 'danger' : ''}">${clearSure ? '本当にリセットする（もう一度押す）' : '学習記録をリセット'}</button></div>
         <p class="note">記録はこの端末のこのブラウザだけに保存されています。端末を替えるときは、バックアップを保存して新しい端末で復元してください。リセットしても教材レビューは消えません。</p>
-        <h4>⚙ その他</h4>
+        <h4 class="mh">${icon('settings')}その他</h4>
         <div class="mlist"><button data-mn="settings">設定</button><button data-mn="howto">使い方</button><button data-mn="about">この教材について</button><a class="mlink" href="../../index.html">← アプリ集のメニューへ戻る</a></div>`);
     } else if (view === 'settings') {
       const opt = (k, v, t) => `<button data-set="${k}:${v}" class="${String(SET[k]) === String(v) ? 'on' : ''}">${t}</button>`;

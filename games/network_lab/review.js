@@ -38,6 +38,19 @@
     { id: 'other', t: 'その他（自由記述に書く）', k: 'stqp' },
   ];
   const causeT = (c) => (CAUSES.find((x) => x.id === c) || { t: c }).t;
+  // その設問で多そうな原因（最初から見せる）。残りはドロップダウンから追加する（SPEC §4.4）
+  const CALC_LES = ['bits', 'mask', 'route', 'sntp'];
+  const CALC_TH = ['b2d', 'd2b', 'mask', 'same', 'calc', 'lpm', 'ttl', 'sntp'];
+  function topCauses(item) {
+    let t;
+    if (item.kind === 'scene') t = ({ play: ['video', 'anim', 'vague', 'fig'], tap: ['nointer', 'fig', 'why', 'vague'], choose: ['fig', 'prereq', 'vague', 'howto'], toggle: ['nointer', 'fig', 'vague', 'howto'], custom: ['howto', 'fig', 'nointer', 'vague'] })[item.act] || ['fig', 'vague', 'long', 'prereq'];
+    else if (item.kind === 'task') t = ['goal', 'howto', 'spoon', 'prereq'].concat(CALC_LES.includes(item.lesson) ? ['calc'] : []);
+    else if (item.kind === 'quiz') t = ['qtext', 'choice', 'exp', 'prereq'];
+    else t = [CALC_TH.includes(item.lesson) ? 'calc' : 'qtext', 'exp', 'choice', 'spoon'];
+    if (item.hasTerm || item.kind === 'quiz') t = ['term'].concat(t);
+    const k = KINDS[item.kind].k;
+    return [...new Set(t)].filter((c) => CAUSES.some((x) => x.id === c && x.k.includes(k))).slice(0, 5);
+  }
   const KINDS = { scene: { k: 's', t: '図解' }, task: { k: 't', t: '操作課題' }, quiz: { k: 'q', t: '確認問題' }, practice: { k: 'p', t: '練習問題' } };
 
   let db = {};
@@ -61,9 +74,14 @@
         <span class="rvb"><button data-rv="edit">直す</button><button data-rv="del">取り消す</button></span></div>`;
     }
     if (!d) return `<div class="rv" data-rvid="${esc(item.id)}"><span class="rvh">この${kind.t}でわかりづらいところがあれば教えてください。</span><span class="rvb"><button data-rv="open">📝 わかりづらい点を報告</button></span></div>`;
+    const top = topCauses(item);
+    const extra = d.causes.filter((c) => !top.includes(c));
+    const rest = CAUSES.filter((c) => c.k.includes(kind.k) && !top.includes(c.id) && !d.causes.includes(c.id));
     return `<div class="rv" data-rvid="${esc(item.id)}"><div class="rvf">
         <div class="rvq">この${kind.t}のどこがわかりづらかったですか？（当てはまるものをすべて）</div>
-        <div class="rvc">${CAUSES.filter((c) => c.k.includes(kind.k)).map((c) => `<label><input type="checkbox" data-rvc="${c.id}" ${d.causes.includes(c.id) ? 'checked' : ''}> ${esc(c.t)}</label>`).join('')}</div>
+        <div class="rvc">${top.map((id) => `<label><input type="checkbox" data-rvc="${id}" ${d.causes.includes(id) ? 'checked' : ''}> ${esc(causeT(id))}</label>`).join('')}</div>
+        ${extra.length ? `<div class="rvchips">${extra.map((id) => `<span class="rvchip">${esc(causeT(id))}<button data-rv="x:${id}" aria-label="外す">✕</button></span>`).join('')}</div>` : ''}
+        ${rest.length ? `<select data-rvsel class="rvsel"><option value="">＋ ほかの原因を選んで追加（${rest.length}）</option>${rest.map((c) => `<option value="${c.id}">${esc(c.t)}</option>`).join('')}</select>` : ''}
         <textarea data-rvt rows="3" maxlength="1000" placeholder="具体的に教えてください（例：「デフォルトゲートウェイ」が何かわからないまま図が進んだ）">${esc(d.comment)}</textarea>
         ${d.err ? `<div class="rverr">${esc(d.err)}</div>` : ''}
         <div class="btns"><button data-rv="cancel">やめる</button><button class="pri" data-rv="save">報告を保存</button></div></div></div>`;
@@ -92,6 +110,8 @@
       const r = db[id]; draft[id] = { causes: (r.causes || []).slice(), comment: r.comment || '' };
     } else if (a === 'del') {
       delete db[id]; delete draft[id]; save(); toast('報告を取り消しました');
+    } else if (a.startsWith('x:')) {
+      const d = draft[id]; d.causes = d.causes.filter((c) => c !== a.slice(2));
     } else if (a === 'cancel') {
       delete draft[id];
     } else if (a === 'save') {
@@ -115,6 +135,14 @@
       d.err = '';
       const er = box.querySelector('.rverr'); if (er) er.remove();
     } else if (e.target.matches('[data-rvt]')) { d.comment = e.target.value; }
+    else if (e.target.matches('[data-rvsel]') && e.type === 'change' && e.target.value) {
+      const c = e.target.value;
+      if (!d.causes.includes(c)) d.causes.push(c);
+      d.err = '';
+      const item = items[box.dataset.rvid];
+      redraw(box, item);
+      if (c === 'other') { const ta = document.querySelector(`[data-rvid="${CSS.escape(box.dataset.rvid)}"] textarea`); if (ta) ta.focus(); }
+    }
     return true;
   }
   function redraw(box, item) {
