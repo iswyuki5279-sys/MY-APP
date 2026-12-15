@@ -4,7 +4,7 @@
  * 記録は学習記録とは別のキー netlab.review.v1 に保存し、レポート画面で集計・書き出しする。 */
 (function () {
   const KEY = 'netlab.review.v1';
-  const VER = 'v5.5';
+  const VER = 'v5.6';
   const REPO = 'iswyuki5279-sys/MY-APP';
   const LABEL = 'network-lab-review';
   const ARCH_KEY = 'netlab.review.arch.v1';
@@ -54,7 +54,7 @@
     const k = KINDS[item.kind].k;
     return [...new Set(t)].filter((c) => CAUSES.some((x) => x.id === c && x.k.includes(k))).slice(0, 5);
   }
-  const KINDS = { scene: { k: 's', t: '図解' }, task: { k: 't', t: '操作課題' }, quiz: { k: 'q', t: '確認問題' }, practice: { k: 'p', t: '練習問題' } };
+  const KINDS = { scene: { k: 's', t: '図解' }, task: { k: 't', t: '操作課題' }, quiz: { k: 'q', t: '確認問題' }, practice: { k: 'p', t: '練習問題' }, sim: { k: 'm', t: 'シミュレーション' } };
 
   let db = {};
   try { const j = JSON.parse(localStorage.getItem(KEY) || 'null'); if (j && typeof j === 'object') db = j; } catch (e) { /* 保存できない環境 */ }
@@ -183,35 +183,35 @@
   const toast = (m) => window.NLtoast && window.NLtoast(m);
 
   // ---------- レポート ----------
-  const ORDER = { scene: 0, task: 1, quiz: 2, practice: 3 };
+  const ORDER = { scene: 0, task: 1, quiz: 2, practice: 3, sim: 4 };
   const archList = () => Object.values(arch).sort((a, b) => (b.resolved.before || '').localeCompare(a.resolved.before || ''));
   function list() {
     return Object.values(db).sort((a, b) => (a.li < 0 ? 999 : a.li) - (b.li < 0 ? 999 : b.li) || ORDER[a.kind] - ORDER[b.kind] || a.n - b.n || a.id.localeCompare(b.id));
   }
   function stats(rs) {
-    const byC = {}; const byL = {}; const byK = { scene: 0, task: 0, quiz: 0, practice: 0 };
+    const byC = {}; const byL = {}; const byK = { scene: 0, task: 0, quiz: 0, practice: 0, sim: 0 };
     rs.forEach((r) => {
       byK[r.kind]++;
       (r.causes || []).forEach((c) => { byC[c] = (byC[c] || 0) + 1; });
-      const k = r.kind === 'practice' ? 'P:' + r.lesson : r.lesson;
-      const L = (byL[k] = byL[k] || { li: r.kind === 'practice' ? 999 : r.li, t: r.kind === 'practice' ? `練習問題：${r.lessonTitle}` : `レッスン ${r.li}：${r.lessonTitle}`, n: 0, scene: 0, task: 0, quiz: 0, practice: 0 });
+      const k = r.kind === 'practice' ? 'P:' + r.lesson : r.kind === 'sim' ? 'S:' + r.lesson : r.lesson;
+      const L = (byL[k] = byL[k] || { li: r.kind === 'practice' ? 999 : r.li, t: r.kind === 'practice' ? `練習問題：${r.lessonTitle}` : r.kind === 'sim' ? `シミュレーション：${r.lessonTitle}` : `レッスン ${r.li}：${r.lessonTitle}`, n: 0, scene: 0, task: 0, quiz: 0, practice: 0, sim: 0 });
       L.n++; L[r.kind]++;
     });
     return { byC, byK, byL: Object.values(byL).sort((a, b) => a.li - b.li || a.t.localeCompare(b.t)) };
   }
-  const where = (r) => r.kind === 'practice' ? `練習問題「${r.lessonTitle}」` : `レッスン ${r.li}「${r.lessonTitle}」 ${KINDS[r.kind].t}${r.kind === 'task' ? '' : ' ' + r.n}`;
+  const where = (r) => r.kind === 'sim' ? `シミュレーション「${r.lessonTitle}」` : r.kind === 'practice' ? `練習問題「${r.lessonTitle}」` : `レッスン ${r.li}「${r.lessonTitle}」 ${KINDS[r.kind].t}${r.kind === 'task' ? '' : ' ' + r.n}`;
 
   function markdown() {
     const rs = list(), s = stats(rs);
     const L = [];
     L.push('# NETWORK LAB 教材レビューレポート（わかりづらい点の報告）', '');
     L.push('> 修正する人へ：対応が終わった報告は `games/network_lab/reviews/resolved.json` に ID と「記録日時（ISO）」以降の時刻を `before` として追記してください。利用者の端末で自動的にアーカイブされます。', '');
-    L.push(`- 書き出し日時：${new Date().toLocaleString('ja-JP')}`, `- 教材の版：${VER}`, `- 報告件数：${rs.length}（図解 ${s.byK.scene} ／ 操作課題 ${s.byK.task} ／ 確認問題 ${s.byK.quiz} ／ 練習問題 ${s.byK.practice}）`, `- 画面幅：${window.innerWidth} px`, '');
+    L.push(`- 書き出し日時：${new Date().toLocaleString('ja-JP')}`, `- 教材の版：${VER}`, `- 報告件数：${rs.length}（図解 ${s.byK.scene} ／ 操作課題 ${s.byK.task} ／ 確認問題 ${s.byK.quiz} ／ 練習問題 ${s.byK.practice} ／ シミュレーション ${s.byK.sim}）`, `- 画面幅：${window.innerWidth} px`, '');
     L.push('## 原因の集計', '');
     const cs = Object.entries(s.byC).sort((a, b) => b[1] - a[1]);
     if (cs.length) cs.forEach(([c, n]) => L.push(`- ${causeT(c)}：${n} 件`)); else L.push('- （なし）');
-    L.push('', '## レッスン別', '', '| レッスン | 件数 | 図解 | 操作課題 | 確認問題 | 練習問題 |', '|---|---|---|---|---|---|');
-    s.byL.forEach((x) => L.push(`| ${x.t} | ${x.n} | ${x.scene} | ${x.task} | ${x.quiz} | ${x.practice} |`));
+    L.push('', '## レッスン別', '', '| レッスン | 件数 | 図解 | 操作課題 | 確認問題 | 練習問題 | シミュレーション |', '|---|---|---|---|---|---|---|');
+    s.byL.forEach((x) => L.push(`| ${x.t} | ${x.n} | ${x.scene} | ${x.task} | ${x.quiz} | ${x.practice} | ${x.sim} |`));
     L.push('', '## 個別の報告（カリキュラム順）', '');
     rs.forEach((r) => {
       L.push(`### ${where(r)}`, '');
@@ -266,14 +266,14 @@
     const max = Math.max(1, ...Object.values(s.byC));
     const stamp = new Date().toISOString().slice(0, 10);
     el.innerHTML = `<div class="lwrap rvrep"><div class="lhead"><button data-rp="back">← レッスン</button><b>教材レビューレポート</b></div>
-      <p class="dimt">各設問の下の「📝」で付けた報告の一覧です。記録はこの端末のこのブラウザに保存されます。「レビューを送る」で GitHub に送ると、改善のときにそれを元に直します。直し終わった報告は、次に開いたとき自動でアーカイブされます。</p>
+      <p class="dimt">各設問の下の「📝」と、シミュレーションの「📝 報告」で付けた報告の一覧です。記録はこの端末のこのブラウザに保存されます。「レビューを送る」で GitHub に送ると、改善のときにそれを元に直します。直し終わった報告は、次に開いたとき自動でアーカイブされます。</p>
       <div class="btns"><button class="pri" data-rp="send" ${all.length ? '' : 'disabled'}>📤 レビューを送る（GitHub）</button><button data-rp="copy" ${all.length ? '' : 'disabled'}>Markdown をコピー</button><button data-rp="md" ${all.length ? '' : 'disabled'}>Markdown を保存</button><button data-rp="json" ${all.length ? '' : 'disabled'}>JSON を保存</button>
         <button data-rp="clear" class="${RP.clear ? 'danger' : ''}" ${all.length ? '' : 'disabled'}>${RP.clear ? '本当に全部消す（もう一度押す）' : '報告を全部消す'}</button></div>
       <div class="rvsum">${Object.keys(KINDS).map((k) => `<div class="rvk"><span>${KINDS[k].t}</span><b>${s.byK[k]}</b></div>`).join('')}</div>
       ${all.length ? `<div class="card"><h3>わかりづらさの原因（全 ${all.length} 件）</h3>${Object.keys(s.byC).length ? `<div class="rvbars">${Object.entries(s.byC).sort((a, b) => b[1] - a[1]).map(([c, n]) => `<div class="rvbar"><span class="l">${esc(causeT(c))}</span><span class="g"><i style="width:${(n / max) * 100}%"></i></span><b>${n}</b></div>`).join('')}</div>` : '<p class="dimt">原因が選ばれた報告はまだありません。</p>'}</div>
-      <div class="card"><h3>レッスン別</h3><div class="rvtw"><table class="rvt"><thead><tr><th>レッスン</th><th>件数</th><th>図解</th><th>操作課題</th><th>確認問題</th><th>練習問題</th></tr></thead><tbody>${s.byL.map((x) => `<tr><td>${esc(x.t)}</td><td class="bad">${x.n}</td><td>${x.scene}</td><td>${x.task}</td><td>${x.quiz}</td><td>${x.practice}</td></tr>`).join('')}</tbody></table></div></div>
+      <div class="card"><h3>レッスン別</h3><div class="rvtw"><table class="rvt"><thead><tr><th>レッスン</th><th>件数</th><th>図解</th><th>操作課題</th><th>確認問題</th><th>練習問題</th><th>シミュ</th></tr></thead><tbody>${s.byL.map((x) => `<tr><td>${esc(x.t)}</td><td class="bad">${x.n}</td><td>${x.scene}</td><td>${x.task}</td><td>${x.quiz}</td><td>${x.practice}</td><td>${x.sim}</td></tr>`).join('')}</tbody></table></div></div>
       <div class="card"><h3>個別の報告</h3><div class="btns rvfil">${[['all', 'すべて'], ...Object.keys(KINDS).map((k) => [k, KINDS[k].t])].map(([k, t]) => `<button data-rpf="${k}" class="${RP.f === k ? 'on' : ''}">${t}</button>`).join('')}</div>
-        ${rs.length ? rs.map((r) => `<div class="rvi"><div class="rvih"><b>${esc(where(r))}</b><span></span>${r.kind === 'practice' ? '' : `<button data-rpo="${esc(r.id)}">開く</button>`}</div>
+        ${rs.length ? rs.map((r) => `<div class="rvi"><div class="rvih"><b>${esc(where(r))}</b><span></span>${r.kind === 'practice' || r.kind === 'sim' ? '' : `<button data-rpo="${esc(r.id)}">開く</button>`}</div>
           ${r.title ? `<div class="rvit">${esc(r.title)}</div>` : ''}<div class="rvtx">${esc(r.text)}</div>${r.extra ? `<div class="rvtx dimt">${esc(r.extra)}</div>` : ''}${r.result ? `<div class="rvtx dimt">回答：${esc(r.result)}</div>` : ''}
           ${r.causes && r.causes.length ? `<div class="rvcs">${r.causes.map((c) => `<span>${esc(causeT(c))}</span>`).join('')}</div>` : ''}${r.comment ? `<div class="rvcm">${esc(r.comment)}</div>` : ''}<div class="rvat">${esc(new Date(r.at).toLocaleString('ja-JP'))}　ID ${esc(r.id)}${r.sent ? `　<span class="sent">送信済み ${esc(new Date(r.sent).toLocaleString('ja-JP'))}</span>` : ''}</div></div>`).join('') : '<p class="dimt">該当する報告はありません。</p>'}</div>`
       : '<div class="card"><p>未対応の報告はありません。レッスンを進めながら、わかりづらいところがあれば各設問の下の「📝」から選んでください。</p></div>'}
@@ -293,8 +293,32 @@
     };
   }
 
+  // シミュレーションの報告（自由記述のみ。SPEC §4.4）。ctx = { scn, title, li, text, extra }
+  function simDialog(ctx) {
+    let dlg = document.getElementById('rvDlg');
+    if (!dlg) { dlg = document.createElement('div'); dlg.id = 'rvDlg'; dlg.setAttribute('role', 'dialog'); dlg.setAttribute('aria-modal', 'true'); document.body.appendChild(dlg); }
+    dlg.innerHTML = `<div class="box"><h3>📝 シミュレーションについて報告</h3>
+      <div class="ctx">${esc(ctx.title)}${ctx.extra ? '<br>' + esc(ctx.extra) : ''}</div>
+      <textarea id="rvDlgT" maxlength="1000" placeholder="わかりづらかった点・おかしな動き・直してほしいところを自由に書いてください（例：ルータを選んでも NAT の欄が見つからなかった）"></textarea>
+      <div class="rverr" id="rvDlgE" hidden></div>
+      <div class="btns"><button data-d="cancel">やめる</button><button class="pri" data-d="save">報告を保存</button></div></div>`;
+    dlg.hidden = false;
+    const ta = dlg.querySelector('textarea'); setTimeout(() => ta.focus(), 30);
+    ta.oninput = () => { dlg.querySelector('#rvDlgE').hidden = true; };
+    const close = () => { dlg.hidden = true; dlg.onclick = null; };
+    dlg.onclick = (e) => {
+      if (e.target === dlg) { if (!ta.value.trim()) close(); return; }
+      const b = e.target.closest('[data-d]'); if (!b) return;
+      if (b.dataset.d === 'cancel') { close(); return; }
+      const c = ta.value.trim();
+      if (!c) { const er = dlg.querySelector('#rvDlgE'); er.textContent = '内容を書いてください'; er.hidden = false; return; }
+      record({ id: `S:${ctx.scn}:${Date.now().toString(36)}`, kind: 'sim', lesson: ctx.scn, li: 900 + (ctx.li || 0), lessonTitle: ctx.title, text: ctx.text || '', extra: ctx.extra || '' }, { causes: [], comment: c });
+      close(); toast('報告を保存しました（☰ メニューの「レビューを送る」で送れます）');
+    };
+  }
+
   const stampD = () => new Date().toISOString().slice(0, 10);
   const jsonOut = () => JSON.stringify({ app: 'NETWORK LAB', ver: VER, exported: new Date().toISOString(), causes: CAUSES.map(({ id, t }) => ({ id, t })), reviews: list() }, null, 2);
-  window.NLREV = { bar, click, input, renderReport, markdown, plain, count: () => Object.keys(db).length, CAUSES, KINDS, _db: () => db, _arch: () => arch, applyResolved, sendGitHub,
+  window.NLREV = { bar, click, input, renderReport, markdown, plain, count: () => Object.keys(db).length, CAUSES, KINDS, _db: () => db, _arch: () => arch, applyResolved, sendGitHub, simDialog,
     copyMd: () => copy(markdown()), saveMd: () => download(`network_lab_review_${stampD()}.md`, markdown(), 'text/markdown'), saveJson: () => download(`network_lab_review_${stampD()}.json`, jsonOut(), 'application/json'), download };
 })();

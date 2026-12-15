@@ -198,6 +198,34 @@
     r.readAsText(f);
   });
 
+  // ---------- 入力欄の消去ボタン（SPEC §2：文字列をワンボタンで消す） ----------
+  // 文字入力欄に ✕ を付ける。名前欄（.nmi）と短い数値欄（.pair）は除く
+  const XSEL = 'input:not([type]),input[type=text],input[type=search],input[type=number],input[type=tel]';
+  function addClear(inp) {
+    if (inp.dataset.xc || inp.closest('.pair, .xin') || inp.classList.contains('nmi') || inp.readOnly) return;
+    inp.dataset.xc = '1';
+    if (!inp.getAttribute('placeholder')) inp.setAttribute('placeholder', ' ');
+    const w = document.createElement('span'); w.className = 'xin';
+    inp.parentNode.insertBefore(w, inp); w.appendChild(inp);
+    const b = document.createElement('button'); b.type = 'button'; b.className = 'xclr'; b.tabIndex = -1;
+    b.setAttribute('aria-label', '入力を消す'); b.title = '入力を消す'; b.textContent = '✕';
+    w.appendChild(b);
+  }
+  const scanClear = (root) => { if (root.matches && root.matches(XSEL)) addClear(root); if (root.querySelectorAll) root.querySelectorAll(XSEL).forEach(addClear); };
+  scanClear(document.body);
+  new MutationObserver((ms) => ms.forEach((m) => m.addedNodes.forEach((n) => { if (n.nodeType === 1) scanClear(n); }))).observe(document.body, { childList: true, subtree: true });
+  // 押しても入力欄のフォーカスが外れないようにする
+  document.addEventListener('mousedown', (e) => { if (e.target.closest('.xclr')) e.preventDefault(); }, true);
+  document.addEventListener('click', (e) => {
+    const b = e.target.closest('.xclr'); if (!b) return;
+    e.preventDefault(); e.stopPropagation();
+    const inp = b.parentNode.querySelector('input'); if (!inp || inp.disabled || inp.value === '') return;
+    inp.value = '';
+    inp.dispatchEvent(new Event('input', { bubbles: true }));
+    inp.dispatchEvent(new Event('change', { bubbles: true }));
+    if (inp.isConnected) inp.focus();
+  }, true);
+
   // ホームが既定の画面のときは、ここで描き直す（learn.js より後に読み込むため）
   if (NLL.mode() === 'home') renderHome($('#learn'));
 })();

@@ -553,8 +553,9 @@ button.big { width: 100%; padding: 14px; font-size: 15px; border-radius: 14px; t
   .layersel { margin-left: auto; }
 }
 @media (max-width: 600px) {
-  .layersel .lyt, #undoBtn .lg { display: none; } .layersel select { max-width: 124px; padding: 5px 6px; }
-  #undoBtn, #redoBtn, #resetBtn { padding: 6px 7px; font-size: 12.5px; }
+  .layersel .lyt, #undoBtn .tlg, #simRv .tlg { display: none; } #simRv { padding: 6px 7px; flex: none; } .layersel select { max-width: 104px; padding: 5px 4px; font-size: 12.5px; }
+  #tools { gap: 4px; padding: 5px 6px; } .layersel { gap: 0; }
+  #undoBtn, #redoBtn, #resetBtn { padding: 6px 6px; font-size: 12.5px; }
 }
 
 /* ---------- IP アドレスのコピー（SPEC §3.4） ---------- */
@@ -563,3 +564,21 @@ button.big { width: 100%; padding: 14px; font-size: 15px; border-radius: 14px; t
 .cpy:hover, .cpy:active { background: #e8f0fc; }
 .cpy::after { content: '⧉'; font-size: 0.75em; margin-left: 2px; color: #8aa4c8; }
 .rvat .sent { color: var(--ok); } .rvarch summary { cursor: pointer; font-weight: 700; } .rvi.done { border-left-color: var(--ok); opacity: 0.85; }
+
+/* ---------- 入力欄の消去ボタン（v5.6） ---------- */
+.xin { position: relative; display: flex; align-items: center; min-width: 0; }
+.xin > input { flex: 1; width: 100%; min-width: 0; padding-right: 30px; }
+.xclr { position: absolute; right: 3px; top: 50%; transform: translateY(-50%); width: 24px; height: 24px; padding: 0; border: 0; border-radius: 50%; background: #e3e8ef; color: #5f6b7a; font-size: 12px; line-height: 24px; text-align: center; }
+.xclr:hover { background: #cfd7e2; color: var(--ink); }
+.xin > input:placeholder-shown + .xclr, .xin > input:disabled + .xclr { display: none; }
+.row > .xin, .dctl > .xin, .mrow > .xin { flex: 1; }
+@media (pointer: coarse) { .xclr { width: 28px; height: 28px; line-height: 28px; right: 2px; } .xin > input { padding-right: 34px; } }
+
+/* ---------- シミュレーションの報告（v5.6） ---------- */
+#rvDlg { position: fixed; inset: 0; z-index: 90; background: rgba(31, 42, 55, 0.35); display: flex; align-items: center; justify-content: center; padding: 12px; }
+#rvDlg[hidden] { display: none; }
+#rvDlg .box { background: var(--panel); border-radius: 14px; box-shadow: var(--shadow); width: min(520px, 100%); padding: 16px; display: grid; gap: 10px; }
+#rvDlg h3 { margin: 0; font-size: 16px; }
+#rvDlg .ctx { font-size: 12.5px; color: var(--dim); line-height: 1.5; }
+#rvDlg textarea { width: 100%; box-sizing: border-box; font: inherit; font-size: 15px; padding: 8px; border: 1px solid var(--line); border-radius: 8px; resize: vertical; min-height: 120px; }
+#rvDlg .btns { display: flex; gap: 8px; justify-content: flex-end; flex-wrap: wrap; }

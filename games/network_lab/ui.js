@@ -341,6 +341,43 @@
     // 何もないところをタップしたら、配線・設置をやめる
     if (UI.mode === 'wire' || UI.placing) setMode('select');
   }
+  // スマホで Ping・ポート疎通を押したら、キャンバスへ自動でスクロールしてパケットの流れを見せ、
+  // 結果が出たら元の位置へ戻す（SPEC §3.4）。途中で利用者が画面を触ったら戻さない
+  let testWatch = null;
+  function watchTest(d, dstS) {
+    if (!matchMedia('(max-width: 900px)').matches) return;
+    const dst = NL.u.ip2n(dstS); if (dst == null) return;
+    if (testWatch) testWatch.stop();
+    const sc = $('#scroller'), box = $('#canvasBox'), bar = $('#bar');
+    const back = { y: window.scrollY, x: sc.scrollLeft };
+    // 送信元と宛先の中間が見えるよう横にもスクロールする
+    const to = NL.S.devs.find((x) => x.ip === dst || (x.ifs || []).some((i) => i.ip === dst));
+    const cx = to ? (d.x + to.x) / 2 : d.x;
+    const k = sc.scrollWidth / 1280;
+    sc.scrollTo({ left: Math.max(0, cx * k - sc.clientWidth / 2), behavior: 'smooth' });
+    window.scrollTo({ top: Math.max(0, box.getBoundingClientRect().top + window.scrollY - (bar ? bar.offsetHeight : 0) - 4), behavior: 'smooth' });
+    const prev = d.lastTest, t0 = Date.now();
+    let cancelled = false, timer = 0, ret = 0;
+    const onUser = () => { cancelled = true; stop(); };
+    const stop = () => { clearInterval(timer); clearTimeout(ret); ['touchstart', 'wheel', 'keydown'].forEach((ev) => window.removeEventListener(ev, onUser, true)); testWatch = null; };
+    // スクロールの動きが落ち着いてから、利用者の操作を見張る
+    setTimeout(() => { if (testWatch === w) ['touchstart', 'wheel', 'keydown'].forEach((ev) => window.addEventListener(ev, onUser, { capture: true, passive: true })); }, 700);
+    timer = setInterval(() => {
+      const done = d.lastTest !== prev && d.lastTest;
+      if (!done && Date.now() - t0 < 20000) return;
+      clearInterval(timer);
+      // 結果（✓・✕ の表示）を少し見せてから戻す
+      ret = setTimeout(() => {
+        if (cancelled) return;
+        sc.scrollTo({ left: back.x, behavior: 'smooth' });
+        window.scrollTo({ top: back.y, behavior: 'smooth' });
+        stop();
+      }, done ? 1600 : 0);
+    }, 150);
+    const w = { stop, back };
+    testWatch = w;
+  }
+  UI._testWatch = () => testWatch;
   function revealPane() {
     if (matchMedia('(max-width: 900px)').matches) $('#side').scrollIntoView({ behavior: 'smooth', block: 'start' });
   }
@@ -382,6 +419,16 @@
   }
   function setPlacing(key) { UI.placing = key; UI.mode = key ? 'place' : 'select'; UI.wireFrom = null; hint(); renderInv(); UI.dirty = true; }
   $('#toolCancel').addEventListener('click', () => setMode('select'));
+  // シミュレーションの報告（自由記述のみ。SPEC §4.4）
+  $('#simRv').addEventListener('click', () => {
+    if (!window.NLREV || !NL.cur) return;
+    const sc = NL.cur.sc, id = $('#scn').value;
+    let goals = '';
+    try { const ev = NL.evalGoals(); if (ev.length) goals = `完了条件 ${ev.filter((g) => g.ok).length}/${ev.length} 達成`; } catch (e) { /* 評価できないときは省く */ }
+    const LN = { need: '必要な情報だけ', phys: '物理', addr: 'アドレス', time: '時刻', all: 'すべて' };
+    const extra = [UI.sel ? `選択中の機器：${UI.sel.name}` : '', `表示：${LN[UI.layer] || UI.layer}`, goals, `画面幅 ${window.innerWidth} px`].filter(Boolean).join(' ／ ');
+    NLREV.simDialog({ scn: id, li: Math.max(0, NL.SCENARIOS.findIndex((x) => x.id === id)), title: sc.title, text: plain(sc.situation), extra });
+  });
   $('#layer').value = UI.layer;
   $('#layer').addEventListener('change', (e) => { UI.layerTouched = true; UI.setLayer(e.target.value); });
 
@@ -929,8 +976,8 @@
       case 'sync': d.cfg.sntp = ipOnly(val('[data-c=sntp]')); d.sntpSync(true); break;
       case 'skew': d.skew(); break;
       case 'status': d.cfg.mgmt = ipOnly(val('[data-c=mgmt]')); d.statusSend(); break;
-      case 'ping': UI.lastDst = ipOnly(val('#tDst')); d.ping(UI.lastDst); break;
-      case 'port': UI.lastDst = ipOnly(val('#tDst')); UI.lastPort = val('#tPort'); d.portTest(val('#tProto'), UI.lastPort, UI.lastDst); break;
+      case 'ping': UI.lastDst = ipOnly(val('#tDst')); watchTest(d, UI.lastDst); d.ping(UI.lastDst); break;
+      case 'port': UI.lastDst = ipOnly(val('#tDst')); UI.lastPort = val('#tPort'); watchTest(d, UI.lastDst); d.portTest(val('#tProto'), UI.lastPort, UI.lastDst); break;
       case 'punplug': NL.setPlug(d.ports[+b.dataset.k].link, false); break;
       case 'pplug': NL.setPlug(d.ports[+b.dataset.k].link, true); break;
       case 'padmin': NL.setAdmin(d, +b.dataset.k, !d.ports[+b.dataset.k].admin); NL.log(d, 'info', `ポート ${d.ports[+b.dataset.k].name} を${d.ports[+b.dataset.k].admin ? '有効化' : '無効化'}`); break;
