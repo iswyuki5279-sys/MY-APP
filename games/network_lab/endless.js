@@ -73,6 +73,7 @@
     NL.places = pl.concat([Object.assign({}, NL._sc.PLACES.cloud, o.bench ? { h: BENCH.y + BENCH.h - NL._sc.PLACES.cloud.y } : {})]);
     NL.dists = dists;
     NL.compass = true;
+    NL.zoneLabel = `${L.name}の敷地（拠点LAN・プライベートアドレス）`;
   }
   // ラックの中の置き場所（2 列 × 4 段）と、場所の中の置き場所（c：中央／top・bot：2 台を上下に）
   const rk = (i) => [RACK_RECT.x + 92 + (i % 2) * 184, RACK_RECT.y + 70 + Math.floor(i / 2) * 106];
@@ -344,6 +345,7 @@
     const dists = {};
     FL.forEach((f, i) => { dists['rack|' + f.id] = f.d; FL.forEach((g, j) => { if (i < j) dists[f.id + '|' + g.id] = f.d + g.d; }); });
     NL.dists = dists; NL.compass = false;
+    NL.zoneLabel = '3 階建てのビル（拠点LAN・プライベートアドレス）';
     const cnt = (f) => Object.entries(f.cams.reduce((a, c) => (a[c.kind] = (a[c.kind] || 0) + 1, a), {})).map(([k, n]) => `${KIND_N[k]} ×${n}`).join('、');
     const kinds = [...new Set(all.map((c) => c.kind))];
     const nFiber = FL.filter((f) => f.fiber).length;
@@ -676,6 +678,7 @@
     const pl = SITES.map(([k, n], i) => ({ id: 'site' + k, name: `${n}（拠点 ${k}）`, x: 24, y: 56 + i * 229, w: 812, h: 218 }));
     NL.places = pl.concat([Object.assign({}, NL._sc.PLACES.cloud)]);
     NL.dists = {}; NL.compass = false; NL.cloudCams = true;
+    NL.zoneLabel = `${SITES.map((x) => x[1]).join('・')}（店ごとの拠点LAN・プライベートアドレス）`;
     const gw = NL.add('cloudgw', { name: 'クラウド側GW（ISP網）', x: 1000, y: 140, fixed: true, place: 'cloud', ifnames: SITES.map(([k]) => 'WAN-' + k).concat(['DC']), ifs: SITES.map((x, i) => ({ ip: `203.0.113.${i * 4 + 1}`, mask: '255.255.255.252' })).concat([{ ip: '198.51.100.1', mask: '255.255.255.0' }]) });
     const csw = NL.add('switch', { name: 'クラウド内スイッチ', x: 1060, y: 380, fixed: true, place: 'cloud', ports: 4 });
     NL.connect(gw, csw, 'dc', true, nS, null, { fixed: true });
@@ -809,6 +812,17 @@
 
 
   // ---------- 出題 ----------
+  // インベントリには、この問題で使わない部材も含めて全部材を入れる（Issue #5：分類はインベントリのタブで切り替える。SPEC §3.1）
+  // 設定済みで渡すもの（ルータ・SNTP サーバ）と通信事業者の設備（ONU）は、問題が用意したときだけ入れる
+  const FULL = { dev: 2, mod: 4, utp: 10, mmf: 2, smf: 2, coax: 3, dcw: 3 };
+  const NO_FILL = ['onu', 'router', 'sntp'];
+  function fillInv() {
+    Object.keys(NL.ITEMS).forEach((k) => {
+      const it = NL.ITEMS[k];
+      if (NO_FILL.includes(k) || NL.inv.some((e) => e.key === k)) return;
+      NL.inv.push({ key: k, item: k, n: FULL[k] || FULL[it.cat] || 2 });
+    });
+  }
   E.build = function (sc) {
     if (!E.seed) E.seed = E.newSeed();
     const R = rng32(E.seed);
@@ -823,6 +837,7 @@
       trouble: () => { const r = R(); return r < 0.5 || E.force ? buildTrouble(sc, R) : r < 0.75 ? buildCust(sc, R, 'route') : buildCloud(sc, R, 'trouble'); },
     };
     STAGE[E.type]();
+    fillInv();
     if (E.type === 'config' || (E.type === 'replace' && E.variant !== 'cloud') || (E.type === 'trouble' && E.variant === 'route')) sc.conditions.unshift(`場所の見出しの「方角・距離」は、${RACK_N()}から見た方角と、ケーブルを引く長さです（図は縮尺どおりではありません）。`);
     sc.conditions = (sc.conditions || []).concat([`問題番号 #${E.seed}（${TYPES[E.type]}）。「この問題を最初から」で同じ問題をやり直せます。`]);
   };

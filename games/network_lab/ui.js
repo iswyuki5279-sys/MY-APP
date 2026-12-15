@@ -185,7 +185,7 @@
   }
   function zonesSVG() {
     const X = NL.ZONE_X;
-    let s = `<g class="zones"><text class="zt" x="26" y="34">オンプレ（拠点LAN・プライベートアドレス）</text>
+    let s = `<g class="zones"><text class="zt" x="26" y="34">${esc(NL.zoneLabel || 'オンプレ（拠点LAN・プライベートアドレス）')}</text>
       <line class="zb" x1="${X + 4}" y1="20" x2="${X + 4}" y2="${H - 20}"/>
       <text class="zbt" transform="translate(${X - 2},${H / 2}) rotate(-90)">WAN 境界</text>${NL.compass ? `<g class="compass" transform="translate(${X - 30},30)"><path d="M0 -14 L7 6 L0 2 L-7 6 Z"/><text y="20" text-anchor="middle">北</text></g>` : ''}`;
     for (const p of NL.places) {
@@ -575,18 +575,32 @@
 
   // ---------- インベントリ（SPEC §3.1） ----------
   const CAT_N = { dev: '機器', mod: 'SFP', cable: 'ケーブル' };
+  const INV_TABS = [['cam', 'カメラ'], ['rec', '録画・アナログ'], ['net', 'ネットワーク機器'], ['cable', 'ケーブル'], ['mod', 'SFP モジュール']];
+  function invGroup(key) {
+    const it = NL.ITEMS[key];
+    if (it.cat !== 'dev') return it.cat;
+    if (['camera', 'ptz', 'acam'].includes(it.type)) return 'cam';
+    if (['nvr', 'dvr', 'encoder', 'psu'].includes(it.type)) return 'rec';
+    return 'net';
+  }
   function renderInv() {
     const box = $('#inv');
     if (!box) return;
     if (!NL.inv.length) { box.innerHTML = '<span class="dimt">このシナリオで取り出せる部材はありません</span>'; return; }
-    const html = NL.inv.map((e) => {
+    // 分類タブ（部材が多いときに切り替える。SPEC §3.1）
+    const grp = (e) => invGroup(e.item);
+    const has = INV_TABS.filter(([k]) => NL.inv.some((e) => grp(e) === k));
+    const tabs = has.length > 1 && NL.inv.length > 8;
+    if (!tabs || !has.some(([k]) => k === UI.invTab)) UI.invTab = tabs ? has[0][0] : null;
+    const tabH = tabs ? `<div class="invtabs" role="tablist">${has.map(([k, n]) => `<button role="tab" class="invtab${UI.invTab === k ? ' on' : ''}" data-invtab="${k}" aria-selected="${UI.invTab === k}">${n}<span>${NL.inv.filter((e) => grp(e) === k).length}</span></button>`).join('')}</div>` : '';
+    const html = tabH + '<div class="invcards">' + NL.inv.filter((e) => !UI.invTab || grp(e) === UI.invTab).map((e) => {
       const it = NL.ITEMS[e.item];
       const on = (UI.placing === e.key) || (UI.mode === 'wire' && UI.cable === e.key);
       const art = it.cat === 'dev' ? NLART.icon(e.item === 'poesw' ? 'poesw' : NLART.kindOf({ type: it.type, item: e.item }), 36)
         : it.cat === 'mod' ? `<svg viewBox="0 0 36 28" width="36" height="28"><rect x="4" y="8" width="28" height="12" rx="2" fill="#e9eef5" stroke="#7b8aa0"/><rect x="24" y="10" width="7" height="8" fill="${e.item === 'sfp-sx' ? '#e8710a' : '#c9a000'}"/></svg>`
           : `<svg viewBox="0 0 36 28" width="36" height="28"><path d="M4 20 C12 4 24 24 32 8" stroke="${e.item === 'utp' ? '#2f80d1' : e.item === 'mmf' ? '#e8710a' : '#c9a000'}" stroke-width="3.5" fill="none"/><rect x="1" y="17" width="7" height="6" fill="#7b8aa0"/><rect x="28" y="5" width="7" height="6" fill="#7b8aa0"/></svg>`;
       return `<div class="icw"><button class="icard c-${it.cat}${on ? ' on' : ''}${e.n <= 0 ? ' empty' : ''}" data-inv="${e.key}" title="${esc(it.label)}"><span class="iart">${art}</span><span class="ict">${CAT_N[it.cat]}</span><b>${esc(e.preset && e.preset.name ? e.preset.name : it.short)}</b><span class="icn">×${e.n}</span></button><button class="ispec" data-spec="${e.key}" title="${esc(it.label)} の仕様を見る" aria-label="仕様を見る">ⓘ</button></div>`;
-    }).join('');
+    }).join('') + '</div>';
     if (box.dataset.h !== html) { box.innerHTML = html; box.dataset.h = html; }
   }
   // インベントリはキャンバスの上に浮かべる。たたんで、キャンバスを広く見られる（SPEC §3.1）
@@ -717,6 +731,8 @@
   window.addEventListener('pointerup', endTouch, true);
   window.addEventListener('pointercancel', endTouch, true);
   $('#inv').addEventListener('click', (ev) => {
+    const tb = ev.target.closest('[data-invtab]');
+    if (tb) { UI.invTab = tb.dataset.invtab; renderInv(); return; }
     const sp = ev.target.closest('[data-spec]');
     if (sp) { specDialog(sp.dataset.spec); return; }
     const b = ev.target.closest('[data-inv]');
@@ -800,9 +816,9 @@
       <h2>${esc(sc.title)}</h2>
       ${sc.endless ? infHead() : ''}
       <section class="ssec sit"><h3>状況</h3><p>${rich(sc.situation)}</p></section>
-      ${sc.conditions && sc.conditions.length ? `<section class="ssec"><h3>条件</h3><ul class="conds">${sc.conditions.map((x) => `<li>${rich(x)}</li>`).join('')}</ul></section>` : ''}
       ${docs ? `<section class="ssec"><h3>手元の資料</h3>${docs}</section>` : ''}
       ${c.goals.length ? `<details class="ssec goalsd" ${sc.endless ? '' : 'open'}><summary><h3>完了条件 <span id="goalsN" class="gn"></span></h3><span class="dimt">${sc.endless ? '（タップで開く。まずは資料と現場から考えましょう）' : ''}</span></summary><p class="note">すべて満たすとクリアです。困ったら各目標の「ヒント」を押してください（使った数はクリア時に表示されます）。</p><div id="goals"></div></details><div id="clear"></div>` : ''}
+      ${sc.conditions && sc.conditions.length ? `<details class="ssec condd"><summary><h3>補足の条件 <span class="gn">${sc.conditions.length} 件</span></h3><span class="dimt">（作業の前提・表示の約束ごと。タップで開く）</span></summary><ul class="conds">${sc.conditions.map((x) => `<li>${rich(x)}</li>`).join('')}</ul></details>` : ''}
       <p class="note">画面の表示：「必要な情報だけ」では、この Step に関係する ${cats().map((k) => LAYER_T[k]).join('・')} の情報と、異常（電源なし・未接続など）を表示します。</p>
       <div class="btns"><button data-act="reset">${sc.endless ? 'この問題を最初から' : 'このシナリオを最初から'}</button>${sc.endless ? '<button class="pri" data-act="nextinf">🎲 次の問題</button>' : ''}</div>
       <details class="howto"><summary>操作のしかた・色の見かた</summary>
