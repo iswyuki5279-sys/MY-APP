@@ -205,8 +205,8 @@
   const SF = (n) => ({ name: n, kind: 'sfp' });
   NL.ITEMS = {
     laptop: { type: 'laptop', cat: 'dev', label: 'キッティング用ノートPC', short: 'ノートPC', power: 'battery', spec: 'RJ45×1 ／ バッテリー駆動 ／ 初期設定は DHCP' },
-    camera: { type: 'camera', cat: 'dev', label: '固定ネットワークカメラ', short: '固定カメラ', power: 'poe', pd: 'af', spec: 'RJ45×1 ／ PoE 受電専用 IEEE 802.3af（12.95 W 以下）' },
-    ptz: { type: 'ptz', cat: 'dev', label: 'PTZネットワークカメラ', short: 'PTZカメラ', power: 'poe', pd: 'at', spec: 'RJ45×1 ／ PoE 受電専用 IEEE 802.3at（25.5 W 以下）。旋回・ズームのモーターがあるため 802.3af では電力が足りない' },
+    camera: { type: 'camera', cat: 'dev', label: '固定ネットワークカメラ', short: '固定カメラ', power: 'poe', pd: 'af', br: 4, spec: '録画時の平均ビットレート 4 Mbps（例）／ RJ45×1 ／ PoE 受電専用 IEEE 802.3af（12.95 W 以下）' },
+    ptz: { type: 'ptz', cat: 'dev', label: 'PTZネットワークカメラ', short: 'PTZカメラ', power: 'poe', br: 6, pd: 'at', spec: '録画時の平均ビットレート 6 Mbps（例）／ RJ45×1 ／ PoE 受電専用 IEEE 802.3at（25.5 W 以下）。旋回・ズームのモーターがあるため 802.3af では電力が足りない' },
     controller: { type: 'controller', cat: 'dev', label: '制御コントローラ', short: 'コントローラ', power: 'ac', spec: 'RJ45×1 ／ AC 電源' },
     nvr4: { type: 'nvr', cat: 'dev', label: 'ネットワーク録画機 NVR-4（4ch・2 TB）', short: 'NVR-4', power: 'ac', ch: 4, tb: 2, price: 1, spec: 'RJ45×1 ／ AC 電源 ／ 録画できるカメラ 4 台まで ／ HDD 2 TB ／ カメラの映像を RTSP（TCP 554）で受け取る' },
     nvr8: { type: 'nvr', cat: 'dev', label: 'ネットワーク録画機 NVR-8（8ch・4 TB）', short: 'NVR-8', power: 'ac', ch: 8, tb: 4, price: 2, spec: 'RJ45×1 ／ AC 電源 ／ 録画できるカメラ 8 台まで ／ HDD 4 TB ／ カメラの映像を RTSP（TCP 554）で受け取る' },
@@ -582,6 +582,7 @@
       this.dhcpOpt = {}; this.dhcp = null; this.ll = { conflicts: 0, probe: 0, cand: 0 };
       this.stratum = o.stratum || 1; this.refId = o.refId || 'GPS';
       this.lastTest = null;
+      if (type === 'laptop' || type === 'pc') { if (this.cfg.tz == null) this.cfg.tz = 9; this.clockOff += (this.cfg.tz - 9) * 3600000; }
       if (type === 'nvr') { const it = NL.ITEMS[o.item] || NL.ITEMS.nvr8; this.ch = it.ch; this.tb = it.tb; this.cfg.cams = this.cfg.cams || ''; this.rec = {}; }
     }
     get up() { return this.portUp(0); }
@@ -616,6 +617,29 @@
       this.rec = rec;
       if (!left) { NL.fx(this, okN === list.length && list.length ? 'ok' : 'err', `録画 ${okN}/${list.length}`); S.ver++; }
       NL.log(this, 'info', `録画機：登録したカメラ ${list.length} 台へ RTSP（TCP 554）で接続を確認します`);
+    }
+    // 管理PC：タイムゾーンを変えると、画面に出る時刻（この機器の時計）がその分ずれる（SPEC §3.9）
+    setTz(h) { const old = this.cfg.tz == null ? 9 : this.cfg.tz; this.cfg.tz = h; this.clockOff += (h - old) * 3600000; NL.log(this, 'info', `タイムゾーンを UTC${h >= 0 ? '+' : '−'}${String(Math.abs(h)).padStart(2, '0')}:00 に変更しました（画面の時刻が ${h - old >= 0 ? '+' : '−'}${Math.abs(h - old)} 時間変わります）`); S.ver++; }
+    // カメラ・録画機：管理PCのブラウザから設定画面（HTTPS・TCP 443）を開き、管理PCの画面の時刻をそのまま書き込む（SPEC §3.9）
+    pcSync(pcIpS) {
+      const pc = S.devs.find((d) => (d.type === 'laptop' || d.type === 'pc') && d.ip && d.ip === ip2n(pcIpS));
+      if (!pc) { NL.log(this, 'err', `管理PC ${pcIpS || '（未入力）'} が見つかりません（IP アドレスを確かめてください）`); NL.fx(this, 'err', '時刻設定 ✕'); return; }
+      if (!this.ip) { NL.log(this, 'err', 'この機器に IP アドレスがないため、管理PCから設定画面を開けません'); NL.fx(this, 'err', '時刻設定 ✕'); return; }
+      const sp = eph();
+      const o = pc.op('tcp:' + sp, T.PING_TIMEOUT, {
+        ok: (ip) => {
+          if (ip.tcp.flags !== 'SYN/ACK') { NL.log(this, 'err', '設定画面（HTTPS・TCP 443）に接続できません（RST）'); NL.fx(this, 'err', '時刻設定 ✕'); return; }
+          const before = this.clock();
+          this.clockOff = pc.clockOff; this.synced = true; this.sntpLast = null; this.sntpErr = null; this.timeSrc = 'pc';
+          NL.log(this, 'ok', `管理PC（${pc.name}）の画面の時刻 ${NL.fmtTs(pc.clock())} を書き込みました（補正 ${NL.fmtSpan(this.clock() - before)}）`);
+          NL.fx(this, Math.abs(this.clockOff) <= 1000 ? 'ok' : 'warn', '時刻設定 ✓');
+          S.ver++;
+        },
+        fail: (m) => { NL.log(this, 'err', `管理PCから設定画面に接続できません: ${m}`); NL.fx(this, 'err', '時刻設定 ✕'); },
+        timeoutMsg: '応答なし（タイムアウト）',
+      });
+      NL.log(pc, 'info', `ブラウザで ${this.name}（${n2ip(this.ip)}）の設定画面を開きます（HTTPS・TCP 443）`);
+      pc.sendIp(this.ip, { proto: 'TCP', tcp: { sp, dp: 443, flags: 'SYN' } }, { onFail: (m) => o.fail(m) });
     }
     recOk(ipS, since) { const r = this.rec && this.rec[ipS]; return !!r && r.st === 'ok' && (since == null || r.at > since); }
     clock() { return NL.now() + this.clockOff; }
@@ -888,6 +912,7 @@
 
     // --- SNTP クライアント（RFC 4330） ---
     sntpTarget() {
+      if (this.cfg.tmode === 'pc') return 0; // 時刻を管理PCから合わせる設定のときは SNTP を使わない
       const s = String(this.cfg.sntp || '').trim();
       if (s) return ip2n(s) || 0;
       return this.dhcpOpt.sntp || 0;

@@ -29,7 +29,7 @@
 
   // ---------- 要件（お客様の要望）をつくる ----------
   // カメラの平均ビットレート（常時録画時）は説明用の例（SPEC §1.1）
-  const BR = { camera: 4, ptz: 6 };
+  const BR = { camera: NL.ITEMS.camera.br, ptz: NL.ITEMS.ptz.br };
   const NVRS = ['nvr4', 'nvr8', 'nvr8l', 'nvr16'];
   const tbNeed = (mbps, days) => (mbps * 1e6 / 8) * 86400 * days / 1e12;
   const fmtTB = (x) => (Math.ceil(x * 100) / 100).toFixed(2);
@@ -47,7 +47,11 @@
     const grow = o.grow != null ? o.grow : R() < 0.4 ? 2 : 0;
     const base = pick([11, 21, 101]);
     const http = R() < 0.5;
-    const req = { poleDist, list, days, grow, base, http };
+    // アドレスの割り当て（固定 IP／DHCP）と、時刻の合わせ方（SNTP サーバ／管理PC）。リプレイス・切り分けは固定 IP＋SNTP
+    const addr = o.addr || (R() < 0.4 ? 'dhcp' : 'static');
+    const time = o.time || (R() < 0.35 ? 'pc' : 'sntp');
+    const tzWrong = R() < 0.7;
+    const req = { poleDist, list, days, grow, base, http, addr, time, tzWrong };
     calcReq(req);
     return req;
   }
@@ -66,16 +70,22 @@
     rows.push(['録画', `全カメラを常時録画し、${req.days} 日間保存する`]);
     if (req.grow) rows.push(['増設の予定', `来年、固定カメラを ${req.grow} 台増やす。録画機はその分（台数・容量）も見込んでおく`]);
     rows.push(['予算', '録画機は、条件を満たす中でいちばん安い機種にする']);
-    rows.push(['時刻', '全カメラと録画機の時刻を、拠点の SNTP サーバ（192.168.10.5）に合わせる']);
+    if (req.addr === 'dhcp') rows.push(['アドレス', 'カメラのアドレスは、拠点ルータの DHCP サーバで自動で割り当てる（録画機は固定 IP）' + (req.time === 'sntp' ? '。SNTP サーバの IP も DHCP で配る' : '')]);
+    rows.push(['時刻', req.time === 'pc' ? 'この拠点には SNTP サーバがない。全カメラと録画機の時刻を、管理PC（192.168.10.50）の時刻に合わせる。管理PCは日本時間（UTC+09:00）にしておく' : '全カメラと録画機の時刻を、拠点の SNTP サーバ（192.168.10.5）に合わせる']);
     if (req.http) rows.push(['セキュリティ', 'カメラの設定画面は HTTPS（TCP 443）だけを使う。HTTP（TCP 80）は CLOSED にする']);
     return rows;
   }
-  const planRows = (req) => [['カメラ', `${camIp(req, 0)} から順に（どのカメラに何番を割り当ててもよい）・固定 IP`], ['録画機', '192.168.10.200（固定 IP）'], ['マスク', '255.255.255.0（/24）'], ['ゲートウェイ', '192.168.10.1'], ['SNTP サーバ', '192.168.10.5（設置済み）']];
+  const planRows = (req) => [
+    req.addr === 'dhcp' ? ['カメラ', 'DHCP で自動割り当て（拠点ルータ 192.168.10.1 の DHCP サーバ。ホスト番号 100〜199）'] : ['カメラ', `${camIp(req, 0)} から順に（どのカメラに何番を割り当ててもよい）・固定 IP`],
+    ['録画機', '192.168.10.200（固定 IP）'], ['マスク', '255.255.255.0（/24）'], ['ゲートウェイ', '192.168.10.1（拠点ルータ）'],
+    req.time === 'pc' ? ['管理PC', '192.168.10.50（固定 IP・設置済み）'] : ['SNTP サーバ', '192.168.10.5（設置済み）'],
+  ];
   const SPEC_DOC = { t: '機器の仕様（カタログ・例）', head: ['機器', '仕様'], rows: [
     ['固定カメラ', `録画時の平均ビットレート ${BR.camera} Mbps ／ PoE 802.3af`], ['PTZ カメラ', `録画時の平均ビットレート ${BR.ptz} Mbps ／ PoE 802.3at（PoE+）`],
     ...NVRS.map((k) => [NL.ITEMS[k].short, `${NL.ITEMS[k].ch} 台まで ／ HDD ${NL.ITEMS[k].tb} TB ／ 価格は ${['いちばん安い', '2 番目に安い', '3 番目に安い', 'いちばん高い'][NL.ITEMS[k].price - 1]}`]),
   ] };
-  const CALC_DOC = { t: '録画容量の計算', head: ['項目', '式'], rows: [['1 秒あたりのバイト数', 'ビットレート（bit/s）÷ 8'], ['必要な容量', '（全カメラのビットレートの合計 ÷ 8）× 86,400 秒 × 保存日数'], ['単位', '1 Mbps ＝ 1,000,000 bit/s ／ 1 TB ＝ 1,000,000,000,000 バイト（HDD の表記）']], note: 'ビットレートは画質・フレームレート・映りの動きで変わります。ここでは平均値の例で計算します。' };
+  const calcDoc = (req) => ({ t: '録画容量の計算', head: ['項目', '式・値'], rows: [
+    ['この問題のカメラ', req.list.map((c) => `${KIND_N[c.kind]} ${BR[c.kind]} Mbps`).join('、') + (req.grow ? `、増設予定の固定カメラ ${req.grow} 台 × ${BR.camera} Mbps` : '')],['1 秒あたりのバイト数', 'ビットレート（bit/s）÷ 8'], ['必要な容量', '（全カメラのビットレートの合計 ÷ 8）× 86,400 秒 × 保存日数'], ['単位', '1 Mbps ＝ 1,000,000 bit/s ／ 1 TB ＝ 1,000,000,000,000 バイト（HDD の表記）']], note: 'ビットレートは画質・フレームレート・映りの動きで変わります。ここでは平均値の例で計算します。カメラの仕様は、インベントリのカードの ⓘ でも見られます。' });
   function nvrAnswer(req) {
     const it = NL.ITEMS[req.nvr];
     return `合計 ${req.mbps} Mbps（${req.list.map((c) => BR[c.kind]).join('＋')}${req.grow ? `＋増設 ${req.grow}×${BR.camera}` : ''}）÷ 8 × 86,400 × ${req.days} 日 ＝ 約 ${fmtTB(req.tb)} TB、台数は ${req.ch} 台。両方を満たすいちばん安い機種は ${it.short}（${it.ch} 台・${it.tb} TB）です。`;
@@ -88,6 +98,12 @@
     return `駐車場ポールは ${req.poleDist} m。マルチモード光ファイバー（550 m）でも届かないので、SFP-LX とシングルモード光ファイバー（5 km まで）を使い、ポール側はメディアコンバータ（SFP-LX）でつなぎます。${pw}`;
   }
 
+  // 事務所ラックに最初から置いておく機器（SNTP サーバ／管理PC、DHCP のときは拠点ルータ）。sw を渡すとつなぐ
+  function preDevs(req, sw) {
+    if (req.time === 'pc') { const pc = mk('laptop', 700, 600, { name: '管理PC', cfg: { mode: 'static', ip: '192.168.10.50', mask: '255.255.255.0', gw: '192.168.10.1', sntp: '', tz: req.tzWrong ? 0 : 9 } }); if (sw) wire(pc, sw); }
+    else { const ntp = mk('sntp', 640, 650, { name: 'SNTPサーバ', stratum: 1, refId: 'GPS', cfg: st('192.168.10.5', '192.168.10.1') }); if (sw) wire(ntp, sw); }
+    if (req.addr === 'dhcp') { const rt = mk('router', 590, 120, ROUTER_PRESET({ dhcp: { on: false, ntp: '' } })); if (sw) wire(rt, sw); }
+  }
   // ---------- 拠点を組む（機器設定・リプレイスの開始状態）----------
   const POS = { entrance: [[110, 150], [240, 210]], panel: [[170, 370]], pole: [[110, 660]] };
   const camName = (c, i, req) => { const same = req.list.filter((x) => x.place === c.place); const k = same.indexOf(c); return `${c.kind === 'ptz' ? 'PTZカメラ' : 'カメラ'}（${PLACE_N[c.place]}${same.length > 1 ? k + 1 : ''}）`; };
@@ -97,8 +113,8 @@
     NL.dists = Object.assign({}, NL.dists, { 'rack|pole': req.poleDist });
     NL.places.forEach((p) => { if (p.id === 'pole') p.dist = req.poleDist; });
     const sw = o.oldSwitch ? mk('switch', 620, 430, { name: 'L2スイッチ（旧）' }) : mk('poesw', 620, 430, { name: 'PoEスイッチ1' });
-    const ntp = mk('sntp', 640, 650, { name: 'SNTPサーバ', stratum: 1, refId: 'GPS', cfg: st('192.168.10.5', '192.168.10.1') });
-    wire(ntp, sw);
+    preDevs(req, sw);
+    const ntp = nmd('SNTPサーバ');
     const nvrItem = o.nvrItem || req.nvr;
     const nvr = mk(nvrItem, 640, 250, { name: o.nvrName || '録画機', cfg: o.cfg ? st('192.168.10.200', '192.168.10.1', { sntp: '192.168.10.5', cams: req.list.map((c, i) => camIp(req, i)).join('\n') }) : { mode: 'dhcp', mask: '255.255.255.0', sntp: '' } });
     wire(nvr, sw);
@@ -132,8 +148,10 @@
     return here.length >= need.length && here.filter((d) => d.type === 'ptz').length >= nPtz;
   }
   const inPlan = (req, d) => { const n = d.ip, lo = ip2n(camIp(req, 0)); return d.src === 'static' && n >= lo && n < lo + 20; };
+  const inDhcp = (d) => d.src === 'dhcp' && d.ip >= ip2n('192.168.10.100') && d.ip <= ip2n('192.168.10.199');
   function addrOk(req) {
     const C = cams(); if (!C.length) return false;
+    if (req.addr === 'dhcp') return C.every((d) => inDhcp(d) && d.prefix === 24);
     const ips = C.map((d) => d.ip);
     return C.every((d) => inPlan(req, d) && d.prefix === 24 && cfgIs(d, 'gw', '192.168.10.1')) && new Set(ips).size === ips.length;
   }
@@ -144,22 +162,45 @@
   function addrHints(req) { return ['アドレス計画の表に、カメラと録画機の IP アドレス・マスク・ゲートウェイが決まっています。', '見る場所：各機器の「IPアドレス設定」。固定IP（Static）を選んで入力します。', `カメラは ${camIp(req, 0)}、${camIp(req, 1)}… と 1 台ずつ違う番号に、録画機は 192.168.10.200 に。マスクは 255.255.255.0、ゲートウェイは 192.168.10.1 にして「設定を適用」を押します。`]; }
   function recHints(req) { return ['録画機は、登録したカメラの IP アドレスへ RTSP（TCP 554）で接続して映像を受け取ります。', '見る場所：録画機の「録画（カメラの登録）」。カメラの IP を 1 行に 1 台ずつ書いて「登録を保存」。', `カメラの IP（${req.list.map((c, i) => camIp(req, i)).join('、')} など、実際に設定したもの）を全部登録し、「今すぐ接続を確認」ですべて「録画中」になれば完了です。`]; }
 
+  const rtr = () => S.devs.find((d) => d.type === 'router');
+  const mpc = () => nmd('管理PC');
+  // アドレスの目標（固定 IP／DHCP）
+  function addrGoal(req, nvrOk) {
+    if (req.addr === 'dhcp') return { t: 'アドレスを計画どおりに割り当てる', subs: [
+      ['拠点ルータの DHCP サーバが有効で、LAN（スイッチ）につながっている', () => !!rtr() && rtr().dhcp.on && rtr().portUp(0)],
+      ['全カメラが DHCP で 192.168.10.100〜199 のアドレスを受け取っている', () => addrOk(req)],
+      ['録画機が 192.168.10.200（固定 IP）', nvrOk],
+    ], hints: ['カメラは DHCP（自動）にしておき、ルータの DHCP サーバから受け取らせます。録画機は登録先として変わらない固定 IP にします。', '見る場所：拠点ルータの「DHCP サーバ（LAN 側）」と、各カメラの「IPアドレス設定」（自動（DHCP）になっているか）。', '拠点ルータを PoE スイッチにつなぎ、「DHCP サーバ機能を有効にする」にチェック。カメラは自動（DHCP）のまま（取れないときは「DHCP を今すぐ再取得」）。録画機は固定IP 192.168.10.200・マスク 255.255.255.0・GW 192.168.10.1。'] };
+    return { t: 'アドレス計画どおりに設定する', subs: [['全カメラが計画の範囲の固定 IP（重複なし・/24・GW 192.168.10.1）', () => addrOk(req)], ['録画機が 192.168.10.200（固定 IP）', nvrOk]], hints: addrHints(req) };
+  }
+  // 時刻の目標（SNTP サーバ／管理PC）
+  function timeGoal(req) {
+    if (req.time === 'pc') return { t: '全カメラと録画機の時刻を、管理PCに合わせる', subs: [
+      ['管理PCのタイムゾーンが日本時間（UTC+09:00）', () => !!mpc() && mpc().cfg.tz === 9],
+      ['全カメラと録画機の時刻が合っている（ずれ 1 秒以内）', () => allSynced()],
+    ], hints: ['SNTP サーバがないので、各機器の設定画面から管理PCの時刻を書き込みます。管理PCの画面の時刻が正しいかを先に確かめます。', '見る場所：管理PCの「タイムゾーン」と画面の時刻。カメラ・録画機の「時刻の合わせ方」。', `管理PCのタイムゾーンを (UTC+09:00) にします${req.tzWrong ? '（最初は (UTC+00:00) になっていて、9 時間ずれています）' : ''}。次に各カメラと録画機で「時刻の合わせ方」を「管理PCの時刻に合わせる」にし、管理PCの IP 192.168.10.50 を入れて「管理PCの時刻に合わせる」を押します。`] };
+    const subs = [['全カメラと録画機が同期済', () => allSynced()]];
+    if (req.addr === 'dhcp') subs.unshift(['拠点ルータの DHCP で、SNTP サーバ 192.168.10.5 を配っている', () => !!rtr() && ip2n(String(rtr().dhcp.ntp || '').trim()) === ip2n('192.168.10.5')]);
+    return { t: '全カメラと録画機の時刻を合わせる', subs, hints: req.addr === 'dhcp' ? ['DHCP で受け取る機器には、SNTP サーバの IP も DHCP で配れます（オプション 42）。', '見る場所：拠点ルータの DHCP サーバの「NTPサーバ（オプション42）」。録画機（固定 IP）は自分で設定します。', '拠点ルータの「NTPサーバ（オプション42）」を 192.168.10.5 に。カメラは「DHCP を今すぐ再取得」で受け取り直します。録画機は SNTP サーバを 192.168.10.5 にして「設定を適用」。'] : HINT_TIME };
+  }
+  const recHintsFor = (req) => (req.addr === 'dhcp' ? ['録画機は、登録したカメラの IP アドレスへ RTSP（TCP 554）で接続します。DHCP のカメラは、受け取ったアドレスを確かめてから登録します。', '見る場所：各カメラの「状態」に出ているアドレス（DHCP で受け取ったもの）と、録画機の「録画（カメラの登録）」。', 'カメラが受け取ったアドレス（192.168.10.100 から順に割り当てられます）を録画機に 1 行ずつ登録し、「今すぐ接続を確認」ですべて「録画中」にします。実際の現場では、DHCP の予約（MAC アドレスごとに同じ IP を割り当てる）を使って、アドレスが変わらないようにすることが多いです。'] : recHints(req));
+
   // ---------- 新規構築（設計・配線・機器選定・設定）----------
   function buildDesign(sc, R) {
     const req = genReq(R); E.req = req;
     site(['entrance', 'panel', 'pole', 'rack']);
     NL.dists = Object.assign({}, NL.dists, { 'rack|pole': req.poleDist });
     NL.places.forEach((p) => { if (p.id === 'pole') p.dist = req.poleDist; });
-    mk('sntp', 640, 650, { name: 'SNTPサーバ', stratum: 1, refId: 'GPS', cfg: st('192.168.10.5', '192.168.10.1') });
+    preDevs(req, null);
     const nC = req.list.filter((c) => c.kind === 'camera').length, nZ = req.list.length - nC;
     inv([{ item: 'camera', n: nC }].concat(nZ ? [{ item: 'ptz', n: nZ }] : []).concat([
       { item: 'nvr4', n: 1 }, { item: 'nvr8', n: 1 }, { item: 'nvr8l', n: 1 }, { item: 'nvr16', n: 1 },
       { item: 'switch', n: 1 }, { item: 'poesw', n: 1 }, { item: 'injector', n: 2 }, { item: 'mc', n: 1 },
       { item: 'sfp-sx', n: 2 }, { item: 'sfp-lx', n: 2 }, { item: 'utp', n: req.list.length + 4 }, { item: 'mmf', n: 1 }, { item: 'smf', n: 1 },
     ]));
-    sc.situation = `お客様の拠点に、防犯カメラと[[nvr|録画機]]を新しく入れます。要件書（手元の資料）を満たすように、機器を選んで設置・配線し、設定までを仕上げます。SNTP サーバは事務所ラックに設置済みです（まだどこにもつないでいません）。`;
+    sc.situation = `お客様の拠点に、防犯カメラと[[nvr|録画機]]を新しく入れます。要件書（手元の資料）を満たすように、機器を選んで設置・配線し、設定までを仕上げます。事務所ラックには ${[req.time === 'sntp' ? 'SNTP サーバ' : '管理PC', req.addr === 'dhcp' ? '拠点ルータ' : ''].filter(Boolean).join('と')}が設置済みです（まだどこにもつないでいません）。`;
     sc.conditions = ['機器はインベントリから選んで使います。使わない機器があってもかまいません。', '録画機・スイッチは事務所ラックに置きます。', '距離と給電（PoE の規格）に注意して、ケーブルと機器を選びます。'];
-    sc.docs = [{ t: '要件書（お客様の要望）', head: ['項目', '内容'], rows: reqRows(req) }, { t: 'アドレス計画', head: ['機器', '設定'], rows: planRows(req) }, SPEC_DOC, CALC_DOC];
+    sc.docs = [{ t: '要件書（お客様の要望）', head: ['項目', '内容'], rows: reqRows(req) }, { t: 'アドレス計画', head: ['機器', '設定'], rows: planRows(req) }, SPEC_DOC, calcDoc(req)];
     const places = ['entrance', 'panel', 'pole'].filter((p) => req.list.some((c) => c.place === p));
     const G = [
       { t: 'カメラを要件どおりに設置して、電源を入れる', subs: places.map((p) => { const L = req.list.filter((c) => c.place === p); return [`${PLACE_N[p]}に${L.map((c) => KIND_N[c.kind]).join('・')} ${L.length} 台があり、電源が入ってリンクアップしている`, () => placedOk(req, p)]; }), hints: ['カメラは PoE で電源を受け取ります。PoE で給電できる機器と、距離ごとに使えるケーブルを確かめます。', '見る場所：インベントリの仕様（PoE の規格・最大距離）と、設置場所の横の「事務所ラックから n m」。', poleAnswer(req) + ' 入口・制御盤は 100 m 以内なので、LAN ケーブルで PoE スイッチ（事務所ラック）につなぎます。'] },
@@ -167,8 +208,8 @@
         ['要件（台数・保存日数・予算）に合う録画機が事務所ラックにある', () => nvrs().some((d) => d.item === req.nvr && placeId(d) === 'rack')],
         ['録画機が全カメラに接続して録画できている（[[rtsp|RTSP]]）', () => recAllOk(nvrs().find((d) => d.item === req.nvr))],
       ], hints: ['録画機は「何台まで録画できるか」と「HDD の容量」で選びます。増設の予定も見込みます。', '見る場所：要件書の台数・保存日数、機器の仕様のビットレート、録画容量の計算式。', nvrAnswer(req) + ' 録画機を事務所ラックに置いて PoE スイッチにつなぎ、IP を 192.168.10.200 にして全カメラを登録します。'] },
-      { t: 'アドレス計画どおりに設定する', subs: [['全カメラが計画の範囲の固定 IP（重複なし・/24・GW 192.168.10.1）', () => addrOk(req)], ['録画機が 192.168.10.200（固定 IP）', () => nvrs().some((d) => d.item === req.nvr && d.src === 'static' && d.ip === ip2n('192.168.10.200'))]], hints: addrHints(req) },
-      { t: '全カメラと録画機の時刻を合わせる', subs: [['全カメラと録画機が同期済', () => allSynced()]], hints: ['SNTP サーバを PoE スイッチにつなぎ、各機器の SNTP サーバを設定します。', HINT_TIME[1], HINT_TIME[2]] },
+      addrGoal(req, () => nvrs().some((d) => d.item === req.nvr && d.src === 'static' && d.ip === ip2n('192.168.10.200'))),
+      timeGoal(req),
     ];
     if (req.http) G.push({ t: 'セキュリティ要件', subs: [['全カメラの HTTP（TCP 80）が CLOSED', () => cams().length > 0 && httpClosed()]], hints: ['使わない待ち受けポートは閉じておきます。', '見る場所：カメラの「ポート番号（待ち受け状態）」。', '各カメラの HTTP（TCP 80）を CLOSED にします。HTTPS（TCP 443）と RTSP（TCP 554）は OPEN のままにします。'] });
     E.goalsList = G;
@@ -179,13 +220,13 @@
     const req = genReq(R); E.req = req;
     buildSite(req, { cfg: false });
     inv([{ item: 'utp', n: 2 }]);
-    sc.situation = `機器の設置と配線は終わっています。カメラと録画機は工場出荷時のまま（DHCP。この拠点には DHCP サーバがないので 169.254 になります）です。要件書とアドレス計画のとおりに設定します。`;
+    sc.situation = `機器の設置と配線は終わっています。カメラと録画機は工場出荷時のまま（DHCP。${req.addr === 'dhcp' ? '拠点ルータの DHCP サーバはまだ無効なので、169.254 になっています' : 'この拠点には DHCP サーバがないので 169.254 になります'}）です。要件書とアドレス計画のとおりに設定します。`;
     sc.conditions = ['配線は変えずに、設定だけで仕上げます。', '録画機は要件に合う機種が設置済みです。'];
     sc.docs = [{ t: '要件書（お客様の要望）', head: ['項目', '内容'], rows: reqRows(req) }, { t: 'アドレス計画', head: ['機器', '設定'], rows: planRows(req) }];
     const G = [
-      { t: 'アドレス計画どおりに設定する', subs: [['全カメラが計画の範囲の固定 IP（重複なし・/24・GW 192.168.10.1）', () => addrOk(req)], ['録画機が 192.168.10.200（固定 IP）', () => nvrs().some((d) => d.src === 'static' && d.ip === ip2n('192.168.10.200'))]], hints: addrHints(req) },
-      { t: '全カメラを録画する', subs: [['録画機が全カメラに接続して録画できている（RTSP）', () => recAllOk(nvrs()[0])]], hints: recHints(req) },
-      { t: '全カメラと録画機の時刻を合わせる', subs: [['全カメラと録画機が同期済', () => allSynced()]], hints: HINT_TIME },
+      addrGoal(req, () => nvrs().some((d) => d.src === 'static' && d.ip === ip2n('192.168.10.200'))),
+      { t: '全カメラを録画する', subs: [['録画機が全カメラに接続して録画できている（RTSP）', () => recAllOk(nvrs()[0])]], hints: recHintsFor(req) },
+      timeGoal(req),
     ];
     if (req.http) G.push({ t: 'セキュリティ要件', subs: [['全カメラの HTTP（TCP 80）が CLOSED', () => httpClosed()]], hints: ['使わない待ち受けポートは閉じておきます。', '見る場所：カメラの「ポート番号（待ち受け状態）」。', '各カメラの HTTP（TCP 80）を CLOSED にします。HTTPS（TCP 443）と RTSP（TCP 554）は OPEN のままにします。'] });
     E.goalsList = G;
@@ -218,7 +259,7 @@
     const v = ['cam', 'nvr', 'poe'][Math.floor(R() * 3)];
     E.variant = v;
     if (v === 'poe') return buildMigrate(sc, R);
-    const req = genReq(R, v === 'nvr' ? { days: 7, grow: 0 } : {});
+    const req = genReq(R, Object.assign({ addr: 'static', time: 'sntp' }, v === 'nvr' ? { days: 7, grow: 0 } : {}));
     if (v === 'nvr') { // 今の録画機は NVR-4 で足りている → 保存日数を延ばしたい・増設したいという要望で入れ替える
       req.nvr = 'nvr4'; const old = { days: req.days };
       let tries = 0;
@@ -231,7 +272,7 @@
       const T = startTrack('録画機（旧）', (d) => d.type === 'nvr' && d.name !== '録画機（旧）', (d) => d.cfg.mode === 'static' && cfgIs(d, 'ip', '192.168.10.200') && cfgIs(d, 'sntp', '192.168.10.5') && camList.every((x) => d.recList().includes(x)), null);
       sc.situation = `今の録画機（NVR-4）は ${old.days} 日分を保存しています。お客様から「保存を ${req.days} 日に延ばしたい」${req.grow ? `「来年カメラを ${req.grow} 台増やす」` : ''}という要望がありました。要件に合う録画機に入れ替えます。録画機の IP アドレス・SNTP・登録しているカメラは、今と同じにします。`;
       sc.conditions = ['入れ替えのあいだも、できるだけ録画を止めないようにします。', 'カメラ・スイッチの設定は変えません。'];
-      sc.docs = [{ t: '要件書（新しい要望）', head: ['項目', '内容'], rows: reqRows(req).filter((r) => !/^時刻|^セキュリティ/.test(r[0])) }, { t: '今の録画機の設定', head: ['項目', '設定'], rows: [['機種', 'NVR-4（4 台まで・HDD 2 TB）'], ['IP アドレス', '192.168.10.200/24 ・GW 192.168.10.1'], ['SNTP サーバ', '192.168.10.5'], ['登録しているカメラ', camList.join('、')]] }, SPEC_DOC, CALC_DOC];
+      sc.docs = [{ t: '要件書（新しい要望）', head: ['項目', '内容'], rows: reqRows(req).filter((r) => !/^時刻|^セキュリティ/.test(r[0])) }, { t: '今の録画機の設定', head: ['項目', '設定'], rows: [['機種', 'NVR-4（4 台まで・HDD 2 TB）'], ['IP アドレス', '192.168.10.200/24 ・GW 192.168.10.1'], ['SNTP サーバ', '192.168.10.5'], ['登録しているカメラ', camList.join('、')]] }, SPEC_DOC, calcDoc(req)];
       const isNew = T.isNew;
       E.goalsList = [
         { t: '要件に合う録画機に入れ替える', subs: [
@@ -269,7 +310,7 @@
   }
   // 旧構成（PoE 非対応の L2 スイッチ＋カメラごとのインジェクタ）を、PoE スイッチ 1 台にまとめる
   function buildMigrate(sc, R) {
-    const req = genReq(R, { poleDist: 80, noPtz: true });
+    const req = genReq(R, { poleDist: 80, noPtz: true, addr: 'static', time: 'sntp' });
     E.req = req;
     buildSite(req, { cfg: true, oldSwitch: true });
     inv([{ item: 'poesw', n: 1 }, { item: 'utp', n: req.list.length + 3 }]);

@@ -4,7 +4,8 @@
  * 記録は学習記録とは別のキー netlab.review.v1 に保存し、レポート画面で集計・書き出しする。 */
 (function () {
   const KEY = 'netlab.review.v1';
-  const VER = 'v6.0';
+  // 教材の版は、index.html の読み込みの版番号（?v=…）から取る（書き換え忘れを防ぐ）
+  const VER = (() => { try { const m = /[?&]v=([\d.]+)/.exec((document.querySelector('script[src*="review.js"]') || {}).src || ''); return m ? 'v' + m[1] : 'v?'; } catch (e) { return 'v?'; } })();
   const REPO = 'iswyuki5279-sys/MY-APP';
   const LABEL = 'network-lab-review';
   const ARCH_KEY = 'netlab.review.arch.v1';

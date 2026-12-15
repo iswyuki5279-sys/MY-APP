@@ -270,7 +270,8 @@
     if (!pl || pl.cloud) { toast('クラウド側には置けません'); d.x = drag.ox0; d.y = drag.oy0; }
     NL.refreshLinks();
     for (const p of d.ports) if (p.link && NL.linkCheck(p.link)) { NL.log(d, 'err', `移動により配線が成り立たなくなりました: ${NL.linkCheck(p.link)}`); toast(NL.linkCheck(p.link)); }
-    if (UI.sel !== d) select(d, true);
+    // 動かしただけのときは、右側のタブを切り替えない（SPEC §3.4）。選択だけ移す
+    if (UI.sel !== d) { UI.sel = d; UI.selLink = null; paneDev(); }
     UI.dirty = true;
     HIST.dragging = false; endAction();
   }
@@ -580,7 +581,7 @@
       const art = it.cat === 'dev' ? NLART.icon(e.item === 'poesw' ? 'poesw' : NLART.kindOf({ type: it.type, item: e.item }), 36)
         : it.cat === 'mod' ? `<svg viewBox="0 0 36 28" width="36" height="28"><rect x="4" y="8" width="28" height="12" rx="2" fill="#e9eef5" stroke="#7b8aa0"/><rect x="24" y="10" width="7" height="8" fill="${e.item === 'sfp-sx' ? '#e8710a' : '#c9a000'}"/></svg>`
           : `<svg viewBox="0 0 36 28" width="36" height="28"><path d="M4 20 C12 4 24 24 32 8" stroke="${e.item === 'utp' ? '#2f80d1' : e.item === 'mmf' ? '#e8710a' : '#c9a000'}" stroke-width="3.5" fill="none"/><rect x="1" y="17" width="7" height="6" fill="#7b8aa0"/><rect x="28" y="5" width="7" height="6" fill="#7b8aa0"/></svg>`;
-      return `<button class="icard c-${it.cat}${on ? ' on' : ''}${e.n <= 0 ? ' empty' : ''}" data-inv="${e.key}" title="${esc(it.label)}"><span class="iart">${art}</span><span class="ict">${CAT_N[it.cat]}</span><b>${esc(e.preset && e.preset.name ? e.preset.name : it.short)}</b><span class="icn">×${e.n}</span></button>`;
+      return `<div class="icw"><button class="icard c-${it.cat}${on ? ' on' : ''}${e.n <= 0 ? ' empty' : ''}" data-inv="${e.key}" title="${esc(it.label)}"><span class="iart">${art}</span><span class="ict">${CAT_N[it.cat]}</span><b>${esc(e.preset && e.preset.name ? e.preset.name : it.short)}</b><span class="icn">×${e.n}</span></button><button class="ispec" data-spec="${e.key}" title="${esc(it.label)} の仕様を見る" aria-label="仕様を見る">ⓘ</button></div>`;
     }).join('');
     if (box.dataset.h !== html) { box.innerHTML = html; box.dataset.h = html; }
   }
@@ -621,6 +622,8 @@
   UI.fitCanvas = fitCanvas;
   window.addEventListener('resize', () => fitCanvas(true));
   $('#inv').addEventListener('click', (ev) => {
+    const sp = ev.target.closest('[data-spec]');
+    if (sp) { specDialog(sp.dataset.spec); return; }
     const b = ev.target.closest('[data-inv]');
     if (!b) return;
     const e = NL.invGet(b.dataset.inv);
@@ -632,13 +635,30 @@
     else toast('SFPモジュールは、スイッチやメディアコンバータを選び、「物理ポート（L1）」欄の SFP スロットに挿します');
   });
 
+  // インベントリの部材の仕様を、取り出さずに見る（SPEC §3.1）
+  function specDialog(key) {
+    const e = NL.invGet(key); if (!e) return;
+    const it = NL.ITEMS[e.item];
+    const rows = [['種類', CAT_N[it.cat]], ['在庫', `${e.n}`]];
+    if (it.cat === 'dev') rows.push(['電源', it.power === 'poe' ? `PoE 受電（IEEE 802.3${it.pd || 'af'}）` : it.power === 'battery' ? 'バッテリー' : 'AC 電源']);
+    if (it.br) rows.push(['録画時の平均ビットレート（例）', `${it.br} Mbps`]);
+    if (it.ch) rows.push(['録画できるカメラ', `${it.ch} 台まで`], ['HDD', `${it.tb} TB（1 TB＝10¹² バイト）`], ['価格', ['いちばん安い', '2 番目に安い', '3 番目に安い', 'いちばん高い'][it.price - 1] || '—']);
+    if (NL.CABLE[e.item]) rows.push(['最大距離', `${NL.CABLE[e.item].max} m`]);
+    let dlg = $('#specDlg');
+    if (!dlg) { dlg = document.createElement('div'); dlg.id = 'specDlg'; dlg.className = 'mdlg'; dlg.setAttribute('role', 'dialog'); document.body.appendChild(dlg); }
+    dlg.innerHTML = `<div class="box"><h3>${esc(it.label)}</h3><p>${esc(it.spec)}</p><table class="tbl">${rows.map(([k, v]) => `<tr><th>${esc(k)}</th><td>${esc(v)}</td></tr>`).join('')}</table>${e.note ? `<p class="warn">${esc(e.note)}</p>` : ''}<div class="btns"><button class="pri" data-d="close">閉じる</button></div></div>`;
+    dlg.hidden = false;
+    dlg.onclick = (ev) => { if (ev.target === dlg || ev.target.closest('[data-d=close]')) dlg.hidden = true; };
+  }
+  UI.specDialog = specDialog;
+
   // ---------- 再生制御・シナリオ ----------
   const scn = $('#scn');
   scn.innerHTML = NL.SCENARIOS.map((s) => `<option value="${s.id}">${esc(s.title.split('：')[0])}：${esc(s.title.split('：')[1] || '')}</option>`).join('');
   function load(id) {
     NL.loadScenario(id);
     UI.sel = null; UI.selLink = null; UI.pkt = null; UI.pktMeta = null; UI.lastLog = 0; UI.wireFrom = null; UI.placing = null; UI.mode = 'select';
-    $('#invInfo').textContent = 'カードを押して取り出す（仕様も表示されます）';
+    $('#invInfo').textContent = 'カードを押して取り出す（ⓘ で仕様を見る）';
     setMode('select');
     histReset();
     $('#logList').innerHTML = '';
@@ -810,6 +830,7 @@
   function portsSection() {
     return '<section><h4>物理ポート（L1）</h4><div data-dyn="ports"></div></section>';
   }
+  const TZS = [[9, '(UTC+09:00) 大阪、札幌、東京'], [0, '(UTC+00:00) 協定世界時'], [-8, '(UTC-08:00) 太平洋標準時（米国・カナダ）'], [8, '(UTC+08:00) 北京、香港、シンガポール']];
   function hostPane(d) {
     const c = d.cfg;
     const svcRows = Object.keys(d.svc).map((k) => `<tr><td>${esc(NL.SVC_NAMES[k] || k)}</td><td class="mono">${k === 'icmp' ? 'ICMP' : k.toUpperCase().replace('/', ' ')}</td><td><select data-svc="${k}">${Object.entries(SVC_STATE).map(([v, t]) => `<option value="${v}" ${d.svc[k] === v ? 'selected' : ''}>${t}</option>`).join('')}</select></td></tr>`).join('');
@@ -827,7 +848,14 @@
     </section>
     <section><h4>内部時計と SNTP（UDP 123）</h4>
       <div data-dyn="clock"></div>
-      ${d.type === 'sntp' ? `<p class="note">この機器は SNTP サーバです（Stratum ${d.stratum}・参照 ${esc(d.refId)}）。UDP 123 が OPEN のとき要求に応答します。</p>` : `
+      ${d.type === 'laptop' || d.type === 'pc' ? `<label class="one">タイムゾーン<select data-tz="1">${TZS.map(([h, n]) => `<option value="${h}" ${(c.tz == null ? 9 : c.tz) === h ? 'selected' : ''}>${esc(n)}</option>`).join('')}</select></label>
+      <p class="note">画面の時刻は、タイムゾーンで変わります。日本の現場では (UTC+09:00) にします。カメラ・録画機の「管理PCの時刻に合わせる」は、この画面の時刻を書き込みます。</p>` : ''}
+      ${d.type === 'sntp' ? `<p class="note">この機器は SNTP サーバです（Stratum ${d.stratum}・参照 ${esc(d.refId)}）。UDP 123 が OPEN のとき要求に応答します。</p>` : ['camera', 'ptz', 'nvr'].includes(d.type) && c.tmode === 'pc' ? `
+      <label class="one">時刻の合わせ方<select data-tmode="1"><option value="sntp">SNTP サーバから（自動）</option><option value="pc" selected>管理PCの時刻に合わせる（手動）</option></select></label>
+      <label class="one">管理PCの IP<input data-c="tpc" value="${esc(c.tpc || '')}" placeholder="x.x.x.x" inputmode="decimal"></label>
+      <div class="btns"><button class="pri" data-act="pcsync">管理PCの時刻に合わせる</button><button data-act="skew">時計をずらす</button></div>
+      <p class="note">管理PCのブラウザでこの機器の設定画面（HTTPS・TCP 443）を開き、管理PCの画面の時刻を書き込みます。SNTP と違い、その後は自動で合わせ直しません。</p>` : `
+      ${['camera', 'ptz', 'nvr'].includes(d.type) ? '<label class="one">時刻の合わせ方<select data-tmode="1"><option value="sntp" selected>SNTP サーバから（自動）</option><option value="pc">管理PCの時刻に合わせる（手動）</option></select></label>' : ''}
       <label class="one">SNTPサーバ<input data-c="sntp" value="${esc(c.sntp)}" placeholder="x.x.x.x" inputmode="decimal"></label>
       <div class="btns"><button class="pri" data-act="sync">今すぐ同期</button><button data-act="skew">時計をずらす</button></div>`}
       <div data-dyn="sntp"></div>
@@ -982,6 +1010,13 @@
       setDyn('ports', ''); updDyn(); renderInv(); UI.dirty = true;
       return;
     }
+    if (t.dataset.tz) { d.setTz(+t.value); paneDev(); UI.dirty = true; return; }
+    if (t.dataset.tmode) {
+      d.cfg.tmode = t.value === 'pc' ? 'pc' : '';
+      NL.log(d, 'info', `時刻の合わせ方を「${t.value === 'pc' ? '管理PCの時刻に合わせる' : 'SNTP サーバから'}」にしました`);
+      if (d.ip) d.services();
+      paneDev(); UI.dirty = true; return;
+    }
     if (t.dataset.svc) {
       d.svc[t.dataset.svc] = t.value;
       NL.log(d, t.value === 'open' ? 'ok' : 'warn', `${NL.SVC_NAMES[t.dataset.svc] || t.dataset.svc} を ${SVC_STATE[t.value]} に変更`);
@@ -1008,8 +1043,8 @@
     if (!b || b.tagName === 'SELECT' || b.type === 'checkbox') return;
     const a = b.dataset.act, d = UI.sel, l = UI.selLink;
     // 元に戻せる操作として記録する（Ping・ポート疎通・定期通信の送信は、構成も時計も変えないので記録しない）
-    const ACT_LABEL = { recset: '録画するカメラの登録', unplug: 'ケーブルを抜く', plug: 'ケーブルを挿す', ldel: 'ケーブルを取り外す', devdel: '機器を取り外す', apply: 'IP アドレスの設定', renew: 'DHCP の再取得', sync: '今すぐ同期', skew: '時計をずらす', punplug: 'ケーブルを抜く', pplug: 'ケーブルを挿す', padmin: 'ポートの有効／無効', ifapply: 'インターフェースの設定', radd: '経路の追加', rdel: '経路の削除', fwadd: 'ファイアウォールのルール追加', fwdel: 'ファイアウォールのルール削除', mtclear: 'MAC アドレステーブルのクリア' };
-    if (ACT_LABEL[a]) beginAction((d && !l ? d.name + '：' : '') + ACT_LABEL[a], { force: ['renew', 'sync', 'skew', 'mtclear'].includes(a) });
+    const ACT_LABEL = { pcsync: '管理PCの時刻に合わせる', recset: '録画するカメラの登録', unplug: 'ケーブルを抜く', plug: 'ケーブルを挿す', ldel: 'ケーブルを取り外す', devdel: '機器を取り外す', apply: 'IP アドレスの設定', renew: 'DHCP の再取得', sync: '今すぐ同期', skew: '時計をずらす', punplug: 'ケーブルを抜く', pplug: 'ケーブルを挿す', padmin: 'ポートの有効／無効', ifapply: 'インターフェースの設定', radd: '経路の追加', rdel: '経路の削除', fwadd: 'ファイアウォールのルール追加', fwdel: 'ファイアウォールのルール削除', mtclear: 'MAC アドレステーブルのクリア' };
+    if (ACT_LABEL[a]) beginAction((d && !l ? d.name + '：' : '') + ACT_LABEL[a], { force: ['renew', 'sync', 'skew', 'mtclear', 'pcsync'].includes(a) });
     if (l) {
       if (a === 'unplug') NL.setPlug(l, false);
       if (a === 'plug') NL.setPlug(l, true);
@@ -1041,6 +1076,7 @@
         paneDev(); break;
       }
       case 'reccheck': watchTest(d, 0, /録画/); d.recCheck(); break;
+      case 'pcsync': d.cfg.tpc = ipOnly(val('[data-c=tpc]')); watchTest(d, NL.u.ip2n(d.cfg.tpc), /時刻設定/); d.pcSync(d.cfg.tpc); break;
       case 'status': d.cfg.mgmt = ipOnly(val('[data-c=mgmt]')); watchTest(d, NL.u.ip2n(d.cfg.mgmt), /管理通信|送信不可/); d.statusSend(); break;
       case 'ping': UI.lastDst = ipOnly(val('#tDst')); watchTest(d, NL.u.ip2n(UI.lastDst), /^Ping |送信不可/); d.ping(UI.lastDst); break;
       case 'port': UI.lastDst = ipOnly(val('#tDst')); UI.lastPort = val('#tPort'); watchTest(d, NL.u.ip2n(UI.lastDst), / (OPEN|NG)$|送信不可/); d.portTest(val('#tProto'), UI.lastPort, UI.lastDst); break;
