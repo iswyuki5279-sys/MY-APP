@@ -356,6 +356,8 @@
     $('#toolHint').textContent = t;
     $('#toolHint').classList.toggle('act', act);
     $('#toolCancel').hidden = !act;
+    // 設置中・配線中は、浮かべたインベントリを 1 行に縮めて、キャンバスをタップしやすくする
+    const iw = $('#invWrap'); if (iw) iw.classList.toggle('busy', act);
   }
   function setPlacing(key) { UI.placing = key; UI.mode = key ? 'place' : 'select'; UI.wireFrom = null; hint(); renderInv(); UI.dirty = true; }
   $('#toolCancel').addEventListener('click', () => setMode('select'));
@@ -480,6 +482,42 @@
     }).join('');
     if (box.dataset.h !== html) { box.innerHTML = html; box.dataset.h = html; }
   }
+  // インベントリはキャンバスの上に浮かべる。たたんで、キャンバスを広く見られる（SPEC §3.1）
+  const invWrap = $('#invWrap');
+  function setInvFold(f) {
+    invWrap.classList.toggle('fold', f);
+    $('#invToggle').setAttribute('aria-expanded', String(!f));
+    try { localStorage.setItem('netlab.invfold', f ? '1' : ''); } catch (e) { /* 無視 */ }
+  }
+  try { if (localStorage.getItem('netlab.invfold')) setInvFold(true); } catch (e) { /* 無視 */ }
+  $('#invToggle').addEventListener('click', () => { setInvFold(!invWrap.classList.contains('fold')); fitCanvas(true); });
+  // 浮かべたインベントリの高さの分だけ、キャンバスの上に空きを作る（機器がインベントリの下に隠れないように）
+  let fitKey = '', invH = 0;
+  function fitCanvas(force) {
+    const box = $('#canvasBox');
+    if (!box || !box.offsetParent) return; // 表示されていないときは測れない
+    const busy = invWrap.classList.contains('busy');
+    if (!busy || !invH) invH = invWrap.offsetHeight + 10; // 設置中（1 行に縮めている間）は、縮める前の高さを使う
+    const mobile = matchMedia('(max-width: 900px)').matches;
+    const key = [invH, mobile, box.clientWidth, box.clientHeight, svg.clientWidth].join('|');
+    if (!force && key === fitKey) return;
+    fitKey = key;
+    let B;
+    if (mobile) {
+      const k = svg.clientWidth / W;
+      B = Math.ceil(invH / k);
+      svg.style.height = Math.round(k * (H + B)) + 'px';
+      svg.setAttribute('viewBox', `0 ${-B} ${W} ${H + B}`);
+    } else {
+      svg.style.height = '';
+      B = Math.ceil(invH / Math.max(0.3, Math.min(box.clientWidth / W, box.clientHeight / H)));
+      svg.setAttribute('viewBox', `0 ${-B} ${W} ${H + B}`);
+      const m = svg.getScreenCTM();
+      if (m) { const py = m.f - box.getBoundingClientRect().top; if (py < invH) { B += Math.ceil((invH - py) / m.d); svg.setAttribute('viewBox', `0 ${-B} ${W} ${H + B}`); } }
+    }
+  }
+  UI.fitCanvas = fitCanvas;
+  window.addEventListener('resize', () => fitCanvas(true));
   $('#inv').addEventListener('click', (ev) => {
     const b = ev.target.closest('[data-inv]');
     if (!b) return;
@@ -498,7 +536,7 @@
   function load(id) {
     NL.loadScenario(id);
     UI.sel = null; UI.selLink = null; UI.pkt = null; UI.pktMeta = null; UI.lastLog = 0; UI.wireFrom = null; UI.placing = null; UI.mode = 'select';
-    $('#invInfo').textContent = '部材カードをタップすると仕様が表示されます。機器は設置場所をタップして置き、ケーブルは 2 台を順にタップしてつなぎます。';
+    $('#invInfo').textContent = 'カードを押して取り出す（仕様も表示されます）';
     setMode('select');
     histReset();
     $('#logList').innerHTML = '';
@@ -984,7 +1022,7 @@
     if (UI.dirty || acc > 250) {
       safe(renderStatic);
       UI.dirty = false;
-      if (acc > 250) { acc = 0; safe(histTick); safe(updDyn); safe(updGoals); safe(updLog); safe(renderInv); }
+      if (acc > 250) { acc = 0; safe(fitCanvas); safe(histTick); safe(updDyn); safe(updGoals); safe(updLog); safe(renderInv); }
     }
     safe(renderDynamic);
   }

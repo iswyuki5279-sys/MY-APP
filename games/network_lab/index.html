@@ -24,10 +24,6 @@
 </header>
 <div id="main">
   <section id="stageWrap">
-    <div id="invWrap">
-      <div class="invh"><b>インベントリ</b><span id="invInfo" class="dimt"></span></div>
-      <div id="inv"></div>
-    </div>
     <div id="tools">
       <button id="undoBtn" disabled title="元に戻す（Ctrl+Z）">↶ 元に戻す</button><button id="redoBtn" disabled title="やり直す（Ctrl+Shift+Z）">↷ やり直す</button>
       <span id="toolHint"></span>
@@ -40,11 +36,17 @@
         <option value="all">すべて</option>
       </select></label>
     </div>
-    <div id="scroller">
-    <svg id="stage" viewBox="0 0 1280 760" preserveAspectRatio="xMidYMid meet">
-      <g id="static"></g>
-      <g id="dyn"></g>
-    </svg>
+    <div id="canvasBox">
+      <div id="scroller">
+      <svg id="stage" viewBox="0 0 1280 760" preserveAspectRatio="xMidYMid meet">
+        <g id="static"></g>
+        <g id="dyn"></g>
+      </svg>
+      </div>
+      <div id="invWrap" aria-label="インベントリ">
+        <div class="invh"><button id="invToggle" aria-expanded="true"><b>インベントリ</b><span class="tg">▾</span></button><span id="invInfo" class="dimt"></span></div>
+        <div id="inv"></div>
+      </div>
     </div>
   </section>
   <aside id="side">
