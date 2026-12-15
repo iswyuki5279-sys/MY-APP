@@ -38,7 +38,9 @@
   const shows = (cat) => cats().includes(cat);
   UI.setLayer = (v) => { UI.layer = v; const el = $('#layer'); if (el) el.value = v; UI.dirty = true; };
   const svg = $('#stage');
-  const W = 1280, H = 760, BW = 140, BH = 50;
+  // キャンバスの大きさ（シナリオが NL.canvas で広げることがある。SPEC §3.4）
+  let W = 1280, H = 760;
+  const BW = 140, BH = 50;
 
   // ---------- 文字幅（バッジの幅計算） ----------
   function tw(s, size = 11) {
@@ -176,7 +178,7 @@
     }
     if (l.kind !== 'utp' && l.kind !== 'dc') {
       const mx = (p[0] + q[0]) / 2, my = (p[1] + q[1]) / 2;
-      const tag = l.kind === 'carrier' ? '事業者回線' : `${l.kind === 'mmf' ? 'MM' : 'SM'} ${NL.distance(l.a.dev, l.b.dev)} m`;
+      const tag = l.kind === 'carrier' ? '事業者回線' : `${l.kind === 'mmf' ? 'MM' : l.kind === 'coax' ? '同軸' : 'SM'} ${NL.distance(l.a.dev, l.b.dev)} m`;
       if (l.plugged && up && shows('phys')) s += `<text class="ctag" x="${mx}" y="${my - 8}">${tag}</text>`;
     }
     return s + '</g>';
@@ -189,7 +191,7 @@
     for (const p of NL.places) {
       const hot = UI.placing && !p.cloud ? ' hot' : '';
       s += `<g class="place${p.cloud ? ' cl' : ''}${hot}" data-place="${p.id}"><rect x="${p.x}" y="${p.y}" width="${p.w}" height="${p.h}" rx="14"/>
-        <text class="pt" x="${p.x + 12}" y="${p.y + 20}">${esc(p.cloud ? 'クラウド／インターネット側（グローバルアドレス）' : p.name)}${p.dist && shows('phys') ? `<tspan class="pd">　${p.dir ? `${esc(p.dir)}・${p.dist} m` : `事務所ラックから ${p.dist} m`}</tspan>` : ''}</text></g>`;
+        <text class="pt" x="${p.x + 12}" y="${p.y + 20}">${esc(p.cloud ? 'クラウド／インターネット側（グローバルアドレス）' : p.name)}${p.dist && shows('phys') ? (p.dir ? `<tspan class="pd" x="${p.x + 12}" dy="16">${esc(p.dir)}・${p.dist} m</tspan>` : `<tspan class="pd">　事務所ラックから ${p.dist} m</tspan>`) : ''}</text></g>`;
     }
     return s + '</g>';
   }
@@ -231,7 +233,7 @@
   function svgPt(e) {
     const pt = svg.createSVGPoint();
     pt.x = e.clientX; pt.y = e.clientY;
-    const m = svg.getScreenCTM();
+    const m = $('#world').getScreenCTM(); // 拡大・縮小（#world の変換）を含めて、キャンバスの座標に直す
     return m ? pt.matrixTransform(m.inverse()) : { x: 0, y: 0 };
   }
   // 押した瞬間ではなく「タップ（指やマウスを動かさずに離した）」で操作する（SPEC §3.4）。
@@ -239,7 +241,7 @@
   let drag = null, press = null;
   const TAP_PX = 8;
   svg.addEventListener('pointerdown', (e) => {
-    if (e.button > 0) return;
+    if (e.button > 0 || UI.pinching) return;
     const pt = svgPt(e);
     press = { x: e.clientX, y: e.clientY, pt, target: e.target, moved: false };
     const de = e.target.closest('[data-dev]');
@@ -277,7 +279,7 @@
   }
   svg.addEventListener('pointerup', () => {
     if (drag && drag.moved) finishDrag();
-    else if (press && !press.moved) tapAt(press);
+    else if (press && !press.moved && !UI.pinching && !UI.panning) tapAt(press);
     drag = null; press = null;
   });
   svg.addEventListener('pointercancel', () => { // ブラウザがスクロールを始めた
@@ -291,6 +293,8 @@
     const d = NL.byId(de.dataset.dev);
     if (d && !d.fixed && UI.sel === d) e.preventDefault();
   }, { passive: false });
+  // 2 本指のときは、ブラウザ全体の拡大ではなく、キャンバスの拡大・縮小にする
+  svg.addEventListener('touchmove', (e) => { if (e.touches.length > 1) e.preventDefault(); }, { passive: false });
 
   function tapAt(p) {
     const t = p.target, pt = p.pt;
@@ -602,7 +606,7 @@
     const busy = invWrap.classList.contains('busy');
     if (!busy || !invH) invH = invWrap.offsetHeight + 10; // 設置中（1 行に縮めている間）は、縮める前の高さを使う
     const mobile = matchMedia('(max-width: 900px)').matches;
-    const key = [invH, mobile, box.clientWidth, box.clientHeight, svg.clientWidth].join('|');
+    const key = [invH, mobile, box.clientWidth, box.clientHeight, svg.clientWidth, W, H].join('|');
     if (!force && key === fitKey) return;
     fitKey = key;
     let B;
@@ -620,7 +624,98 @@
     }
   }
   UI.fitCanvas = fitCanvas;
-  window.addEventListener('resize', () => fitCanvas(true));
+  window.addEventListener('resize', () => { fitCanvas(true); applyZoom(); });
+
+  // ---------- 拡大・縮小（SPEC §3.4）----------
+  // PC：#world を拡大・移動（ホイールで拡大縮小、何もないところをドラッグで移動）。
+  // スマホ：キャンバスの表示サイズを変える（2 本指で広げる・つまむ。移動はふつうのスクロール）。
+  const ZMIN = 0.5, ZMAX = 3;
+  const Z = (UI.zoomState = { z: 1, tx: 0, ty: 0 });
+  const isMob = () => matchMedia('(max-width: 900px)').matches;
+  function applyZoom() {
+    const w = $('#world');
+    if (isMob()) {
+      w.removeAttribute('transform');
+      svg.style.width = Z.z === 1 ? '' : Math.round(940 * Z.z * (W / 1280)) + 'px';
+      if (Z.z === 1 && W !== 1280) svg.style.width = Math.round(940 * W / 1280) + 'px';
+      fitCanvas(true);
+    } else {
+      svg.style.width = '';
+      if (Z.z === 1) { Z.tx = 0; Z.ty = 0; w.removeAttribute('transform'); } else w.setAttribute('transform', `translate(${Z.tx.toFixed(1)} ${Z.ty.toFixed(1)}) scale(${Z.z.toFixed(3)})`);
+    }
+    $('#zoomFit').disabled = Z.z === 1;
+  }
+  UI.applyZoom = applyZoom;
+  // (cx, cy)：画面上で動かさない点（キャンバスの座標）
+  function zoomTo(z, cx, cy) {
+    z = Math.max(ZMIN, Math.min(ZMAX, z));
+    if (isMob()) {
+      const sc = $('#scroller'), r = svg.getBoundingClientRect();
+      const fx = cx != null ? cx : (sc.scrollLeft + sc.clientWidth / 2 - 0) / r.width * W;
+      const k = z / Z.z; Z.z = z; applyZoom();
+      sc.scrollLeft = Math.max(0, fx / W * svg.getBoundingClientRect().width - sc.clientWidth / 2);
+      return k;
+    }
+    // ワールド座標 (cx, cy) が同じ場所に見えるよう、移動量を直す
+    if (cx == null) { cx = W / 2; cy = H / 2; }
+    const sx = cx * Z.z + Z.tx, sy = cy * Z.z + Z.ty;
+    Z.z = z; Z.tx = sx - cx * z; Z.ty = sy - cy * z;
+    if (z === 1) { Z.tx = 0; Z.ty = 0; }
+    applyZoom();
+  }
+  UI.zoomTo = zoomTo;
+  $('#zoomIn').addEventListener('click', () => zoomTo(Z.z * 1.25));
+  $('#zoomOut').addEventListener('click', () => zoomTo(Z.z / 1.25));
+  $('#zoomFit').addEventListener('click', () => { Z.z = 1; Z.tx = 0; Z.ty = 0; applyZoom(); });
+  svg.addEventListener('wheel', (e) => {
+    if (isMob()) return;
+    e.preventDefault();
+    const p = svgPt(e);
+    zoomTo(Z.z * (e.deltaY < 0 ? 1.12 : 1 / 1.12), p.x, p.y);
+  }, { passive: false });
+  // 2 本指で広げる・つまむ（スマホ）。PC で何もないところをドラッグすると移動
+  const touches = new Map();
+  let pinch = null, pan = null;
+  svg.addEventListener('pointerdown', (e) => {
+    if (e.pointerType === 'touch') {
+      touches.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      if (touches.size === 2) {
+        const [a, b] = [...touches.values()];
+        pinch = { d: Math.hypot(a.x - b.x, a.y - b.y), z: Z.z, mx: (a.x + b.x) / 2 };
+        UI.pinching = true; drag = null; press = null;
+      }
+    } else if (e.button === 0 && Z.z !== 1 && !e.target.closest('[data-dev],[data-link],[data-uid],[data-port],[data-plc]')) {
+      pan = { x: e.clientX, y: e.clientY, tx: Z.tx, ty: Z.ty, moved: false };
+    }
+  }, true);
+  window.addEventListener('pointermove', (e) => {
+    if (touches.has(e.pointerId)) touches.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (pinch && touches.size === 2) {
+      const [a, b] = [...touches.values()];
+      const d = Math.hypot(a.x - b.x, a.y - b.y);
+      if (pinch.d > 10) {
+        const r = svg.getBoundingClientRect();
+        const fx = ((a.x + b.x) / 2 - r.left) / r.width * W;
+        zoomTo(pinch.z * d / pinch.d, fx);
+      }
+      e.preventDefault();
+      return;
+    }
+    if (pan) {
+      const m = svg.getScreenCTM(); if (!m) return;
+      const dx = (e.clientX - pan.x) / m.a, dy = (e.clientY - pan.y) / m.d;
+      if (!pan.moved && Math.hypot(e.clientX - pan.x, e.clientY - pan.y) < TAP_PX) return;
+      pan.moved = true; UI.panning = true;
+      Z.tx = pan.tx + dx; Z.ty = pan.ty + dy; applyZoom();
+    }
+  }, { passive: false });
+  const endTouch = (e) => {
+    touches.delete(e.pointerId);
+    if (touches.size < 2 && pinch) { pinch = null; setTimeout(() => { UI.pinching = false; }, 50); }
+    if (pan) { const m = pan.moved; pan = null; if (m) setTimeout(() => { UI.panning = false; }, 0); }
+  };
+  window.addEventListener('pointerup', endTouch, true);
+  window.addEventListener('pointercancel', endTouch, true);
   $('#inv').addEventListener('click', (ev) => {
     const sp = ev.target.closest('[data-spec]');
     if (sp) { specDialog(sp.dataset.spec); return; }
@@ -657,6 +752,8 @@
   scn.innerHTML = NL.SCENARIOS.map((s) => `<option value="${s.id}">${esc(s.title.split('：')[0])}：${esc(s.title.split('：')[1] || '')}</option>`).join('');
   function load(id) {
     NL.loadScenario(id);
+    W = (NL.canvas && NL.canvas.w) || 1280; H = (NL.canvas && NL.canvas.h) || 760;
+    UI.zoomState.z = 1; UI.zoomState.tx = 0; UI.zoomState.ty = 0; UI.applyZoom(); fitCanvas(true);
     UI.sel = null; UI.selLink = null; UI.pkt = null; UI.pktMeta = null; UI.lastLog = 0; UI.wireFrom = null; UI.placing = null; UI.mode = 'select';
     $('#invInfo').textContent = 'カードを押して取り出す（ⓘ で仕様を見る）';
     setMode('select');
@@ -705,7 +802,7 @@
       <section class="ssec sit"><h3>状況</h3><p>${rich(sc.situation)}</p></section>
       ${sc.conditions && sc.conditions.length ? `<section class="ssec"><h3>条件</h3><ul class="conds">${sc.conditions.map((x) => `<li>${rich(x)}</li>`).join('')}</ul></section>` : ''}
       ${docs ? `<section class="ssec"><h3>手元の資料</h3>${docs}</section>` : ''}
-      ${c.goals.length ? '<section class="ssec"><h3>完了条件</h3><p class="note">すべて満たすとクリアです。困ったら各目標の「ヒント」を押してください（使った数はクリア時に表示されます）。</p><div id="goals"></div><div id="clear"></div></section>' : ''}
+      ${c.goals.length ? `<details class="ssec goalsd" ${sc.endless ? '' : 'open'}><summary><h3>完了条件 <span id="goalsN" class="gn"></span></h3><span class="dimt">${sc.endless ? '（タップで開く。まずは資料と現場から考えましょう）' : ''}</span></summary><p class="note">すべて満たすとクリアです。困ったら各目標の「ヒント」を押してください（使った数はクリア時に表示されます）。</p><div id="goals"></div></details><div id="clear"></div>` : ''}
       <p class="note">画面の表示：「必要な情報だけ」では、この Step に関係する ${cats().map((k) => LAYER_T[k]).join('・')} の情報と、異常（電源なし・未接続など）を表示します。</p>
       <div class="btns"><button data-act="reset">${sc.endless ? 'この問題を最初から' : 'このシナリオを最初から'}</button>${sc.endless ? '<button class="pri" data-act="nextinf">🎲 次の問題</button>' : ''}</div>
       <details class="howto"><summary>操作のしかた・色の見かた</summary>
@@ -757,6 +854,7 @@
     const box = $('#goals');
     if (!c || !box) return;
     const ev = NL.evalGoals();
+    const gN = $('#goalsN'); if (gN) gN.textContent = `${ev.filter((g) => g.ok).length} / ${ev.length} 達成`;
     const html = ev.map((g, gi) => {
       // 障害の切り分け（found）：まだ見つかっていない障害を 1 件ずつヒントとして出し、その直し方も別に出せる（SPEC §3.6）
       const rv = (c.rev && c.rev[gi]) || {};
@@ -823,6 +921,7 @@
     if (k === 'host') s += hostPane(d);
     else if (k === 'router') s += routerPane(d);
     else if (k === 'rep') s += '<section><h4>電源</h4><div data-dyn="power"></div></section>' + portsSection();
+    else if (k === 'analog') s += '<section><h4>電源</h4><div data-dyn="power"></div></section><p class="note">アナログカメラは IP アドレスを持たず、同軸ケーブルで映像だけを送ります（HD-A 方式は架空の規格）。DVR（アナログ録画機）か、ビデオエンコーダ（IP に変える）の BNC 端子につなぎます。</p>' + portsSection();
     else s += switchPane(d);
     p.innerHTML = wrapIPs(s.replace(/\[\[([\w-]+)(?:\|([^\]]+))?\]\]/g, (m, id, lb) => (window.NLG && NLG.byId[id] ? `<a class="term" data-term="${id}">${lb || NLG.byId[id].t}</a>` : (lb || id))));
     updDyn(true);
@@ -860,9 +959,11 @@
       <div class="btns"><button class="pri" data-act="sync">今すぐ同期</button><button data-act="skew">時計をずらす</button></div>`}
       <div data-dyn="sntp"></div>
     </section>
-    ${d.type === 'controller' ? `<section><h4>管理サーバへの定期ステータス通信</h4>
-      <label class="one">管理サーバIP<input data-c="mgmt" value="${esc(c.mgmt)}" placeholder="x.x.x.x" inputmode="decimal"></label>
+    ${d.type === 'controller' || (['camera', 'ptz', 'encoder'].includes(d.type) && (NL.cloudCams || c.mgmt)) ? `<section><h4>${d.type === 'controller' ? '管理サーバへの定期ステータス通信' : 'クラウド録画サービスへの接続（HTTPS・TCP 443）'}</h4>
+      ${d.type === 'controller' ? '' : '<p class="note">カメラから、クラウドのサービスへ外向きに接続して映像を送ります（このシミュレータでは TCP 443 の接続ができるかだけを確かめます）。ルータの NAT で外へ出るので、拠点の LAN がほかの拠点と同じアドレスでもかまいません。</p>'}
+      <label class="one">${d.type === 'controller' ? '管理サーバIP' : 'クラウドの接続先 IP'}<input data-c="mgmt" value="${esc(c.mgmt)}" placeholder="x.x.x.x" inputmode="decimal"></label>
       <div class="btns"><button data-act="status">今すぐ送信（TCP 443）</button></div><div data-dyn="mgmt"></div></section>` : ''}
+    ${d.type === 'dvr' || d.type === 'encoder' ? `<section><h4>${d.type === 'dvr' ? '録画（アナログカメラの入力）' : '映像入力と配信'}</h4><p class="note">${d.type === 'dvr' ? `BNC 端子に同軸ケーブルでつないだアナログカメラを、そのまま録画します（${d.ch} 台まで・HDD ${d.tb || ''} TB）。` : 'BNC 端子に入ったアナログの映像を IP に変え、RTSP（TCP 554）で配信します。録画機には、このエンコーダの IP アドレスを登録します。'}HD-A 方式は架空の規格です。</p><div data-dyn="analog"></div></section>` : ''}
     ${d.type === 'nvr' ? `<section><h4>録画（カメラの登録）</h4>
       <p class="note">機種：${esc(d.label)}。録画できるカメラは <b>${d.ch} 台</b>まで、HDD は <b>${d.tb} TB</b>（1 TB＝10<sup>12</sup> バイト）。登録したカメラへ [[rtsp|RTSP]]（TCP 554）で接続し、映像を受け取って録画します（このシミュレータでは接続できるかだけを確かめます）。</p>
       <label class="recl">録画するカメラの IP（1 行に 1 台）<textarea id="recCams" rows="4" placeholder="x.x.x.x" inputmode="decimal">${esc(d.recList().join('\n'))}</textarea></label>
@@ -971,11 +1072,15 @@
           <tr><th>ズレ t=((T2−T1)+(T3−T4))/2</th><td>${NL.fmtOff(L.t)}</td></tr><tr><th>往復遅延 d=(T4−T1)−(T3−T2)</th><td>${L.d.toFixed(0)} ms</td></tr>
           <tr><th>サーバ</th><td>${n2ip(L.srv)}（Stratum ${L.stratum}・${esc(L.ref)}）</td></tr></table>` : '<p class="dimt">まだ同期していません。</p>'));
       }
+      if (d.type === 'dvr' || d.type === 'encoder') {
+        const F = NL.dvrFeeds(d);
+        setDyn('analog', `<table class="tbl rec"><tr><th>入力</th><th>つないだカメラ</th><th>状態</th></tr>${F.map((x) => `<tr><td>${esc(x.ch)}</td><td>${x.cam ? esc(x.cam.name) : '—'}</td><td class="${x.cam ? 'ok' : 'dimt'}">${x.cam ? (d.type === 'dvr' ? '録画中' : 'RTSP で配信中') : '映像なし'}</td></tr>`).join('')}</table>`);
+      }
       if (d.type === 'nvr') {
         const L = d.recList();
         setDyn('rec', !L.length ? '<p class="dimt">まだカメラを登録していません</p>' : `<table class="tbl mono rec"><tr><th>カメラ</th><th>状態</th></tr>${L.map((x, i) => { const r = (d.rec || {})[x]; const cls = !r ? 'dimt' : r.st === 'ok' ? 'ok' : r.st === 'wait' ? 'dimt' : 'err'; return `<tr><td>${i + 1}. ${esc(x)}</td><td class="${cls}">${r ? esc(r.msg) : '未確認'}</td></tr>`; }).join('')}</table>`);
       }
-      if (d.type === 'controller') setDyn('mgmt', d.mgmtOk == null ? '<p class="dimt">未送信</p>' : d.mgmtOk ? '<p class="ok">✓ 管理サーバへ到達しています</p>' : `<p class="err">✕ ${esc(d.mgmtErr || '失敗')}</p>`);
+      if (d.type === 'controller' || d.type === 'camera' || d.type === 'ptz' || d.type === 'encoder') setDyn('mgmt', d.mgmtOk == null ? '<p class="dimt">未送信</p>' : d.mgmtOk ? `<p class="ok">✓ ${d.type === 'controller' ? '管理サーバ' : 'クラウドのサービス'}へ到達しています</p>` : `<p class="err">✕ ${esc(d.mgmtErr || '失敗')}</p>`);
       const lt = d.lastTest;
       setDyn('test', lt ? `<p class="${lt.ok ? 'ok' : 'err'}">${lt.ok ? '✓' : '✕'} ${lt.kind === 'ping' ? 'Ping' : lt.proto.toUpperCase() + ' ' + lt.port} → ${n2ip(lt.dst)}：${esc(lt.ok ? (lt.msg || '成功') : lt.msg)}</p>` : '');
       setDyn('arp', arpHtml(d.arp));

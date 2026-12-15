@@ -179,6 +179,10 @@
     onu: { label: 'ONU（回線終端装置）', cls: 'rep' },
     controller: { label: '制御コントローラ', cls: 'host', auto: true, watch: true },
     nvr: { label: 'ネットワーク録画機（NVR）', cls: 'host', auto: true, watch: true },
+    // アナログの機器（SPEC §3.10。方式・距離は架空のカタログ）
+    acam: { label: 'アナログカメラ', cls: 'analog' },
+    dvr: { label: 'DVR（アナログ録画機）', cls: 'host', auto: true, watch: true },
+    encoder: { label: 'ビデオエンコーダ', cls: 'host', auto: true, watch: true },
     server: { label: 'オンプレサーバ', cls: 'host' },
     sntp: { label: 'SNTPサーバ', cls: 'host' },
     mgmt: { label: '管理サーバ', cls: 'host' },
@@ -195,6 +199,8 @@
     ptz: { 'tcp/80': 'open', 'tcp/443': 'open', 'tcp/554': 'open' },
     controller: { 'tcp/22': 'open', 'tcp/502': 'open' },
     nvr: { 'tcp/80': 'open', 'tcp/443': 'open' },
+    dvr: { 'tcp/80': 'open', 'tcp/443': 'open' },
+    encoder: { 'tcp/80': 'closed', 'tcp/443': 'open', 'tcp/554': 'closed' },
     sntp: { 'udp/123': 'open' },
     mgmt: { 'tcp/443': 'open', 'tcp/22': 'open' },
     server: { 'tcp/22': 'open', 'tcp/443': 'open' },
@@ -207,6 +213,13 @@
     laptop: { type: 'laptop', cat: 'dev', label: 'キッティング用ノートPC', short: 'ノートPC', power: 'battery', spec: 'RJ45×1 ／ バッテリー駆動 ／ 初期設定は DHCP' },
     camera: { type: 'camera', cat: 'dev', label: '固定ネットワークカメラ', short: '固定カメラ', power: 'poe', pd: 'af', br: 4, spec: '録画時の平均ビットレート 4 Mbps（例）／ RJ45×1 ／ PoE 受電専用 IEEE 802.3af（12.95 W 以下）' },
     ptz: { type: 'ptz', cat: 'dev', label: 'PTZネットワークカメラ', short: 'PTZカメラ', power: 'poe', br: 6, pd: 'at', spec: '録画時の平均ビットレート 6 Mbps（例）／ RJ45×1 ／ PoE 受電専用 IEEE 802.3at（25.5 W 以下）。旋回・ズームのモーターがあるため 802.3af では電力が足りない' },
+    // ネットワークカメラの形（ビットレート・PoE の規格は例。SPEC §1.1）
+    dome: { type: 'camera', cat: 'dev', label: 'ドーム型ネットワークカメラ', short: 'ドームカメラ', art: 'dome', power: 'poe', pd: 'af', br: 4, use: '屋内の天井に付ける。目立ちにくく、向きがわかりにくい', spec: '屋内・天井用 ／ 録画時の平均ビットレート 4 Mbps（例）／ RJ45×1 ／ PoE 受電 IEEE 802.3af' },
+    bullet: { type: 'camera', cat: 'dev', label: 'バレット型ネットワークカメラ（赤外線付き）', short: 'バレットカメラ', art: 'bullet', power: 'poe', pd: 'at', br: 5, use: '屋外の壁やポールに付ける。赤外線で夜も撮れる（防水）', spec: '屋外用・赤外線照明付き ／ 録画時の平均ビットレート 5 Mbps（例）／ RJ45×1 ／ PoE 受電 IEEE 802.3at（PoE+。赤外線とヒーターのため）' },
+    fisheye: { type: 'camera', cat: 'dev', label: '全方位（魚眼）ネットワークカメラ', short: '全方位カメラ', art: 'fisheye', power: 'poe', pd: 'af', br: 8, use: '屋内の天井から、部屋全体を 1 台で見渡す', spec: '屋内・天井用・360 度 ／ 録画時の平均ビットレート 8 Mbps（例。高画素のため多い）／ RJ45×1 ／ PoE 受電 IEEE 802.3af' },
+    acam: { type: 'acam', cat: 'dev', label: 'アナログカメラ（HD-A 方式・架空）', short: 'アナログカメラ', art: 'acam', power: 'ac', use: '既設の古い方式。同軸ケーブルで映像を送る', spec: '映像出力 BNC×1（同軸ケーブル）／ AC アダプタ（12 V）で給電 ／ HD-A 方式は架空の規格 ／ ネットワークにはつながらない（IP アドレスがない）' },
+    dvr4: { type: 'dvr', cat: 'dev', label: 'DVR-4（アナログ録画機・4ch・2 TB）', short: 'DVR-4', power: 'ac', bnc: 4, ch: 4, tb: 2, spec: 'BNC 入力×4（HD-A 方式・架空）／ RJ45×1（設定・時刻同期用）／ AC 電源 ／ アナログカメラを同軸ケーブルでつないで録画する' },
+    encoder: { type: 'encoder', cat: 'dev', label: 'ビデオエンコーダ（HD-A → IP・架空）', short: 'エンコーダ', power: 'poe', pd: 'af', bnc: 1, br: 4, spec: 'BNC 入力×1（HD-A 方式・架空）→ RJ45×1 ／ PoE 受電 IEEE 802.3af ／ アナログの映像を IP で配信（RTSP・TCP 554。平均 4 Mbps の例）。録画機からはネットワークカメラと同じに見える' },
     controller: { type: 'controller', cat: 'dev', label: '制御コントローラ', short: 'コントローラ', power: 'ac', spec: 'RJ45×1 ／ AC 電源' },
     nvr4: { type: 'nvr', cat: 'dev', label: 'ネットワーク録画機 NVR-4（4ch・2 TB）', short: 'NVR-4', power: 'ac', ch: 4, tb: 2, price: 1, spec: 'RJ45×1 ／ AC 電源 ／ 録画できるカメラ 4 台まで ／ HDD 2 TB ／ カメラの映像を RTSP（TCP 554）で受け取る' },
     nvr8: { type: 'nvr', cat: 'dev', label: 'ネットワーク録画機 NVR-8（8ch・4 TB）', short: 'NVR-8', power: 'ac', ch: 8, tb: 4, price: 2, spec: 'RJ45×1 ／ AC 電源 ／ 録画できるカメラ 8 台まで ／ HDD 4 TB ／ カメラの映像を RTSP（TCP 554）で受け取る' },
@@ -223,6 +236,7 @@
     'sfp-lx': { cat: 'mod', mod: 'lx', label: 'SFPモジュール 1000BASE-LX', short: 'SFP-LX', spec: '波長 1310 nm ／ シングルモード光ファイバー用（最大 5 km）' },
     utp: { cat: 'cable', label: 'LANケーブル（Cat6 UTP）', short: 'LANケーブル', spec: 'RJ45 ⇔ RJ45 ／ 最大 100 m（IEEE 802.3）／ PoE の電力も通る' },
     mmf: { cat: 'cable', label: '光ファイバー（マルチモード 50/125 µm）', short: '光ファイバーMM', spec: 'SFP ⇔ SFP ／ 1000BASE-SX と組み合わせて最大 550 m' },
+    coax: { cat: 'cable', label: '同軸ケーブル（HD-A 用・架空）', short: '同軸ケーブル', spec: 'BNC ⇔ BNC ／ アナログの映像を送る ／ HD-A 方式（架空）で最大 500 m ／ ネットワーク（LAN）にはつなげない' },
     smf: { cat: 'cable', label: '光ファイバー（シングルモード 9/125 µm）', short: '光ファイバーSM', spec: 'SFP ⇔ SFP ／ 1000BASE-LX と組み合わせて最大 5 km' },
   };
   NL.CABLE = {
@@ -231,8 +245,9 @@
     smf: { label: 'シングルモード光ファイバー', port: 'sfp', mod: 'lx', max: 5000 },
     carrier: { label: '通信事業者の光回線', port: 'pon' },
     dc: { label: 'データセンター内の配線', port: 'rj45' },
+    coax: { label: '同軸ケーブル', port: 'bnc', max: 500 }, // 架空の HD-A 方式での最大距離（SPEC §1.1）
   };
-  const PORTK = { rj45: 'RJ45（LAN）ポート', sfp: 'SFP（光）スロット', pon: '光回線ポート' };
+  const PORTK = { rj45: 'RJ45（LAN）ポート', sfp: 'SFP（光）スロット', pon: '光回線ポート', bnc: 'BNC（映像）端子' };
   const MODN = { sx: '1000BASE-SX（850 nm）', lx: '1000BASE-LX（1310 nm）' };
   NL.MODN = MODN;
 
@@ -571,6 +586,8 @@
     constructor(type, o) {
       super(type, o);
       this.addPort('eth0');
+      const itB = o.item && NL.ITEMS[o.item];
+      if (itB && itB.bnc) for (let i = 1; i <= itB.bnc; i++) this.addPort(itB.bnc > 1 ? 'CH' + i : 'VIDEO IN', { kind: 'bnc' });
       this.mac = genMac();
       this.pi = 0;
       this.cfg = Object.assign({ mode: 'dhcp', ip: '', mask: '255.255.255.0', gw: '', sntp: '', mgmt: '' }, o.cfg || {});
@@ -583,6 +600,7 @@
       this.stratum = o.stratum || 1; this.refId = o.refId || 'GPS';
       this.lastTest = null;
       if (type === 'laptop' || type === 'pc') { if (this.cfg.tz == null) this.cfg.tz = 9; this.clockOff += (this.cfg.tz - 9) * 3600000; }
+      if (type === 'dvr') { const it = NL.ITEMS[o.item] || NL.ITEMS.dvr4; this.ch = it.ch; this.tb = it.tb; }
       if (type === 'nvr') { const it = NL.ITEMS[o.item] || NL.ITEMS.nvr8; this.ch = it.ch; this.tb = it.tb; this.cfg.cams = this.cfg.cams || ''; this.rec = {}; }
     }
     get up() { return this.portUp(0); }
@@ -645,6 +663,7 @@
     clock() { return NL.now() + this.clockOff; }
 
     onLink(pi, up) {
+      if (this.ports[pi].kind === 'bnc') { NL.log(this, up ? 'ok' : 'err', `${this.ports[pi].name}：${up ? 'アナログの映像を受信' : '映像入力なし'}`); NL.analogSync(); return; }
       if (up) {
         NL.log(this, 'ok', 'リンクアップ（ポートLED 緑点灯）');
         this.startAddr();
@@ -977,8 +996,8 @@
         ok: (ip) => {
           if (ip.tcp.flags === 'SYN/ACK') {
             this.mgmtOk = true; this.mgmtErr = null;
-            NL.log(this, 'ok', `管理サーバ ${n2ip(dst)}:443 へ到達OK（TCP SYN → SYN/ACK）`);
-            NL.fx(this, 'ok', '管理通信 ✓');
+            NL.log(this, 'ok', `${this.type === 'controller' ? '管理サーバ' : 'クラウドのサービス'} ${n2ip(dst)}:443 へ到達OK（TCP SYN → SYN/ACK）`);
+            NL.fx(this, 'ok', this.type === 'controller' ? '管理通信 ✓' : 'クラウド ✓');
             NL.emit('status', { src: this }, this.id);
           } else {
             this.mgmtOk = false; this.mgmtErr = 'RST（443 が CLOSED）';
@@ -988,7 +1007,7 @@
         fail: (m) => {
           this.mgmtOk = false; this.mgmtErr = m;
           NL.log(this, 'err', `管理サーバへの定期通信に失敗: ${m}`);
-          NL.fx(this, 'err', '管理通信 ✕');
+          NL.fx(this, 'err', this.type === 'controller' ? '管理通信 ✕' : 'クラウド ✕');
           NL.emit('statusfail', { src: this }, this.id);
         },
         timeoutMsg: '応答なし（タイムアウト）',
@@ -1007,7 +1026,7 @@
         const loop = () => { this.recCheck(); this.timer('rec', T.REC_INTERVAL, loop); };
         this.timer('rec', 2500 + S.rng() * 800, loop);
       }
-      if (this.type === 'controller' && ip2n(this.cfg.mgmt) != null) {
+      if ((this.type === 'controller' || this.type === 'camera' || this.type === 'ptz' || this.type === 'encoder') && ip2n(this.cfg.mgmt) != null) {
         const loop = () => { this.statusSend(); this.timer('status', T.STATUS_INTERVAL, loop); };
         this.timer('status', 3500 + S.rng() * 800, loop);
       }
@@ -1140,7 +1159,7 @@
       super(type, o);
       const names = o.ifnames || (type === 'cloudgw' ? ['WAN', 'DC'] : ['LAN', 'WAN']);
       this.ifs = names.map((n, i) => {
-        this.addPort(n, { kind: type === 'cloudgw' && n === 'WAN' ? 'pon' : 'rj45' });
+        this.addPort(n, { kind: type === 'cloudgw' && n.startsWith('WAN') ? 'pon' : 'rj45' });
         const c = (o.ifs || [])[i] || {};
         return { name: n, pi: i, mac: genMac(), cfgIp: c.ip || '', cfgMask: c.mask || '255.255.255.0', nat: c.nat || '', ip: 0, prefix: 0, arp: new Map(), pend: new Map() };
       });
@@ -1363,9 +1382,31 @@
     }
   }
 
+  // アナログカメラ：BNC から映像を出すだけ。ネットワークの機能はない（SPEC §3.10）
+  class Analog extends Dev {
+    constructor(type, o) { super(type, o); this.addPort('VIDEO', { kind: 'bnc' }); }
+    onLink(pi, up) { NL.log(this, up ? 'ok' : 'err', `映像出力（同軸）${up ? 'を接続' : 'が外れた'}`); NL.analogSync(); }
+    recv() { /* 映像だけ。フレームは扱わない */ }
+  }
+  // BNC 端子に、電源の入ったアナログカメラが同軸でつながっているか
+  NL.analogFeed = function (d, pi) {
+    const p = d.ports[pi]; const l = p && p.link;
+    if (!l || !linkUp(l) || l.kind !== 'coax' || NL.linkCheck(l)) return null;
+    const o = l.a.dev === d ? l.b.dev : l.a.dev;
+    return o.type === 'acam' && NL.powerInfo(o).on ? o : null;
+  };
+  // エンコーダは、映像が入っているときだけ RTSP（TCP 554）で配信する
+  NL.analogSync = function () {
+    for (const d of S.devs) if (d.type === 'encoder') d.svc['tcp/554'] = d.ports.some((p, i) => p.kind === 'bnc' && NL.analogFeed(d, i)) ? 'open' : 'closed';
+    S.ver++;
+  };
+  // DVR：つながっているアナログカメラ（チャンネルごと）
+  NL.dvrFeeds = (d) => d.ports.map((p, i) => (p.kind === 'bnc' ? { ch: p.name, cam: NL.analogFeed(d, i) } : null)).filter(Boolean);
+
   NL.add = function (type, o = {}) {
     const k = TYPES[type].cls;
-    const d = k === 'host' ? new Host(type, o) : k === 'switch' ? new Switch(type, o) : k === 'rep' ? new Repeater(type, o) : new Router(type, o);
+    const d = k === 'host' ? new Host(type, o) : k === 'switch' ? new Switch(type, o) : k === 'rep' ? new Repeater(type, o) : k === 'analog' ? new Analog(type, o) : new Router(type, o);
+    if (d.type === 'encoder') NL.analogSync();
     if (o.clock === '1970') d.clockOff = new Date(1970, 0, 1, 0, 0, 0).getTime() - NL.now();
     else if (typeof o.skew === 'number') d.clockOff = o.skew;
     S.devs.push(d);

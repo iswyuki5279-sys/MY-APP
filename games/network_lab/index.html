@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>NETWORK LAB | ネットワーク基礎シミュレータ</title>
-<link rel="stylesheet" href="./net.css?v=6.3">
+<link rel="stylesheet" href="./net.css?v=7.0">
 </head>
 <body>
 <header id="bar">
@@ -40,10 +40,11 @@
     <div id="canvasBox">
       <div id="scroller">
       <svg id="stage" viewBox="0 0 1280 760" preserveAspectRatio="xMidYMid meet">
-        <g id="static"></g>
-        <g id="dyn"></g>
+        <g id="world"><g id="static"></g>
+        <g id="dyn"></g></g>
       </svg>
       </div>
+      <div id="zoomBar" aria-label="拡大・縮小"><button id="zoomIn" title="拡大">＋</button><button id="zoomOut" title="縮小">−</button><button id="zoomFit" title="全体を表示">全体</button></div>
       <div id="invWrap" aria-label="インベントリ">
         <div class="invh"><button id="invToggle" aria-expanded="true"><b>インベントリ</b><span class="tg">▾</span></button><span id="invInfo" class="dimt"></span></div>
         <div id="inv"></div>
@@ -79,18 +80,18 @@
 </nav>
 <div id="menu" hidden></div>
 <input type="file" id="restoreFile" accept="application/json,.json" hidden>
-<script src="./glossary.js?v=6.3"></script>
-<script src="./art.js?v=6.3"></script>
-<script src="./net.js?v=6.3"></script>
-<script src="./scenarios.js?v=6.3"></script>
-<script src="./endless.js?v=6.3"></script>
-<script src="./ui.js?v=6.3"></script>
-<script src="./scenes.js?v=6.3"></script>
-<script src="./widgets.js?v=6.3"></script>
-<script src="./lessons.js?v=6.3"></script>
-<script src="./practice.js?v=6.3"></script>
-<script src="./review.js?v=6.3"></script>
-<script src="./learn.js?v=6.3"></script>
-<script src="./shell.js?v=6.3"></script>
+<script src="./glossary.js?v=7.0"></script>
+<script src="./art.js?v=7.0"></script>
+<script src="./net.js?v=7.0"></script>
+<script src="./scenarios.js?v=7.0"></script>
+<script src="./endless.js?v=7.0"></script>
+<script src="./ui.js?v=7.0"></script>
+<script src="./scenes.js?v=7.0"></script>
+<script src="./widgets.js?v=7.0"></script>
+<script src="./lessons.js?v=7.0"></script>
+<script src="./practice.js?v=7.0"></script>
+<script src="./review.js?v=7.0"></script>
+<script src="./learn.js?v=7.0"></script>
+<script src="./shell.js?v=7.0"></script>
 </body>
 </html>

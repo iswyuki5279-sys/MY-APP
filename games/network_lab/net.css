@@ -611,3 +611,17 @@ button.big { width: 100%; padding: 14px; font-size: 15px; border-radius: 14px; t
 .mdlg h3 { margin: 0; font-size: 16px; } .mdlg p { margin: 0; line-height: 1.6; } .mdlg .tbl th { text-align: left; white-space: nowrap; }
 .mdlg .btns { display: flex; justify-content: flex-end; }
 .compass path { fill: #5f6b7a; } .compass text { font-size: 11px; fill: #5f6b7a; font-weight: 700; }
+/* 完了条件の折りたたみ（v7.0） */
+.goalsd > summary { cursor: pointer; list-style: none; display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; }
+.goalsd > summary::-webkit-details-marker { display: none; }
+.goalsd > summary h3 { margin: 0; display: inline; }
+.goalsd > summary h3::before { content: '▸ '; color: var(--pri); }
+.goalsd[open] > summary h3::before { content: '▾ '; }
+.goalsd .gn { font-size: 12.5px; color: var(--dim); font-weight: 600; margin-left: 4px; }
+/* 拡大・縮小（v7.0） */
+#canvasBox { position: relative; }
+#zoomBar { position: absolute; right: 10px; bottom: 10px; z-index: 6; display: flex; gap: 4px; background: rgba(255, 255, 255, 0.92); border: 1px solid var(--line); border-radius: 10px; padding: 3px; box-shadow: var(--shadow); }
+#zoomBar button { min-width: 34px; height: 30px; padding: 0 8px; font-size: 15px; border-radius: 7px; }
+#zoomBar button:disabled { opacity: 0.4; }
+@media (max-width: 900px) { #zoomBar { position: sticky; float: right; right: 8px; bottom: calc(env(safe-area-inset-bottom, 0px) + 100px); margin-top: -44px; } }
+.cable.k-coax .wire { stroke: #6b4f2a; stroke-width: 4; } .cable.k-coax.up .wire { stroke: #8a5a1f; }
