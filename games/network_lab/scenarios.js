@@ -410,7 +410,7 @@
   NL._sc = { PLACES, site, mk, wire, inv, provider, ROUTER_PRESET, st, devs, at, first, peers, linkedTo, synced };
   NL.loadScenario = function (id) {
     const sc = SC.find((s) => s.id === id) || SC[0];
-    NL.onTopo = null; NL.onFx = null;
+    NL.onTopo = null; NL.onFx = null; NL.compass = false;
     NL.reset(1000 + SC.indexOf(sc));
     sc.build();
     NL.cur = { sc, goals: sc.goals(), done: false, hint: {} };

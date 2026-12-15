@@ -185,11 +185,11 @@
     const X = NL.ZONE_X;
     let s = `<g class="zones"><text class="zt" x="26" y="34">オンプレ（拠点LAN・プライベートアドレス）</text>
       <line class="zb" x1="${X + 4}" y1="20" x2="${X + 4}" y2="${H - 20}"/>
-      <text class="zbt" transform="translate(${X - 2},${H / 2}) rotate(-90)">WAN 境界</text>`;
+      <text class="zbt" transform="translate(${X - 2},${H / 2}) rotate(-90)">WAN 境界</text>${NL.compass ? `<g class="compass" transform="translate(${X - 30},30)"><path d="M0 -14 L7 6 L0 2 L-7 6 Z"/><text y="20" text-anchor="middle">北</text></g>` : ''}`;
     for (const p of NL.places) {
       const hot = UI.placing && !p.cloud ? ' hot' : '';
       s += `<g class="place${p.cloud ? ' cl' : ''}${hot}" data-place="${p.id}"><rect x="${p.x}" y="${p.y}" width="${p.w}" height="${p.h}" rx="14"/>
-        <text class="pt" x="${p.x + 12}" y="${p.y + 20}">${esc(p.cloud ? 'クラウド／インターネット側（グローバルアドレス）' : p.name)}${p.dist && shows('phys') ? `<tspan class="pd">　事務所ラックから ${p.dist} m</tspan>` : ''}</text></g>`;
+        <text class="pt" x="${p.x + 12}" y="${p.y + 20}">${esc(p.cloud ? 'クラウド／インターネット側（グローバルアドレス）' : p.name)}${p.dist && shows('phys') ? `<tspan class="pd">　${p.dir ? `${esc(p.dir)}・${p.dist} m` : `事務所ラックから ${p.dist} m`}</tspan>` : ''}</text></g>`;
     }
     return s + '</g>';
   }
