@@ -592,14 +592,14 @@
     const has = INV_TABS.filter(([k]) => NL.inv.some((e) => grp(e) === k));
     const tabs = has.length > 1 && NL.inv.length > 8;
     if (!tabs || !has.some(([k]) => k === UI.invTab)) UI.invTab = tabs ? has[0][0] : null;
-    const tabH = tabs ? `<div class="invtabs" role="tablist">${has.map(([k, n]) => `<button role="tab" class="invtab${UI.invTab === k ? ' on' : ''}" data-invtab="${k}" aria-selected="${UI.invTab === k}">${n}<span>${NL.inv.filter((e) => grp(e) === k).length}</span></button>`).join('')}</div>` : '';
+    const tabH = tabs ? `<div class="invtabs" role="tablist">${has.map(([k, n]) => `<button role="tab" class="invtab${UI.invTab === k ? ' on' : ''}" data-invtab="${k}" aria-selected="${UI.invTab === k}">${n}<span>${NL.inv.filter((e) => grp(e) === k).length}</span></button>`).join('')}<button class="invcat" data-invcat="${UI.invTab}" title="この分類の全品目を一覧で見比べる">📖 カタログ</button></div>` : '';
     const html = tabH + '<div class="invcards">' + NL.inv.filter((e) => !UI.invTab || grp(e) === UI.invTab).map((e) => {
       const it = NL.ITEMS[e.item];
       const on = (UI.placing === e.key) || (UI.mode === 'wire' && UI.cable === e.key);
       const art = it.cat === 'dev' ? NLART.icon(e.item === 'poesw' ? 'poesw' : NLART.kindOf({ type: it.type, item: e.item }), 36)
         : it.cat === 'mod' ? `<svg viewBox="0 0 36 28" width="36" height="28"><rect x="4" y="8" width="28" height="12" rx="2" fill="#e9eef5" stroke="#7b8aa0"/><rect x="24" y="10" width="7" height="8" fill="${e.item === 'sfp-sx' ? '#e8710a' : '#c9a000'}"/></svg>`
           : `<svg viewBox="0 0 36 28" width="36" height="28"><path d="M4 20 C12 4 24 24 32 8" stroke="${e.item === 'utp' ? '#2f80d1' : e.item === 'mmf' ? '#e8710a' : '#c9a000'}" stroke-width="3.5" fill="none"/><rect x="1" y="17" width="7" height="6" fill="#7b8aa0"/><rect x="28" y="5" width="7" height="6" fill="#7b8aa0"/></svg>`;
-      return `<div class="icw"><button class="icard c-${it.cat}${on ? ' on' : ''}${e.n <= 0 ? ' empty' : ''}" data-inv="${e.key}" title="${esc(it.label)}"><span class="iart">${art}</span><span class="ict">${CAT_N[it.cat]}</span><b>${esc(e.preset && e.preset.name ? e.preset.name : it.short)}</b><span class="icn">×${e.n}</span></button><button class="ispec" data-spec="${e.key}" title="${esc(it.label)} の仕様を見る" aria-label="仕様を見る">ⓘ</button></div>`;
+      return `<div class="icw"><button class="icard c-${it.cat}${on ? ' on' : ''}${!NL.unlimited && e.n <= 0 ? ' empty' : ''}" data-inv="${e.key}" title="${esc(it.label)}"><span class="iart">${art}</span><span class="ict">${CAT_N[it.cat]}</span><b>${esc(e.preset && e.preset.name ? e.preset.name : it.short)}</b>${NL.unlimited ? '' : `<span class="icn">×${e.n}</span>`}</button><button class="ispec" data-spec="${e.key}" title="${esc(it.label)} の仕様を見る" aria-label="仕様を見る">ⓘ</button></div>`;
     }).join('') + '</div>';
     if (box.dataset.h !== html) { box.innerHTML = html; box.dataset.h = html; }
   }
@@ -731,6 +731,8 @@
   window.addEventListener('pointerup', endTouch, true);
   window.addEventListener('pointercancel', endTouch, true);
   $('#inv').addEventListener('click', (ev) => {
+    const ct = ev.target.closest('[data-invcat]');
+    if (ct) { catalogDialog(ct.dataset.invcat); return; }
     const tb = ev.target.closest('[data-invtab]');
     if (tb) { UI.invTab = tb.dataset.invtab; renderInv(); return; }
     const sp = ev.target.closest('[data-spec]');
@@ -750,18 +752,31 @@
   function specDialog(key) {
     const e = NL.invGet(key); if (!e) return;
     const it = NL.ITEMS[e.item];
-    const rows = [['種類', CAT_N[it.cat]], ['在庫', `${e.n}`]];
+    const rows = [['種類', CAT_N[it.cat]]].concat(NL.unlimited ? [] : [['在庫', `${e.n}`]]);
     if (it.cat === 'dev') rows.push(['電源', it.power === 'poe' ? `PoE 受電（IEEE 802.3${it.pd || 'af'}）` : it.power === 'battery' ? 'バッテリー' : 'AC 電源']);
     if (it.br) rows.push(['録画時の平均ビットレート（例）', `${it.br} Mbps`]);
     if (it.ch) rows.push(['録画できるカメラ', `${it.ch} 台まで`], ['HDD', `${it.tb} TB（1 TB＝10¹² バイト）`], ['価格', ['いちばん安い', '2 番目に安い', '3 番目に安い', 'いちばん高い'][it.price - 1] || '—']);
     if (NL.CABLE[e.item]) rows.push(['最大距離', `${NL.CABLE[e.item].max} m`]);
     let dlg = $('#specDlg');
     if (!dlg) { dlg = document.createElement('div'); dlg.id = 'specDlg'; dlg.className = 'mdlg'; dlg.setAttribute('role', 'dialog'); document.body.appendChild(dlg); }
-    dlg.innerHTML = `<div class="box"><h3>${esc(it.label)}</h3><p>${esc(it.spec)}</p><table class="tbl">${rows.map(([k, v]) => `<tr><th>${esc(k)}</th><td>${esc(v)}</td></tr>`).join('')}</table>${e.note ? `<p class="warn">${esc(e.note)}</p>` : ''}<div class="btns"><button class="pri" data-d="close">閉じる</button></div></div>`;
+    dlg.innerHTML = `<div class="box"><h3>${esc(it.label)}</h3>${it.about ? `<p class="about"><b>どんな機器か：</b>${esc(it.about)}</p>` : ''}<p>${esc(it.spec)}</p><table class="tbl">${rows.map(([k, v]) => `<tr><th>${esc(k)}</th><td>${esc(v)}</td></tr>`).join('')}</table>${e.note ? `<p class="warn">${esc(e.note)}</p>` : ''}<div class="btns"><button class="pri" data-d="close">閉じる</button></div></div>`;
     dlg.hidden = false;
     dlg.onclick = (ev) => { if (ev.target === dlg || ev.target.closest('[data-d=close]')) dlg.hidden = true; };
   }
   UI.specDialog = specDialog;
+  // 分類ごとのカタログ：インベントリのタブの分類の全品目を一覧で見比べる（SPEC §3.1・Issue #7）
+  function catalogDialog(g) {
+    const keys = NL.inv.filter((e) => invGroup(e.item) === g).map((e) => e.item);
+    const it0 = (k) => NL.ITEMS[k];
+    const extra = (k) => { const it = it0(k); return it.price ? `価格はシリーズの中で${['いちばん安い', '2 番目に安い', '3 番目に安い', 'いちばん高い'][it.price - 1]}` : ''; };
+    let dlg = $('#specDlg');
+    if (!dlg) { dlg = document.createElement('div'); dlg.id = 'specDlg'; dlg.className = 'mdlg'; dlg.setAttribute('role', 'dialog'); document.body.appendChild(dlg); }
+    const name = (INV_TABS.find((t) => t[0] === g) || [, ''])[1];
+    dlg.innerHTML = `<div class="box wide"><h3>カタログ：${esc(name)}</h3><p class="dimt">仕様の値は説明用の例です（架空のものを含む）。</p><div class="tblw"><table class="tbl cat"><tr><th>品目</th><th>どんな機器か</th><th>主な仕様</th></tr>${keys.map((k) => `<tr><td><b>${esc(it0(k).label)}</b></td><td>${esc(it0(k).about || '')}</td><td>${esc([extra(k), it0(k).spec].filter(Boolean).join(' ／ '))}</td></tr>`).join('')}</table></div><div class="btns"><button data-d="close">閉じる</button></div></div>`;
+    dlg.hidden = false;
+    dlg.onclick = (ev) => { if (ev.target === dlg || ev.target.closest('[data-d=close]')) dlg.hidden = true; };
+  }
+  UI.catalogDialog = catalogDialog;
 
   // ---------- 再生制御・シナリオ ----------
   const scn = $('#scn');

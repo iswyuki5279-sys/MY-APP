@@ -80,6 +80,10 @@ body { padding-bottom: calc(84px + env(safe-area-inset-bottom)); }
 .invtabs { display: flex; gap: 4px; overflow-x: auto; margin-bottom: 6px; -webkit-overflow-scrolling: touch; }
 .invtab { flex: 0 0 auto; padding: 4px 10px; border: 1px solid var(--line); border-radius: 999px; background: #fff; color: var(--sub, #555); font-size: 12px; cursor: pointer; }
 .invtab span { margin-left: 4px; font-size: 11px; opacity: .7; }
+.invcat { flex: 0 0 auto; margin-left: auto; padding: 4px 10px; border: 1px solid var(--pri); border-radius: 999px; background: #fff; color: var(--pri); font-size: 12px; cursor: pointer; }
+.mdlg .box.wide { max-width: 860px; width: calc(100vw - 32px); }
+.mdlg .box .about { background: #f4f8fd; border-radius: 6px; padding: 6px 8px; }
+.tbl.cat td { font-size: 12px; vertical-align: top; }
 .invtab.on { background: var(--pri); border-color: var(--pri); color: #fff; }
 .condd > summary { cursor: pointer; list-style: none; display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; }
 .condd > summary::-webkit-details-marker { display: none; }
