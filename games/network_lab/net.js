@@ -1166,7 +1166,7 @@
         return;
       }
       const out = r.ifc;
-      NL.log(this, 'route', `ルーティング: 宛先 ${n2ip(ip.dst)} → 経路 ${n2ip(r.dst)}/${r.prefix}（${KIND[r.kind]}）に一致 → ${out.name} から${r.nh ? `次ホップ ${n2ip(r.nh)} へ` : '宛先へ直接'}転送（TTL ${ip0.ttl}→${ip.ttl}）`, null, { route: { dst: ip.dst, hit: { dst: r.dst, prefix: r.prefix, kind: r.kind }, rows: this.tableSnap() } });
+      NL.log(this, 'route', `ルーティング: 宛先 ${n2ip(ip.dst)} → 経路 ${n2ip(r.dst)}/${r.prefix}（${KIND[r.kind]}）に一致 → ${out.name} から${r.nh ? `ネクストホップ ${n2ip(r.nh)} へ` : '宛先へ直接'}転送（TTL ${ip0.ttl}→${ip.ttl}）`, null, { route: { dst: ip.dst, hit: { dst: r.dst, prefix: r.prefix, kind: r.kind }, rows: this.tableSnap() } });
       if (!natted && inIf.nat === 'inside' && out.nat === 'outside') {
         const rule = this.fwMatch(ip);
         if (rule && rule.action === 'DROP') {
@@ -1180,7 +1180,7 @@
       }
       const nh = r.nh || ip.dst;
       arpResolve(this, out, nh, (mac) => {
-        if (!mac) { NL.log(this, 'err', `次ホップ ${n2ip(nh)} の MAC を解決できず破棄`); return; }
+        if (!mac) { NL.log(this, 'err', `ネクストホップ ${n2ip(nh)} の MAC を解決できず破棄`); return; }
         const f = { src: out.mac, dst: mac, type: 'IPv4', ip };
         NL.tx(this, out.pi, f);
       });

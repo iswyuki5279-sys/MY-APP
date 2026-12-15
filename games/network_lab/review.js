@@ -4,7 +4,7 @@
  * 記録は学習記録とは別のキー netlab.review.v1 に保存し、レポート画面で集計・書き出しする。 */
 (function () {
   const KEY = 'netlab.review.v1';
-  const VER = 'v5.6';
+  const VER = 'v6.0';
   const REPO = 'iswyuki5279-sys/MY-APP';
   const LABEL = 'network-lab-review';
   const ARCH_KEY = 'netlab.review.arch.v1';
@@ -250,7 +250,7 @@
     if (url.length > 7000) { // URL に入りきらないときは、クリップボード経由で貼ってもらう
       viaClip = true;
       copy(md, true);
-      url = `${base}&body=${encodeURIComponent('（ここに、コピーされたレビューの Markdown を貼り付けてから「Submit new issue」を押してください）\n\n— NETWORK LAB から送信（' + rs.length + ' 件・本文が長いためクリップボード経由）')}`;
+      url = `${base}&body=${encodeURIComponent('<!-- この下に、コピーされたレビュー（' + rs.length + ' 件）の Markdown を貼り付けてから「Submit new issue」を押してください。この行は送信後の画面には表示されません -->\n\n')}`;
     }
     window.open(url, '_blank', 'noopener');
     const now = new Date().toISOString();

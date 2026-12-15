@@ -295,6 +295,7 @@
         ${cx.s ? `<div class="ctxcard"><h4>状況</h4><p>${rich(cx.s, { collect: true })}</p>${cx.cond ? `<h4>条件</h4><ul class="conds">${cx.cond.map((x) => `<li>${rich(x, { collect: true })}</li>`).join('')}</ul>` : ''}${docs ? `<h4 style="margin-top:8px">手元の資料</h4>${docs}` : ''}</div>` : ''}
         <h4 class="th4">達成すること</h4>
         <ul class="goals">${l.task.subs.map((t, j) => `<li class="${P.subs[j] ? 'done' : ''}"><span class="ck">${P.subs[j] ? '✓' : ''}</span><span>${rich(t, { collect: true })}</span></li>`).join('')}</ul>
+        <div id="tsum">${taskSum()}</div>
         <div id="thints" class="hints">${taskHints()}</div>
         <div id="wbox" class="wbox"></div>
         <div class="btns nav"><button data-p="back">← 図解に戻る</button><button class="pri" data-p="toquiz" ${nxt === -1 ? '' : 'disabled'}>確認問題へ →</button></div>${rvBar(taskItem(l, P.i))}</div>`;
@@ -321,6 +322,11 @@
   }
   // 段階ヒント：まだ達成していない最初の目標について、押したときだけ 1 段ずつ出す（SPEC §4.2）
   const HINT_KIND = ['考え方', '見る場所', '答え'];
+  // 操作課題をすべて達成したあとに出す「まとめ」（SPEC §4.3）
+  function taskSum() {
+    const l = P.l; if (!l || !l.task || !l.task.sum || P.subs.indexOf(false) !== -1) return '';
+    return `<div class="tsum"><b>まとめ</b>${rich(l.task.sum, { collect: true })}</div>`;
+  }
   function taskHints() {
     const H = P.l.task.hints || [];
     const j = P.subs.indexOf(false);
@@ -352,6 +358,7 @@
           li.querySelector('.ck').textContent = me.subs[k] ? '✓' : '';
         });
         const th = $('#thints'); if (th) th.innerHTML = taskHints();
+        const ts = $('#tsum'); if (ts) ts.innerHTML = taskSum();
         if (nxt === -1) learn.querySelector('[data-p="toquiz"]').disabled = false;
       },
       rich: (t) => rich(t, { collect: true }),

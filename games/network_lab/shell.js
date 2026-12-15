@@ -8,7 +8,7 @@
   const TH = window.NLPRACTICE || [];
   const G = window.NLG;
   const toast = (m) => window.NLtoast && window.NLtoast(m);
-  const KEYS = ['netlab.v2', 'netlab.review.v1', 'netlab.review.arch.v1', 'netlab.settings', 'netlab.scn'];
+  const KEYS = ['netlab.v2', 'netlab.review.v1', 'netlab.review.arch.v1', 'netlab.endless', 'netlab.settings', 'netlab.scn'];
 
   // ---------- 線のアイコン（下部メニュー・☰ メニュー） ----------
   const IC = {
@@ -42,7 +42,7 @@
   function renderHome(el) {
     const st = NLL.store;
     const done = L.filter((l) => st.les3[l.id]).length;
-    const sc = (window.NL && NL.SCENARIOS || []).filter((s) => s.goals().length);
+    const sc = (window.NL && NL.SCENARIOS || []).filter((s) => !s.endless && s.goals().length);
     const simN = sc.filter((s) => st.sim && st.sim[s.id]).length;
     const mast = TH.filter((t) => NLL.mastered(t.id)).length;
     const terms = G.list.filter((g) => st.terms[g.id] && st.terms[g.id].got).length;

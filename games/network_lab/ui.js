@@ -341,30 +341,37 @@
     // 何もないところをタップしたら、配線・設置をやめる
     if (UI.mode === 'wire' || UI.placing) setMode('select');
   }
-  // スマホで Ping・ポート疎通を押したら、キャンバスへ自動でスクロールしてパケットの流れを見せ、
-  // 結果が出たら元の位置へ戻す（SPEC §3.4）。途中で利用者が画面を触ったら戻さない
+  // ネクストホップに指定できるネットワーク（インターフェースごと）
+  function nhNets(d) {
+    const L = (d.ifs || []).filter((i) => i.ip && i.prefix).map((i) => `${i.name} 側 ${NL.u.n2ip(NL.u.netOf ? NL.u.netOf(i.ip, i.prefix) : i.ip)}/${i.prefix}`);
+    return L.length ? `（このルータでは ${L.join('・')} の中の相手）` : '';
+  }
+  // スマホで Ping・ポート疎通・今すぐ同期・今すぐ送信・アドレスの取り直しを押したら、キャンバスへ自動でスクロールして
+  // パケットの流れを見せ、結果（機器の上に出る ✓・✕ の表示）が出たら元の位置へ戻す（SPEC §3.4）。途中で利用者が画面を触ったら戻さない
   let testWatch = null;
-  function watchTest(d, dstS) {
+  function watchTest(d, dst, endRe) {
     if (!matchMedia('(max-width: 900px)').matches) return;
-    const dst = NL.u.ip2n(dstS); if (dst == null) return;
+    if (dst == null) return;
     if (testWatch) testWatch.stop();
     const sc = $('#scroller'), box = $('#canvasBox'), bar = $('#bar');
     const back = { y: window.scrollY, x: sc.scrollLeft };
     // 送信元と宛先の中間が見えるよう横にもスクロールする
-    const to = NL.S.devs.find((x) => x.ip === dst || (x.ifs || []).some((i) => i.ip === dst));
+    const to = dst ? NL.S.devs.find((x) => x !== d && (x.ip === dst || (x.ifs || []).some((i) => i.ip === dst))) : null;
     const cx = to ? (d.x + to.x) / 2 : d.x;
     const k = sc.scrollWidth / 1280;
     sc.scrollTo({ left: Math.max(0, cx * k - sc.clientWidth / 2), behavior: 'smooth' });
     window.scrollTo({ top: Math.max(0, box.getBoundingClientRect().top + window.scrollY - (bar ? bar.offsetHeight : 0) - 4), behavior: 'smooth' });
-    const prev = d.lastTest, t0 = Date.now();
-    let cancelled = false, timer = 0, ret = 0;
+    const t0 = Date.now(), p0 = performance.now();
+    let cancelled = false, timer = 0, ret = 0, quiet = Date.now();
     const onUser = () => { cancelled = true; stop(); };
     const stop = () => { clearInterval(timer); clearTimeout(ret); ['touchstart', 'wheel', 'keydown'].forEach((ev) => window.removeEventListener(ev, onUser, true)); testWatch = null; };
     // スクロールの動きが落ち着いてから、利用者の操作を見張る
     setTimeout(() => { if (testWatch === w) ['touchstart', 'wheel', 'keydown'].forEach((ev) => window.addEventListener(ev, onUser, { capture: true, passive: true })); }, 700);
     timer = setInterval(() => {
-      const done = d.lastTest !== prev && d.lastTest;
-      if (!done && Date.now() - t0 < 20000) return;
+      const done = NL.S.fx.some((f) => f.devId === d.id && f.at >= p0 && endRe.test(f.text));
+      // 途中で捨てられたとき（応答待ちのタイムアウトは 30 秒）は、パケットの動きが 3 秒止まった時点で戻す
+      if (NL.S.flights.length || S.paused) quiet = Date.now();
+      if (!done && Date.now() - quiet < 3000 && Date.now() - t0 < 20000) return;
       clearInterval(timer);
       // 結果（✓・✕ の表示）を少し見せてから戻す
       ret = setTimeout(() => {
@@ -672,12 +679,13 @@
     const docs = wrapIPs('<i></i>' + (sc.docs || []).map((d) => `<div class="sdoc"><h4>${esc(d.t)}</h4><div class="tblw"><table class="tbl"><tr>${d.head.map((h) => `<th>${esc(h)}</th>`).join('')}</tr>${d.rows.map((r) => `<tr>${r.map((x) => `<td>${rich(x)}</td>`).join('')}</tr>`).join('')}</table></div>${d.note ? `<p class="note">${rich(d.note)}</p>` : ''}</div>`).join('')).replace(/^<i><\/i>/, '');
     $('#pane-scn').innerHTML = `
       <h2>${esc(sc.title)}</h2>
+      ${sc.endless ? infHead() : ''}
       <section class="ssec sit"><h3>状況</h3><p>${rich(sc.situation)}</p></section>
       ${sc.conditions && sc.conditions.length ? `<section class="ssec"><h3>条件</h3><ul class="conds">${sc.conditions.map((x) => `<li>${rich(x)}</li>`).join('')}</ul></section>` : ''}
       ${docs ? `<section class="ssec"><h3>手元の資料</h3>${docs}</section>` : ''}
       ${c.goals.length ? '<section class="ssec"><h3>完了条件</h3><p class="note">すべて満たすとクリアです。困ったら各目標の「ヒント」を押してください（使った数はクリア時に表示されます）。</p><div id="goals"></div><div id="clear"></div></section>' : ''}
       <p class="note">画面の表示：「必要な情報だけ」では、この Step に関係する ${cats().map((k) => LAYER_T[k]).join('・')} の情報と、異常（電源なし・未接続など）を表示します。</p>
-      <div class="btns"><button data-act="reset">このシナリオを最初から</button></div>
+      <div class="btns"><button data-act="reset">${sc.endless ? 'この問題を最初から' : 'このシナリオを最初から'}</button>${sc.endless ? '<button class="pri" data-act="nextinf">🎲 次の問題</button>' : ''}</div>
       <details class="howto"><summary>操作のしかた・色の見かた</summary>
         <ul>
           <li>インベントリの機器カード → 設置場所をタップで設置。置いた機器はドラッグで移動できます（スマホは、機器をタップして選んでから指でなぞる。選んでいない機器の上をなぞると画面がスクロールします）。</li>
@@ -696,6 +704,30 @@
       </details>`;
     updGoals(true);
   }
+  // まだ見つかっていない障害を 1 件、ヒントとして出す（並び順の早いものから）
+  function revealFault(gi) {
+    const c = NL.cur; if (!c) return;
+    const g = NL.evalGoals()[gi]; if (!g || !g.found) return;
+    c.rev = c.rev || {}; c.rev[gi] = c.rev[gi] || {};
+    const si = g.subs.findIndex((x, k) => !x.ok && !c.rev[gi][k]);
+    if (si < 0) return;
+    c.rev[gi][si] = 1; c.hint[gi] = (c.hint[gi] || 0) + 1;
+    updGoals(true);
+  }
+  UI.revealFault = revealFault;
+  // 無限モードの記録（クリア数・ヒントなしのクリア数・ヒントなしの連続クリア）
+  const INF_KEY = 'netlab.endless';
+  const infStat = () => { try { return Object.assign({ n: 0, clean: 0, streak: 0, best: 0 }, JSON.parse(localStorage.getItem(INF_KEY) || '{}')); } catch (e) { return { n: 0, clean: 0, streak: 0, best: 0 }; } };
+  function infCleared() {
+    const r = infStat(), clean = hintsUsed() === 0;
+    r.n++; if (clean) { r.clean++; r.streak++; r.best = Math.max(r.best, r.streak); } else r.streak = 0;
+    try { localStorage.setItem(INF_KEY, JSON.stringify(r)); } catch (e) { /* 保存できない環境では無視 */ }
+    const h = document.querySelector('#pane-scn .infhead'); if (h) h.outerHTML = infHead();
+  }
+  function infHead() {
+    const r = infStat();
+    return `<div class="infhead"><span>問題 <b>#${NL.endless.seed}</b>・障害 ${(NL.endless.faults || []).length} つ</span><span>クリア ${r.n} 回（ヒントなし ${r.clean} 回）</span><span>ヒントなしの連続 ${r.streak}（最高 ${r.best}）</span></div>`;
+  }
   const hintsUsed = () => Object.values((NL.cur && NL.cur.hint) || {}).reduce((a, b) => a + b, 0);
   function updGoals(force) {
     const c = NL.cur;
@@ -703,16 +735,27 @@
     if (!c || !box) return;
     const ev = NL.evalGoals();
     const html = ev.map((g, gi) => {
-      const subs = g.subs.map((x) => `<li class="${x.ok ? 'done' : ''}"><span class="ck">${x.ok ? '✓' : ''}</span><span>${g.found && !x.ok ? '<span class="dimt">？？？（まだ見つかっていない）</span>' : rich(x.t)}</span></li>`).join('');
+      // 障害の切り分け（found）：まだ見つかっていない障害を 1 件ずつヒントとして出し、その直し方も別に出せる（SPEC §3.6）
+      const rv = (c.rev && c.rev[gi]) || {};
+      const subs = g.subs.map((x, si) => {
+        let body;
+        if (!g.found) body = rich(x.t);
+        else if (x.ok) body = rich(x.t) + (rv[si] ? ' <span class="hintused">💡 ヒント</span>' : '');
+        else if (rv[si]) body = `<span class="fhint">💡 ${rich(x.t)}<span class="dimt">（ヒントで判明・まだ直っていません）</span></span>${x.fix ? (rv[si] >= 2 ? `<span class="fix">🔧 ${rich(x.fix)}</span>` : `<button class="sm" data-fix="${gi}:${si}">🔧 直し方を見る</button>`) : ''}`;
+        else body = '<span class="dimt">？？？（まだ見つかっていない）</span>';
+        return `<li class="${x.ok ? 'done' : ''}"><span class="ck">${x.ok ? '✓' : ''}</span><span>${body}</span></li>`;
+      }).join('');
       const n = g.subs.filter((x) => x.ok).length;
       const hn = c.hint[gi] || 0;
-      const hs = g.hints.length ? `<div class="hints">${g.hints.slice(0, hn).map((h, k) => `<p class="hint"><b>ヒント ${k + 1}</b>${rich(h)}</p>`).join('')}${hn < g.hints.length && !g.ok ? `<button data-hint="${gi}">💡 ヒント ${hn + 1} を見る（${['考え方', '見る場所', '答え'][hn] || ''}）</button>` : ''}</div>` : '';
+      const left = g.found ? g.subs.filter((x, si) => !x.ok && !rv[si]).length : 0;
+      const fh = g.found && left ? `<div class="hints"><button data-fhint="${gi}">💡 障害のヒントを見る（まだ見つかっていない障害 ${left} 件）</button></div>` : '';
+      const hs = fh ? fh : g.hints.length ? `<div class="hints">${g.hints.slice(0, hn).map((h, k) => `<p class="hint"><b>ヒント ${k + 1}</b>${rich(h)}</p>`).join('')}${hn < g.hints.length && !g.ok ? `<button data-hint="${gi}">💡 ヒント ${hn + 1} を見る（${['考え方', '見る場所', '答え'][hn] || ''}）</button>` : ''}</div>` : '';
       return `<div class="goal${g.ok ? ' done' : ''}${g.opt ? ' opt' : ''}${g.found ? ' found' : ''}"><div class="gh"><span class="gk">${g.ok ? '✓' : g.found ? '🔎' : gi + 1}</span><b>${rich(g.t)}</b><span class="gc">${n}/${g.subs.length}</span></div><ul class="goals">${subs}</ul>${hs}</div>`;
     }).join('');
     if (force || box.dataset.h !== html) { box.innerHTML = html; box.dataset.h = html; }
     const all = ev.every((g) => g.opt || g.ok);
-    if (all && !c.done) { c.done = true; toast('🎉 このステップの完了条件をすべて満たしました'); if (window.NLL && NLL.simDone) NLL.simDone(c.sc.id); }
-    $('#clear').innerHTML = c.done ? `<div class="clear">🎉 クリア！（使ったヒント ${hintsUsed()}）次のステップへ進みましょう</div>` : '';
+    if (all && !c.done) { c.done = true; toast('🎉 このステップの完了条件をすべて満たしました'); if (window.NLL && NLL.simDone) NLL.simDone(c.sc.id); if (c.sc.endless) infCleared(); }
+    $('#clear').innerHTML = !c.done ? '' : c.sc.endless ? `<div class="clear">🎉 クリア！（問題 #${NL.endless.seed}・使ったヒント ${hintsUsed()}）<div class="btns"><button class="pri" data-act="nextinf">🎲 次の問題へ</button></div></div>` : `<div class="clear">🎉 クリア！（使ったヒント ${hintsUsed()}）次のステップへ進みましょう</div>`;
   }
 
   // ---------- 機器設定欄 ----------
@@ -813,8 +856,10 @@
     return `
     <section><h4>インターフェース</h4>${ifRows}<div class="btns"><button class="pri" data-act="ifapply">インターフェース設定を適用</button></div></section>
     <section><h4>ルーティングテーブル</h4><div data-dyn="rtable"></div>
-      <div class="addrt"><input id="rDst" placeholder="宛先ネットワーク x.x.x.x" inputmode="decimal"><input id="rMask" placeholder="マスク x.x.x.x または /nn"><input id="rNh" placeholder="次ホップ x.x.x.x" inputmode="decimal"><button data-act="radd">追加</button></div>
-      <p class="note">宛先IPと各経路を「マスクで切り出したネットワーク部」で比べ、一致した中で最も長いマスク（ロンゲストマッチ）を使います。0.0.0.0/0 はどの宛先にも一致する最後の受け皿です。</p></section>
+      <h5 class="sub">経路を追加</h5>
+      <div class="addrt"><label>宛先ネットワーク<input id="rDst" placeholder="x.x.x.x" inputmode="decimal"></label><label>マスク<input id="rMask" placeholder="x.x.x.x または /nn"></label><label>ネクストホップ<input id="rNh" placeholder="隣のルータの x.x.x.x" inputmode="decimal"></label><button data-act="radd">追加</button></div>
+      <p class="note"><b>[[nexthop|ネクストホップ]]</b>：その宛先へ送るとき、このルータが次にパケットを渡す相手（隣のルータ）の IP アドレス。ARP で MAC アドレスを調べて渡すので、このルータのインターフェースと同じネットワークにいる相手しか指定できません${nhNets(d)}。</p>
+      <p class="note">宛先IPと各経路を「マスクで切り出したネットワーク部」で比べ、一致した中で最も長いマスク（ロンゲストマッチ）を使います。0.0.0.0/0 はどの宛先にも一致する最後の受け皿です（[[default-route|デフォルトルート]]）。</p></section>
     ${d.type === 'router' ? `<section><h4>NAT（NAPT）</h4><label class="chk"><input type="checkbox" data-act="nat" ${d.nat.on ? 'checked' : ''}> 内側→外側の通信で送信元をWAN側アドレスに変換する</label><div data-dyn="nat"></div></section>
     <section><h4>ファイアウォール（内側 → 外側の転送に適用）</h4>${fwRows}<div class="btns"><button data-act="fwadd">ルールを追加</button></div></section>
     <section><h4>DHCP サーバ（LAN 側）</h4><label class="chk"><input type="checkbox" data-act="dhcp" ${d.dhcp.on ? 'checked' : ''}> DHCP サーバ機能を有効にする</label>
@@ -896,7 +941,7 @@
       setDyn('arp', arpHtml(d.arp));
     } else if (k === 'router') {
       const rows = d.table();
-      setDyn('rtable', '<p class="note">C=直接接続 ／ S=スタティック ／ D=デフォルトルート</p><table class="tbl mono rt"><tr><th>種別</th><th>宛先/マスク</th><th>次ホップ</th><th>IF</th><th></th></tr>' + rows.map((r) => r.bad
+      setDyn('rtable', '<p class="note">C=直接接続 ／ S=スタティック ／ D=デフォルトルート</p><table class="tbl mono rt"><tr><th>種別</th><th>宛先/マスク</th><th>ネクストホップ</th><th>IF</th><th></th></tr>' + rows.map((r) => r.bad
         ? `<tr class="bad"><td>?</td><td colspan="3">不正な経路 ${esc(r.r.dst)} ${esc(r.r.mask)} → ${esc(r.r.nh)}</td><td><button data-act="rdel" data-k="${r.idx}">削除</button></td></tr>`
         : `<tr class="${r.kind === 'D' ? 'def' : ''} ${r.up ? '' : 'down'}"><td title="${NL.ROUTE_KIND[r.kind]}">${r.kind}</td><td>${n2ip(r.dst)}/${r.prefix}</td><td>${r.nh ? n2ip(r.nh) : '直接'}</td><td>${r.ifc ? esc(r.ifc.name) : '<span class="err">到達不可</span>'}</td><td>${r.kind !== 'C' ? `<button data-act="rdel" data-k="${r.idx}">削除</button>` : ''}</td></tr>`).join('') + '</table>');
       if (d.type === 'router') {
@@ -972,12 +1017,12 @@
         paneDev();
         break;
       }
-      case 'renew': d.startAddr(); break;
-      case 'sync': d.cfg.sntp = ipOnly(val('[data-c=sntp]')); d.sntpSync(true); break;
+      case 'renew': if (d.cfg.mode === 'dhcp') { const r = NL.S.devs.find((x) => x.type === 'router'); watchTest(d, r ? r.ifs[0].ip : 0, /DHCP 取得|169\.254|IP 競合/); } d.startAddr(); break;
+      case 'sync': d.cfg.sntp = ipOnly(val('[data-c=sntp]')); watchTest(d, d.sntpTarget(), /時刻同期|同期失敗|送信不可/); d.sntpSync(true); break;
       case 'skew': d.skew(); break;
-      case 'status': d.cfg.mgmt = ipOnly(val('[data-c=mgmt]')); d.statusSend(); break;
-      case 'ping': UI.lastDst = ipOnly(val('#tDst')); watchTest(d, UI.lastDst); d.ping(UI.lastDst); break;
-      case 'port': UI.lastDst = ipOnly(val('#tDst')); UI.lastPort = val('#tPort'); watchTest(d, UI.lastDst); d.portTest(val('#tProto'), UI.lastPort, UI.lastDst); break;
+      case 'status': d.cfg.mgmt = ipOnly(val('[data-c=mgmt]')); watchTest(d, NL.u.ip2n(d.cfg.mgmt), /管理通信|送信不可/); d.statusSend(); break;
+      case 'ping': UI.lastDst = ipOnly(val('#tDst')); watchTest(d, NL.u.ip2n(UI.lastDst), /^Ping |送信不可/); d.ping(UI.lastDst); break;
+      case 'port': UI.lastDst = ipOnly(val('#tDst')); UI.lastPort = val('#tPort'); watchTest(d, NL.u.ip2n(UI.lastDst), / (OPEN|NG)$|送信不可/); d.portTest(val('#tProto'), UI.lastPort, UI.lastDst); break;
       case 'punplug': NL.setPlug(d.ports[+b.dataset.k].link, false); break;
       case 'pplug': NL.setPlug(d.ports[+b.dataset.k].link, true); break;
       case 'padmin': NL.setAdmin(d, +b.dataset.k, !d.ports[+b.dataset.k].admin); NL.log(d, 'info', `ポート ${d.ports[+b.dataset.k].name} を${d.ports[+b.dataset.k].admin ? '有効化' : '無効化'}`); break;
@@ -988,7 +1033,7 @@
         break;
       case 'radd': {
         const dIn = val('#rDst'), r = { dst: ipOnly(dIn), mask: val('#rMask') || (dIn.includes('/') ? '/' + dIn.split('/')[1].trim() : ''), nh: ipOnly(val('#rNh')) };
-        if (ip2n(r.dst) == null || parsePrefix(r.mask) == null || ip2n(r.nh) == null) { toast('宛先・マスク・次ホップを正しく入力してください'); break; }
+        if (ip2n(r.dst) == null || parsePrefix(r.mask) == null || ip2n(r.nh) == null) { toast('宛先・マスク・ネクストホップを正しく入力してください'); break; }
         d.routes.push(r);
         NL.log(d, 'ok', `経路を追加: ${r.dst}/${parsePrefix(r.mask)} → ${r.nh}`);
         paneDev();
@@ -1010,8 +1055,18 @@
   $('#pane-scn').addEventListener('click', (e) => {
     const h = e.target.closest('[data-hint]');
     if (h) { const gi = +h.dataset.hint; NL.cur.hint[gi] = (NL.cur.hint[gi] || 0) + 1; updGoals(true); return; }
+    const fh = e.target.closest('[data-fhint]');
+    if (fh) { revealFault(+fh.dataset.fhint); return; }
+    const fx = e.target.closest('[data-fix]');
+    if (fx) {
+      const [gi, si] = fx.dataset.fix.split(':').map(Number), c = NL.cur;
+      c.rev = c.rev || {}; c.rev[gi] = c.rev[gi] || {};
+      if ((c.rev[gi][si] || 0) < 2) { c.rev[gi][si] = 2; c.hint[gi] = (c.hint[gi] || 0) + 1; }
+      updGoals(true); return;
+    }
     const b = e.target.closest('[data-act=reset]');
     if (b) load(NL.cur.sc.id);
+    if (e.target.closest('[data-act=nextinf]')) { NL.endless.seed = NL.endless.newSeed(); load('inf'); }
   });
 
   // ---------- ログ ----------
