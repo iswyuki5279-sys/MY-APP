@@ -95,6 +95,48 @@
   function sheet(title, body, back) {
     return `<div class="msheet" role="dialog" aria-label="${esc(title)}"><div class="mhead">${back ? '<button data-mn="top">← 戻る</button>' : ''}<b>${esc(title)}</b><button data-mn="close" aria-label="閉じる">✕</button></div><div class="mbody">${body}</div></div>`;
   }
+  // ---------- 実機カメラの仕様（参考）（v7.5・SPEC §4.6）----------
+  // メーカーの公開資料から数値の仕様だけを自前の表にしたもの。データ（catalog/catalog_data.js）は開いたときに読み込む
+  const CAT = { shape: 'all', out: 'all', maker: 'all', q: '' };
+  const SHAPE = { box: ['ボックス', 'camera'], bullet: ['バレット', 'bullet'], dome: ['ドーム', 'dome'], pano: ['全方位・マルチセンサー', 'fisheye'], ptz: ['PTZ', 'ptz'] };
+  function loadCatalog() {
+    if (window.NLCATALOG || document.getElementById('catJs')) return;
+    const sc = document.createElement('script');
+    const v = (/[?&]v=([\d.]+)/.exec((document.querySelector('script[src*="shell.js"]') || {}).src || '') || [])[1] || '';
+    sc.id = 'catJs'; sc.src = 'catalog/catalog_data.js' + (v ? '?v=' + v : '');
+    sc.onload = () => { if (view === 'catalog' && !menu.hidden) renderMenu(); };
+    sc.onerror = () => { const b = menu.querySelector('#catList'); if (b) b.innerHTML = '<p class="note">データを読み込めませんでした。通信状態を確かめて、開き直してください。</p>'; };
+    document.head.appendChild(sc);
+  }
+  const catItems = () => {
+    const C = window.NLCATALOG; if (!C) return [];
+    const q = CAT.q.trim().toLowerCase();
+    return C.items.filter((x) => (CAT.shape === 'all' || x.shape === CAT.shape) && (CAT.maker === 'all' || x.maker === CAT.maker) && (CAT.out === 'all' || (CAT.out === 'out') === x.outdoor) && (!q || x.model.toLowerCase().includes(q)));
+  };
+  function catalogList() {
+    const L = catItems();
+    if (!window.NLCATALOG) return '<p class="note">読み込み中…</p>';
+    if (!L.length) return '<p class="note">条件に合う機種がありません。</p>';
+    return `<p class="dimt">${L.length} 機種</p>` + L.map((x) => {
+      const sh = SHAPE[x.shape];
+      const chips = [sh[0], `${x.mp} MP`, x.poe ? `PoE ${x.poe}` : 'PoE：公式で確認', x.outdoor ? '屋外対応' : '屋内用', x.ir ? '赤外線照明' : '', x.vandal ? '耐衝撃' : '', x.zoom ? `光学 ${x.zoom} 倍` : '', x.tier].filter(Boolean);
+      return `<div class="catrow"><div class="catic">${window.NLART ? NLART.icon(sh[1], 40) : ''}</div><div class="catb"><b>${esc(x.model)}</b><div class="catchips">${chips.map((c) => `<span>${esc(c)}</span>`).join('')}</div>
+        <div class="catlk"><a href="${esc(x.url)}" target="_blank" rel="noopener">公式ページ</a><a href="https://www.google.com/search?q=${encodeURIComponent(x.model + ' 仕様')}" target="_blank" rel="noopener">ウェブで検索</a></div></div></div>`;
+    }).join('');
+  }
+  function catalogBody() {
+    loadCatalog();
+    const C = window.NLCATALOG;
+    const makers = C ? [...new Set(C.items.map((x) => x.maker))] : [];
+    const btn = (k, v, t) => `<button data-mn="cat:${k}:${v}" class="${CAT[k] === v ? 'on' : ''}">${esc(t)}</button>`;
+    return `<p class="note">メーカーの公開資料から、カメラの主な仕様（数値）だけをまとめた参考の表です。防爆・サーマル・車載など特殊な用途の機種は載せていません（「ウェブで検索」から探せます）。値は確認日の時点のもので、最新の情報・詳しい仕様は各社の公式ページで確かめてください。カメラの絵は形の大まかな分類で、実物の外観ではありません。</p>
+      <div class="btns catf">${btn('shape', 'all', 'すべての形')}${Object.entries(SHAPE).map(([k, v]) => btn('shape', k, v[0])).join('')}</div>
+      <div class="btns catf">${btn('out', 'all', '屋内・屋外')}${btn('out', 'out', '屋外対応')}${btn('out', 'in', '屋内用')}${makers.length > 1 ? btn('maker', 'all', 'すべてのメーカー') + makers.map((m) => btn('maker', m, m)).join('') : ''}</div>
+      <input id="catQ" class="catq" placeholder="型番で絞り込む（例：M3215）" value="${esc(CAT.q)}" autocomplete="off">
+      <div id="catList">${catalogList()}</div>
+      ${C ? `<h4>出典</h4><ul class="howl">${C.sources.map((s) => `<li>${esc(s.maker)}：<a href="${esc(s.url)}" target="_blank" rel="noopener">${esc(s.t)}</a>（確認日 ${esc(s.checked)}）</li>`).join('')}</ul><ul class="howl">${C.notes.map((n) => `<li>${esc(n)}</li>`).join('')}</ul>
+      <p class="note">AXIS は Axis AB の商標です。各社の製品名は各社の商標または登録商標です。この表は各社の公式資料ではありません。</p>` : ''}`;
+  }
   function renderMenu() {
     const nrev = window.NLREV ? NLREV.count() : 0;
     if (view === 'top') {
@@ -107,7 +149,7 @@
         <div class="mlist"><button data-mn="bk:save">バックアップを保存</button><button data-mn="bk:load">バックアップから復元</button><button data-mn="bk:reset" class="${clearSure ? 'danger' : ''}">${clearSure ? '本当にリセットする（もう一度押す）' : '学習記録をリセット'}</button></div>
         <p class="note">記録はこの端末のこのブラウザだけに保存されています。端末を替えるときは、バックアップを保存して新しい端末で復元してください。リセットしても教材レビューは消えません。</p>
         <h4 class="mh">${icon('settings')}その他</h4>
-        <div class="mlist"><button data-mn="settings">設定</button><button data-mn="howto">使い方</button><button data-mn="about">この教材について</button><a class="mlink" href="../../index.html">← アプリ集のメニューへ戻る</a></div>`);
+        <div class="mlist"><button data-mn="settings">設定</button><button data-mn="howto">使い方</button><button data-mn="about">この教材について</button><button data-mn="catalog">📷 実機カメラの仕様（参考）</button><a class="mlink" href="../../index.html">← アプリ集のメニューへ戻る</a></div>`);
     } else if (view === 'settings') {
       const opt = (k, v, t) => `<button data-set="${k}:${v}" class="${String(SET[k]) === String(v) ? 'on' : ''}">${t}</button>`;
       menu.innerHTML = sheet('設定', `
@@ -125,6 +167,10 @@
           <li><b>📖 辞典</b>：点線の下線の用語を押すと登録されます。</li>
           <li><b>📝 わかりづらい点を報告</b>：各設問の下から送れます。集めた報告は ☰ メニューの「教材レビュー」から書き出せます。</li>
         </ol>`, true);
+    } else if (view === 'catalog') {
+      menu.innerHTML = sheet('実機カメラの仕様（参考）', catalogBody(), true);
+      const q = menu.querySelector('#catQ');
+      if (q) { q.oninput = () => { CAT.q = q.value; const box = menu.querySelector('#catList'); if (box) box.innerHTML = catalogList(); }; }
     } else if (view === 'about') {
       menu.innerHTML = sheet('この教材について', `
         <p>学習教材のため、正確さを最優先しています。数値・用語・挙動は次の一次資料で確認したものを使っています。</p>
@@ -163,7 +209,8 @@
     if (a !== 'bk:reset') clearSure = false;
     if (a === 'close') return closeMenu();
     if (a === 'case') { closeMenu(); if (window.NLREV) NLREV.caseDialog(); return; }
-    if (a === 'top' || a === 'settings' || a === 'howto' || a === 'about') { view = a; renderMenu(); return; }
+    if (a === 'top' || a === 'settings' || a === 'howto' || a === 'about' || a === 'catalog') { view = a; renderMenu(); return; }
+    if (a.startsWith('cat:')) { const [, k, v] = a.split(':'); CAT[k] = v; renderMenu(); return; }
     if (a === 'rv:open') { closeMenu(); NLL.setMode('report'); return; }
     if (a === 'rv:send') NLREV.sendGitHub();
     if (a === 'rv:copy') NLREV.copyMd();

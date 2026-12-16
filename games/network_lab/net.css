@@ -93,6 +93,14 @@ body { padding-bottom: calc(84px + env(safe-area-inset-bottom)); }
 .casef textarea { min-height: 64px; }
 .casef input, .casef textarea, .casef select { width: 100%; box-sizing: border-box; font: inherit; padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; }
 .hcase { border-left: 4px solid var(--pri); }
+.catrow { display: flex; gap: 10px; padding: 8px 0; border-bottom: 1px solid var(--line); }
+.catic { flex: 0 0 44px; }
+.catb { min-width: 0; flex: 1; }
+.catchips { display: flex; flex-wrap: wrap; gap: 4px; margin: 4px 0; }
+.catchips span { font-size: 11px; padding: 1px 7px; border-radius: 999px; background: #eef3f9; color: #34495e; }
+.catlk { display: flex; gap: 12px; font-size: 12px; }
+.catf button.on { background: var(--pri); color: #fff; border-color: var(--pri); }
+.catq { width: 100%; box-sizing: border-box; margin: 6px 0; padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; font: inherit; }
 .invtab.on { background: var(--pri); border-color: var(--pri); color: #fff; }
 .condd > summary { cursor: pointer; list-style: none; display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; }
 .condd > summary::-webkit-details-marker { display: none; }
