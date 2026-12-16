@@ -95,10 +95,14 @@
   function sheet(title, body, back) {
     return `<div class="msheet" role="dialog" aria-label="${esc(title)}"><div class="mhead">${back ? '<button data-mn="top">← 戻る</button>' : ''}<b>${esc(title)}</b><button data-mn="close" aria-label="閉じる">✕</button></div><div class="mbody">${body}</div></div>`;
   }
-  // ---------- 実機カメラの仕様（参考）（v7.5・SPEC §4.6）----------
+  // ---------- 実機の仕様（参考）（v7.5・v7.7 で詳細と録画機・周辺機器・SPEC §4.6）----------
   // メーカーの公開資料から数値の仕様だけを自前の表にしたもの。データ（catalog/catalog_data.js）は開いたときに読み込む
-  const CAT = { shape: 'all', out: 'all', maker: 'all', q: '' };
+  const CAT = { tab: 'cam', shape: 'all', out: 'all', maker: 'all', rt: 'all', pc: 'all', q: '' };
   const SHAPE = { box: ['ボックス', 'camera'], bullet: ['バレット', 'bullet'], dome: ['ドーム', 'dome'], pano: ['全方位・マルチセンサー', 'fisheye'], ptz: ['PTZ', 'ptz'] };
+  const RTYPE = { nvr: ['NVR（IP カメラ用）', 'nvr'], dvr: ['DVR（アナログ用）', 'dvr'], hybrid: ['ハイブリッド（両方）', 'dvr'] };
+  const PCAT = { poe_switch: ['PoE スイッチ', 'poesw'], injector: ['PoE インジェクタ', 'injector'], encoder: ['エンコーダ', 'encoder'], coax_lan: ['同軸 LAN 変換', 'mc'], media_converter: ['メディアコンバータ', 'mc'], other: ['その他', 'server'] };
+  // PoE の Class ごとの受電側（PD）で使える電力の上限（IEEE 802.3af/at/bt。SPEC §4.6）
+  const PDW = { 0: 12.95, 1: 3.84, 2: 6.49, 3: 12.95, 4: 25.5, 5: 40, 6: 51, 7: 62, 8: 71.3 };
   function loadCatalog() {
     if (window.NLCATALOG || document.getElementById('catJs')) return;
     const sc = document.createElement('script');
@@ -108,34 +112,101 @@
     sc.onerror = () => { const b = menu.querySelector('#catList'); if (b) b.innerHTML = '<p class="note">データを読み込めませんでした。通信状態を確かめて、開き直してください。</p>'; };
     document.head.appendChild(sc);
   }
+  const catSet = () => { const C = window.NLCATALOG; if (!C) return []; return CAT.tab === 'rec' ? (C.recorders || []) : CAT.tab === 'per' ? (C.peripherals || []) : C.items; };
   const catItems = () => {
-    const C = window.NLCATALOG; if (!C) return [];
     const q = CAT.q.trim().toLowerCase();
-    return C.items.filter((x) => (CAT.shape === 'all' || x.shape === CAT.shape) && (CAT.maker === 'all' || x.maker === CAT.maker) && (CAT.out === 'all' || (CAT.out === 'out') === x.outdoor) && (!q || x.model.toLowerCase().includes(q)));
+    return catSet().filter((x) => (CAT.maker === 'all' || x.maker === CAT.maker) && (!q || x.model.toLowerCase().includes(q)) && (
+      CAT.tab === 'rec' ? (CAT.rt === 'all' || x.d.rec_type === CAT.rt)
+        : CAT.tab === 'per' ? (CAT.pc === 'all' || x.d.category === CAT.pc)
+          : (CAT.shape === 'all' || x.shape === CAT.shape) && (CAT.out === 'all' || (CAT.out === 'out') === x.outdoor)));
   };
+  // ---- 詳細の値の書き方 ----
+  const sp = (v) => String(v).split(';');
+  const num = (v, u) => (v === undefined ? '' : sp(v).join('／') + (u || ''));
+  const rng = (v, u) => { if (v === undefined) return ''; const s = String(v); if (s.includes(';')) return sp(s).join('／') + u + ' から選択'; if (/^[\d.]+-[\d.]+$/.test(s)) return s.replace('-', '〜') + u; return s + u; };
+  const dims = (v) => (v === undefined ? '' : String(v).replace(/x/g, ' × ') + ' mm');
+  const wt = (v) => (v === undefined ? '' : +v >= 1000 ? `${+(v / 1000).toFixed(2)} kg` : `${v} g`);
+  const yn = (v) => (v === undefined ? '' : v === 'TRUE' ? 'あり' : v === 'FALSE' ? 'なし' : v);
+  const lan = (v) => (v === undefined ? '' : sp(v).map((x) => x.replace(/^(\d+)M$/, '$1 Mbps').replace(/^(\d+)G$/, '$1 Gbps')).join('／'));
+  function poeTxt(d) {
+    const std = d.poe_standard ? sp(d.poe_standard).map((x) => 'IEEE ' + x).join('・') : '';
+    const cls = d.poe_class ? sp(d.poe_class).map((c) => `Class ${c}` + (PDW[c] !== undefined ? `（受電側 最大 ${PDW[c]}W）` : '')).join('・') : '';
+    return [std, cls].filter(Boolean).join(' ');
+  }
+  function camRows(x) {
+    const d = x.d, n = +d.sensors || 1;
+    const res = d.max_resolution ? d.max_resolution.replace('x', ' × ') + `（${n > 1 ? n + ' 眼 × ' : ''}${d.mp}MP）` : '';
+    const lux = d.min_lux_color ? `${d.min_lux_color} lx` + (d.min_lux_cond ? `（${sp(d.min_lux_cond).join('・')}）` : '') : '';
+    const fl = d.focal_mm ? rng(d.focal_mm, 'mm') + (/^[\d.]+$/.test(d.focal_mm) ? '（固定）' : /-/.test(d.focal_mm) ? '（可変）' : '') : '';
+    return [
+      ['映像とレンズ', [['解像度', res, 'max_resolution'], ['最大フレームレート', num(d.max_fps, ' fps'), 'max_fps'], ['圧縮方式', num(d.codec).replace(/／/g, '・'), 'codec'], ['センサーの大きさ', d.sensor ? d.sensor + ' 型' : '', 'sensor'], ['焦点距離', fl, 'focal_mm'], ['水平画角', rng(d.hfov_deg, '°'), 'hfov_deg'], ['光学ズーム', num(d.zoom_x, ' 倍'), 'zoom_x']]],
+      ['夜間と逆光', [['赤外線照明', d.ir === 'TRUE' ? (d.ir_m ? `あり（最大 ${d.ir_m}m）` : 'あり') : yn(d.ir), 'ir'], ['最低照度（カラー）', lux, 'min_lux_color'], ['WDR（逆光補正）', num(d.wdr_db, ' dB'), 'wdr_db']]],
+      ['電源と接続', [['PoE', poeTxt(d), 'poe_standard'], ['最大消費電力', num(d.power_w_max, ' W'), 'power_w_max'], ['LAN', lan(d.lan), 'lan']]],
+      ['設置・入出力・その他', [['防塵・防水', d.ip_rating || '', 'ip_rating'], ['耐衝撃', d.ik_rating || '', 'ik_rating'], ['動作温度', d.temp_min_c !== undefined ? `${d.temp_min_c}〜${d.temp_max_c}℃` : '', 'temp_min_c'], ['寸法', dims(d.size_mm), 'size_mm'], ['重量', wt(d.weight_g), 'weight_g'], ['音声', yn(d.audio), 'audio'], ['アラーム入力／出力', d.alarm_in !== undefined || d.alarm_out !== undefined ? `${d.alarm_in || '-'}／${d.alarm_out || '-'}` : '', 'alarm_in'], ['microSD', d.sd_max_gb ? `最大 ${d.sd_max_gb}GB` : '', 'sd_max_gb'], ['ONVIF', d.onvif ? 'Profile ' + sp(d.onvif).join('/') : '', 'onvif'], ['プロトコル', num(d.protocols).replace(/／/g, '・'), 'protocols'], ['セキュリティ', num(d.security).replace(/／/g, '・'), 'security'], ['AI 検知', num(d.ai).replace(/／/g, '・'), 'ai']]],
+    ];
+  }
+  function recRows(x) {
+    const d = x.d;
+    return [
+      ['録画', [['種類', RTYPE[d.rec_type] ? RTYPE[d.rec_type][0] : '', 'rec_type'], ['つなげる台数', num(d.max_ch, ' ch'), 'max_ch'], ['受信帯域', num(d.max_throughput_mbps, ' Mbps'), 'max_throughput_mbps'], ['圧縮方式', num(d.codec).replace(/／/g, '・'), 'codec'], ['最大の録画解像度', (d.max_rec_resolution || '').replace('x', ' × '), 'max_rec_resolution']]],
+      ['保存', [['HDD を入れる台数', num(d.hdd_bays, ' 台'), 'hdd_bays'], ['1 台あたりの容量', num(d.hdd_max_tb_per_bay, ' TB'), 'hdd_max_tb_per_bay'], ['RAID', num(d.raid).replace(/RAID /g, '').replace(/／/g, '・'), 'raid']]],
+      ['電源と接続', [['PoE ポート', d.poe_ports && d.poe_ports !== '0' ? d.poe_ports + ' ポート' : d.poe_ports === '0' ? 'なし' : '', 'poe_ports'], ['PoE の規格', d.poe_standard ? sp(d.poe_standard).map((v) => 'IEEE ' + v).join('・') : '', 'poe_standard'], ['PoE で給電できる合計', num(d.poe_budget_w, ' W'), 'poe_budget_w'], ['LAN ポート', num(d.lan_ports, ' 個'), 'lan_ports'], ['消費電力', num(d.power_w_max, ' W'), 'power_w_max']]],
+      ['設置・互換', [['寸法', dims(d.size_mm), 'size_mm'], ['重量', wt(d.weight_g), 'weight_g'], ['ONVIF', d.onvif ? 'Profile ' + sp(d.onvif).join('/') : '', 'onvif'], ['プロトコル', num(d.protocols).replace(/／/g, '・'), 'protocols'], ['セキュリティ', num(d.security).replace(/／/g, '・'), 'security']]],
+    ];
+  }
+  function perRows(x) {
+    const d = x.d;
+    return [
+      ['ポートと給電', [['種類', PCAT[d.category] ? PCAT[d.category][0] : '', 'category'], ['ポート', d.ports ? sp(d.ports).map((p) => p.replace(':', ' ×')).join('・') : '', 'ports'], ['PoE ポート', d.poe_ports && d.poe_ports !== '0' ? d.poe_ports + ' ポート' : d.poe_ports === '0' ? 'なし' : '', 'poe_ports'], ['PoE の規格', d.poe_standard ? sp(d.poe_standard).map((v) => 'IEEE ' + v).join('・') : '', 'poe_standard'], ['PoE で給電できる合計', num(d.poe_budget_w, ' W'), 'poe_budget_w'], ['SFP（光の差し込み口）', d.sfp_ports && d.sfp_ports !== '0' ? d.sfp_ports + ' 個' : d.sfp_ports === '0' ? 'なし' : '', 'sfp_ports'], ['伝送距離', num(d.max_distance_m, ' m'), 'max_distance_m'], ['設定を変えられるスイッチ', yn(d.managed), 'managed']]],
+      ['設置', [['消費電力', num(d.power_w_max, ' W'), 'power_w_max'], ['動作温度', d.temp_min_c !== undefined ? `${d.temp_min_c}〜${d.temp_max_c}℃` : '', 'temp_min_c'], ['寸法', dims(d.size_mm), 'size_mm'], ['重量', wt(d.weight_g), 'weight_g']]],
+    ];
+  }
+  function catDetail(x) {
+    if (!x.d) return '';
+    const vf = new Set(x.vf || []);
+    const groups = CAT.tab === 'rec' ? recRows(x) : CAT.tab === 'per' ? perRows(x) : camRows(x);
+    const warn = (k) => (vf.has(k) || (k === 'temp_min_c' && vf.has('temp_max_c')) || (k === 'alarm_in' && vf.has('alarm_out')) ? ' <span class="catw">⚠ 要確認</span>' : '');
+    const src = (window.NLCATALOG.sources[x.src] || {}).t || '';
+    return `<details class="catd"><summary>詳細</summary>${groups.map(([g, rs]) => `<h5>${esc(g)}</h5><dl>${rs.map(([k, v, key]) => `<dt>${esc(k)}</dt><dd>${v ? esc(v) : '-'}${warn(key)}</dd>`).join('')}</dl>`).join('')}
+      <h5>出典</h5><p class="catsrc">${esc(src)}（確認日 ${esc(x.checked || '')}）</p>${x.nt ? `<details class="catnt"><summary>メモ</summary><p>${esc(x.nt).replace(/;/g, '<br>')}</p></details>` : ''}</details>`;
+  }
   function catalogList() {
-    const L = catItems();
     if (!window.NLCATALOG) return '<p class="note">読み込み中…</p>';
+    const L = catItems();
     if (!L.length) return '<p class="note">条件に合う機種がありません。</p>';
     return `<p class="dimt">${L.length} 機種</p>` + L.map((x) => {
-      const sh = SHAPE[x.shape];
-      const chips = [sh[0], `${x.mp} MP`, x.poe ? `PoE ${x.poe}` : 'PoE：公式で確認', x.outdoor ? '屋外対応' : '屋内用', x.ir ? '赤外線照明' : '', x.vandal ? '耐衝撃' : '', x.zoom ? `光学 ${x.zoom} 倍` : '', x.tier].filter(Boolean);
-      return `<div class="catrow"><div class="catic">${window.NLART ? NLART.icon(sh[1], 40) : ''}</div><div class="catb"><b>${esc(x.model)}</b><div class="catchips">${chips.map((c) => `<span>${esc(c)}</span>`).join('')}</div>
-        <div class="catlk"><a href="${esc(x.url)}" target="_blank" rel="noopener">公式ページ</a><a href="https://www.google.com/search?q=${encodeURIComponent(x.model + ' 仕様')}" target="_blank" rel="noopener">ウェブで検索</a></div></div></div>`;
+      let ic, chips;
+      if (CAT.tab === 'rec') {
+        const d = x.d, t = RTYPE[d.rec_type] || ['', 'nvr']; ic = t[1];
+        chips = [t[0], d.max_ch ? d.max_ch + ' ch' : '', d.max_throughput_mbps ? `受信 ${d.max_throughput_mbps} Mbps` : '', +d.poe_ports ? `PoE ${d.poe_ports} ポート` : ''];
+      } else if (CAT.tab === 'per') {
+        const d = x.d, t = PCAT[d.category] || ['', 'server']; ic = t[1];
+        chips = [t[0], d.ports ? sp(d.ports).map((p) => p.replace(':', '×')).join(' ') : '', d.poe_budget_w ? `給電 合計 ${d.poe_budget_w}W` : ''];
+      } else {
+        const sh = SHAPE[x.shape]; ic = sh[1];
+        chips = [sh[0], `${x.mp} MP`, x.poe ? `PoE ${x.poe}` : 'PoE：公式で確認', x.outdoor ? '屋外対応' : '屋内用', x.ir ? '赤外線照明' : '', x.vandal ? '耐衝撃' : '', x.zoom ? `光学 ${x.zoom} 倍` : '', x.tier];
+      }
+      const pdf = /\.pdf($|\?)/i.test(x.url);
+      return `<div class="catrow"><div class="catic">${window.NLART ? NLART.icon(ic, 40) : ''}</div><div class="catb"><b>${esc(x.model)}</b> <small class="dimt">${esc(x.maker)}</small><div class="catchips">${chips.filter(Boolean).map((c) => `<span>${esc(c)}</span>`).join('')}</div>
+        <div class="catlk"><a href="${esc(x.url)}" target="_blank" rel="noopener">${pdf ? '出典（カタログ PDF）' : '公式ページ'}</a><a href="https://www.google.com/search?q=${encodeURIComponent((x.model.startsWith(x.maker) ? '' : x.maker + ' ') + x.model + ' 仕様')}" target="_blank" rel="noopener">ウェブで検索</a></div>${catDetail(x)}</div></div>`;
     }).join('');
   }
   function catalogBody() {
     loadCatalog();
     const C = window.NLCATALOG;
-    const makers = C ? [...new Set(C.items.map((x) => x.maker))] : [];
+    const makers = C ? [...new Set(catSet().map((x) => x.maker))] : [];
+    if (CAT.maker !== 'all' && !makers.includes(CAT.maker)) CAT.maker = 'all';
     const btn = (k, v, t) => `<button data-mn="cat:${k}:${v}" class="${CAT[k] === v ? 'on' : ''}">${esc(t)}</button>`;
-    return `<p class="note">メーカーの公開資料から、カメラの主な仕様（数値）だけをまとめた参考の表です。防爆・サーマル・車載など特殊な用途の機種は載せていません（「ウェブで検索」から探せます）。値は確認日の時点のもので、最新の情報・詳しい仕様は各社の公式ページで確かめてください。カメラの絵は形の大まかな分類で、実物の外観ではありません。</p>
-      <div class="btns catf">${btn('shape', 'all', 'すべての形')}${Object.entries(SHAPE).map(([k, v]) => btn('shape', k, v[0])).join('')}</div>
-      <div class="btns catf">${btn('out', 'all', '屋内・屋外')}${btn('out', 'out', '屋外対応')}${btn('out', 'in', '屋内用')}${makers.length > 1 ? btn('maker', 'all', 'すべてのメーカー') + makers.map((m) => btn('maker', m, m)).join('') : ''}</div>
+    const filters = CAT.tab === 'rec' ? `<div class="btns catf">${btn('rt', 'all', 'すべての種類')}${Object.entries(RTYPE).map(([k, v]) => btn('rt', k, v[0])).join('')}</div>`
+      : CAT.tab === 'per' ? `<div class="btns catf">${btn('pc', 'all', 'すべての種類')}${Object.entries(PCAT).filter(([k]) => catSet().some((x) => x.d.category === k)).map(([k, v]) => btn('pc', k, v[0])).join('')}</div>`
+        : `<div class="btns catf">${btn('shape', 'all', 'すべての形')}${Object.entries(SHAPE).map(([k, v]) => btn('shape', k, v[0])).join('')}</div><div class="btns catf">${btn('out', 'all', '屋内・屋外')}${btn('out', 'out', '屋外対応')}${btn('out', 'in', '屋内用')}</div>`;
+    return `<p class="note">メーカーの公開資料から、主な仕様（数値）だけをまとめた参考の表です。防爆・サーマル・車載など特殊な用途の機種は載せていません（「ウェブで検索」から探せます）。値は確認日の時点のもので、最新の情報・詳しい仕様は各社の公式ページで確かめてください。機器の絵は種類の大まかな分類で、実物の外観ではありません。「-」は資料に書かれていない項目、「⚠ 要確認」は資料から確かめきれなかった項目です。</p>
+      <div class="btns catf cattab">${btn('tab', 'cam', '📷 カメラ')}${btn('tab', 'rec', '💽 録画機')}${btn('tab', 'per', '🔌 周辺機器')}</div>
+      ${filters}${makers.length > 1 ? `<div class="btns catf">${btn('maker', 'all', 'すべてのメーカー')}${makers.map((m) => btn('maker', m, m)).join('')}</div>` : ''}
       <input id="catQ" class="catq" placeholder="型番で絞り込む（例：M3215）" value="${esc(CAT.q)}" autocomplete="off">
       <div id="catList">${catalogList()}</div>
       ${C ? `<h4>出典</h4><ul class="howl">${C.sources.map((s) => `<li>${esc(s.maker)}：<a href="${esc(s.url)}" target="_blank" rel="noopener">${esc(s.t)}</a>（確認日 ${esc(s.checked)}）</li>`).join('')}</ul><ul class="howl">${C.notes.map((n) => `<li>${esc(n)}</li>`).join('')}</ul>
-      <p class="note">AXIS は Axis AB の商標です。各社の製品名は各社の商標または登録商標です。この表は各社の公式資料ではありません。</p>` : ''}`;
+      <p class="note">PoE の「受電側 最大」は、IEEE 802.3 が Class ごとに決めている、受電する機器が使える電力の上限です。AXIS は Axis AB の商標です。各社の製品名は各社の商標または登録商標です。この表は各社の公式資料ではありません。</p>` : ''}`;
   }
   function renderMenu() {
     const nrev = window.NLREV ? NLREV.count() : 0;
@@ -149,7 +220,7 @@
         <div class="mlist"><button data-mn="bk:save">バックアップを保存</button><button data-mn="bk:load">バックアップから復元</button><button data-mn="bk:reset" class="${clearSure ? 'danger' : ''}">${clearSure ? '本当にリセットする（もう一度押す）' : '学習記録をリセット'}</button></div>
         <p class="note">記録はこの端末のこのブラウザだけに保存されています。端末を替えるときは、バックアップを保存して新しい端末で復元してください。リセットしても教材レビューは消えません。</p>
         <h4 class="mh">${icon('settings')}その他</h4>
-        <div class="mlist"><button data-mn="settings">設定</button><button data-mn="howto">使い方</button><button data-mn="about">この教材について</button><button data-mn="catalog">📷 実機カメラの仕様（参考）</button><a class="mlink" href="../../index.html">← アプリ集のメニューへ戻る</a></div>`);
+        <div class="mlist"><button data-mn="settings">設定</button><button data-mn="howto">使い方</button><button data-mn="about">この教材について</button><button data-mn="catalog">📷 実機の仕様（カメラ・録画機・周辺機器）（参考）</button><a class="mlink" href="../../index.html">← アプリ集のメニューへ戻る</a></div>`);
     } else if (view === 'settings') {
       const opt = (k, v, t) => `<button data-set="${k}:${v}" class="${String(SET[k]) === String(v) ? 'on' : ''}">${t}</button>`;
       menu.innerHTML = sheet('設定', `
@@ -168,7 +239,7 @@
           <li><b>📝 わかりづらい点を報告</b>：各設問の下から送れます。集めた報告は ☰ メニューの「教材レビュー」から書き出せます。</li>
         </ol>`, true);
     } else if (view === 'catalog') {
-      menu.innerHTML = sheet('実機カメラの仕様（参考）', catalogBody(), true);
+      menu.innerHTML = sheet('実機の仕様（参考）', catalogBody(), true);
       const q = menu.querySelector('#catQ');
       if (q) { q.oninput = () => { CAT.q = q.value; const box = menu.querySelector('#catList'); if (box) box.innerHTML = catalogList(); }; }
     } else if (view === 'about') {
@@ -178,7 +249,7 @@
           <li>IPv4：RFC 791 ／ ARP：RFC 826 ／ プライベートアドレス：RFC 1918 ／ リンクローカル：RFC 3927</li>
           <li>DHCP：RFC 2131・2132 ／ SNTP・NTP：RFC 5905（§14 が SNTP）</li>
           <li>ポート番号：RFC 6335 ／ TCP：RFC 9293 ／ UDP：RFC 768 ／ ICMP：RFC 792</li>
-          <li>ケーブル・光・PoE：IEEE 802.3（802.3z・802.3af・802.3at）</li>
+          <li>ケーブル・光・PoE：IEEE 802.3（802.3z・802.3af・802.3at。実機の仕様の PoE Class は 802.3bt も）</li>
           <li>例に使うアドレス：RFC 5737 の文書用アドレス（198.51.100.0/24・203.0.113.0/24）</li>
           <li>用語の表記：JPNIC インターネット用語集</li>
         </ul>
