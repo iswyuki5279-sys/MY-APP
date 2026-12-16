@@ -81,12 +81,12 @@
   E.geom = { rk, inPlace };
   // カメラの種類（インベントリの品目）。USE は要件書に書く「使い方」（SPEC §3.10）
   const KINDS = ['camera', 'dome', 'bullet', 'fisheye', 'ptz'];
-  const KIND_N = { camera: '固定カメラ（ボックス型）', dome: 'ドームカメラ', bullet: 'バレットカメラ', fisheye: '全方位カメラ', ptz: 'PTZ カメラ', acam: 'アナログカメラ' };
+  const KIND_N = { camera: '固定カメラ（ボックス型）', dome: 'ドームカメラ', bullet: 'バレットカメラ', fisheye: '全方位カメラ', ptz: 'PTZ カメラ', acam: 'アナログカメラ', camll: 'リンクローカルで動くカメラ' };
   const USE = { camera: '屋内の壁に付けて、決まった方向を撮る（目立たせて抑止にも）', dome: '天井に、目立たないように付けたい', bullet: '屋外で、夜も撮りたい', fisheye: '1 台で全体を見渡したい', ptz: '動く人や車を追って、ズームして見たい' };
 
   // ---------- 要件（お客様の要望）をつくる ----------
   // カメラの平均ビットレート（常時録画時）は説明用の例（SPEC §1.1）
-  const BR = Object.fromEntries(KINDS.map((k) => [k, NL.ITEMS[k].br]).concat([['acam', NL.ITEMS.encoder.br]]));
+  const BR = Object.fromEntries(KINDS.map((k) => [k, NL.ITEMS[k].br]).concat([['acam', NL.ITEMS.encoder.br], ['camll', NL.ITEMS.camll.br]]));
   const NVRS = ['nvr4', 'nvr8', 'nvr8l', 'nvr16'];
   const tbNeed = (mbps, days) => (mbps * 1e6 / 8) * 86400 * days / 1e12;
   const fmtTB = (x) => (Math.ceil(x * 100) / 100).toFixed(2);
@@ -379,6 +379,95 @@
   }
   E.geom.frk = frk;
 
+  // ---------- リンクローカルで動くカメラ＋セグメント切替スイッチ（SPEC §3.10・Issue #8）----------
+  // mode：'design'（新規構築。カメラ系統をセグメント A に組み、事務所の LAN（セグメント B）と分ける）／'trouble'（運用中の切り替えのあとで見られない）
+  function buildLL(sc, R, mode) {
+    const pick = (a) => a[Math.floor(R() * a.length)];
+    const req = genReq(R, { maxDist: 100, maxCams: 3, addr: 'static', time: 'sntp' });
+    req.list.forEach((c) => { c.kind = 'camll'; });
+    req.days = pick([7, 14, 30]); calcReq(req);
+    E.req = req; req.showKind = true; E.variant = 'linklocal';
+    layoutSite(req);
+    const n = req.list.length;
+    const ssw = mk('segsw', ...rk(0), { name: 'セグメント切替SW', seg: ['B', 'B', 'A', 'A', 'A', 'A', 'A', 'A'] });
+    const rt = mk('router', ...rk(3), { name: '事務所ルータ', nat: false, ifs: [{ ip: '192.168.10.1', mask: '255.255.255.0', nat: '' }, { ip: '', mask: '255.255.255.0', nat: '' }], routes: [], fw: [], dhcp: { on: false } });
+    const opc = mk('laptop', ...inPlace('office', 'top'), { name: '事務用PC', cfg: { mode: 'static', ip: '192.168.10.30', mask: '255.255.255.0', gw: '192.168.10.1', sntp: '' } });
+    wire(rt, ssw, 'utp', true, 0, 0); wire(opc, ssw, 'utp', true, 0, 1);
+    const SEG = (d) => { const p = d && d.ports.findIndex((q) => q.link && (q.link.a.dev === ssw || q.link.b.dev === ssw)); if (p == null || p < 0) return null; const l = d.ports[p].link; const sp = l.a.dev === ssw ? l.a.port : l.b.port; return nmd('セグメント切替SW') ? nmd('セグメント切替SW').seg[sp] : null; };
+    const segOf = (d) => { const sw = nmd('セグメント切替SW'); if (!d || !sw) return null; const l = d.ports[0] && d.ports[0].link; if (!l || !NL.linkUp(l)) return null; const o = l.a.dev === d ? l.b : l.a; return o.dev === sw ? sw.seg[o.port] : null; };
+    void SEG;
+    const llCams = () => cams().filter((c) => c.item === 'camll');
+    const recAll = (nv) => { const C = llCams(); return !!nv && C.length >= n && C.every((c) => c.ip && c.src === 'linklocal' && nv.recOk(n2ip(c.ip))); };
+    const memo = {};
+    const sticky = (k, f) => () => memo[k] || (memo[k] = !!f());
+    const viewOk = () => { const p0 = nmd('監視用PC'); const nv = nvrs()[0]; const t = p0 && p0.lastTest; return !!t && !!nv && t.kind === 'port' && t.ok && t.dst === nv.ip && +t.port === 443; };
+    const segDoc = { t: 'セグメント切替SW の設定（いま）', head: ['ポート', 'つながっている機器', 'セグメント'], rows: [['P1', '事務所ルータ（事務所の LAN）', 'B'], ['P2', '事務用PC', 'B'], ['P3〜P8', '（空き）', 'A']] };
+    const llDoc = { t: 'リンクローカルで動くカメラ', head: ['項目', '内容'], rows: [['アドレス', '169.254.0.0/16 から自分で選ぶ（RFC 3927）。固定 IP・DHCP の設定はない'], ['通信できる範囲', '同じセグメントの中だけ（ルータは 169.254 のアドレスを転送しない）'], ['録画機への登録', 'カメラが選んだアドレス（カメラの「状態」に出る）を登録する']] };
+    if (mode === 'design') {
+      sc.situation = `${lay().name}に、防犯カメラ ${n} 台と録画機を新しく入れます。今回のカメラは、IP アドレスの設定を持たず、[[linklocal|リンクローカル]]（169.254.x.x）だけで動くタイプです。${RACK_N()}のセグメント切替スイッチには、事務所の LAN（ルータ・事務用PC）がセグメント B でつながっています。カメラの系統はセグメント A に組み、事務所の LAN とは分けます。事務所に、カメラ系統専用の監視用PC も置きます。`;
+      sc.conditions = ['カメラ・録画機・監視用PC はセグメント A、事務所の LAN はセグメント B のまま。', 'カメラは PoE で給電します（セグメント切替SW は PoE+ 給電あり）。LAN ケーブルは 100 m まで。', '監視用PC は事務所に置きます（インベントリのノートPC）。'];
+      sc.docs = [{ t: '要件書（お客様の要望）', head: ['項目', '内容'], rows: reqRows(req).filter((r) => !/^時刻|^セキュリティ|^アドレス/.test(r[0])) }, segDoc, llDoc, calcDoc(req)];
+      E.goalsList = [
+        { t: 'リンクローカルのカメラを設置する', subs: req.list.map((c, i) => [`${placeN(c.place)}：${NL.ITEMS.camll.short}が電源オン・リンクローカルのアドレスを持ち、セグメント A のポートにつながっている`, () => llCams().some((d) => placeId(d) === c.place && camOn(d) && d.src === 'linklocal' && segOf(d) === 'A')]),
+          hints: ['このカメラは、つないだネットワークの中で 169.254.x.x を自分で選びます。設定は要りません。', '見る場所：インベントリの「📖 カタログ」（カメラ）。セグメント切替SW の「セグメント（ポートの所属）」。', `インベントリの「${NL.ITEMS.camll.label}」を各場所に置き、セグメント切替SW の空きポート（P3〜、セグメント A）につなぎます。`] },
+        { t: '録画機で全カメラを録画する', subs: [
+          [`要件（台数・保存日数・予算）に合う録画機が ${RACK_N()} にあり、セグメント A につながっている`, () => nvrs().some((d) => d.item === req.nvr && placeId(d) === 'rack' && segOf(d) === 'A')],
+          ['録画機が、全カメラのリンクローカルのアドレスを録画できている（RTSP）', () => recAll(nvrs().find((d) => d.item === req.nvr))],
+        ], hints: ['録画機も同じセグメントにいて、169.254.0.0/16 のアドレスを持てば、カメラと ARP で直接通信できます。', '見る場所：録画機の「IPアドレス設定」（リンクローカルを選べる）、各カメラの「状態」に出ているアドレス。', `${NL.ITEMS[req.nvr].short} を置いてセグメント A のポートにつなぎ、アドレスを「リンクローカル」にして適用。各カメラの状態のアドレス（169.254.x.x）を、録画機の「録画するカメラ」に登録します。`] },
+        { t: '監視用PC から録画機を見られるようにし、事務所の LAN と分ける', subs: [
+          ['監視用PC が事務所にあり、セグメント A のポートにつながっている', () => { const p0 = nmd('監視用PC') || S.devs.find((d) => d.type === 'laptop' && d.name !== '事務用PC'); return !!p0 && placeId(p0) === 'office' && segOf(p0) === 'A'; }],
+          ['監視用PC → 録画機の画面（HTTPS・TCP 443）に接続できる（通信テストのポート疎通）', sticky('view', () => { const p0 = S.devs.find((d) => d.type === 'laptop' && d.name !== '事務用PC'); const nv = nvrs()[0]; const t = p0 && p0.lastTest; return !!t && !!nv && t.kind === 'port' && t.ok && t.dst === nv.ip && +t.port === 443; })],
+          ['事務所ルータと事務用PC は、セグメント B のまま', () => segOf(nmd('事務所ルータ')) === 'B' && segOf(nmd('事務用PC')) === 'B'],
+        ], hints: ['セグメントが違うと、ブロードキャストも ARP も届きません。カメラ系統と事務所の LAN は、同じスイッチでも別々のネットワークになります。', '見る場所：セグメント切替SW のセグメントの表、監視用PC のアドレスの取り方。', 'ノートPC を事務所に置いて名前を「監視用PC」にし、セグメント A のポートにつないでアドレスを「リンクローカル」に。通信テストで録画機の 169.254.x.x の TCP 443 を確かめます。'] },
+      ];
+      return;
+    }
+    // ---- 障害切り分け：運用中のセグメント切り替えのあとで ----
+    const POOL = ['g_pcseg', 'g_camseg', 'g_nvrseg', 'g_reg'];
+    for (let i = POOL.length - 1; i > 0; i--) { const j = Math.floor(R() * (i + 1)); [POOL[i], POOL[j]] = [POOL[j], POOL[i]]; }
+    const F = new Set(E.forceLL || POOL.slice(0, 1 + Math.floor(R() * 3)));
+    E.faults = [...F];
+    const nv = mk(req.nvr, ...rk(2), { name: '録画機', cfg: { mode: 'll', ip: '', mask: '255.255.255.0', gw: '', sntp: '' } });
+    const pc = mk('laptop', ...inPlace('office', 'bot'), { name: '監視用PC', cfg: { mode: 'll', ip: '', mask: '255.255.255.0', gw: '', sntp: '' } });
+    const camN = req.list.map((c, i) => camName(Object.assign({}, c, { kind: 'camera' }), i, req));
+    const C = req.list.map((c, i) => mk('camll', ...inPlace(c.place, 'c'), { name: camN[i] }));
+    wire(nv, ssw, 'utp', true, 0, 2); wire(pc, ssw, 'utp', true, 0, 3);
+    C.forEach((c, i) => wire(c, ssw, 'utp', true, 0, 4 + i));
+    const bad = C[Math.floor(R() * n)];
+    if (F.has('g_pcseg')) ssw.seg[3] = 'B';
+    if (F.has('g_nvrseg')) ssw.seg[2] = 'C';
+    if (F.has('g_camseg')) ssw.seg[C.indexOf(bad) + 4] = 'C';
+    // 録画機の登録：カメラがアドレスを決めたあとで入れる（g_reg は、重複で選び直す前の古いアドレスを残す）
+    const T = (E.track = { reg: false, stale: null });
+    NL.onTick = () => {
+      if (T.reg) return;
+      const cs = C.map((c) => nmd(c.name));
+      if (!cs.every((c) => c && c.ip && c.src === 'linklocal')) return;
+      const ips = cs.map((c) => n2ip(c.ip));
+      const k = C.indexOf(bad);
+      if (F.has('g_reg')) { const o = ips[k].split('.'); o[3] = String((+o[3] + 37) % 254 + 1); T.stale = o.join('.'); ips[k] = T.stale; }
+      const v = nmd('録画機'); if (v) { v.cfg.cams = ips.join('\n'); v.rec = {}; } // 録画機の定期確認（20 秒ごと）がこの登録を使う
+      T.reg = true;
+    };
+    const FX = {
+      g_pcseg: ['監視用PC のポート（P4）がセグメント B になっていた（事務所の LAN 側）', () => segOf(nmd('監視用PC')) === 'A', 'セグメント切替SW を選び、P4（監視用PC）をセグメント A にします。'],
+      g_nvrseg: ['録画機のポート（P3）がセグメント C になっていた（カメラとも監視用PC とも別）', () => segOf(nmd('録画機')) === 'A', 'セグメント切替SW を選び、P3（録画機）をセグメント A にします。'],
+      g_camseg: [`${bad.name} のポートがセグメント C になっていた`, () => segOf(nmd(bad.name)) === 'A', `セグメント切替SW を選び、${bad.name} のポートをセグメント A にします。`],
+      g_reg: [`録画機に登録した ${bad.name} のアドレスが古かった（切り替えのときにアドレスが重なり、カメラが選び直していた）`, () => { const c = nmd(bad.name), v = nmd('録画機'); return !!c && !!v && c.ip && v.recList().includes(n2ip(c.ip)); }, `${bad.name} の「状態」でいまのアドレスを確かめ、録画機の「録画するカメラ」の古いアドレスを書き換えて「登録を保存」。`],
+    };
+    const sym = [];
+    if (F.has('g_pcseg') || F.has('g_nvrseg')) sym.push('「監視用PC から録画機の画面が開かない」');
+    if (F.has('g_camseg') || F.has('g_reg') || F.has('g_nvrseg')) sym.push(F.has('g_nvrseg') ? '「どのカメラも録画されていない」' : `「${bad.name} が録画されていない」`);
+    sc.situation = `${pick(['保守のためにセグメント切替スイッチのポートを切り替えて作業したあと', '別の業者が事務所の LAN の工事でセグメントを付け替えたあと', '停電から復旧したあと'])}、お客様から${sym.join('、')}と連絡がありました。カメラ・録画機・監視用PC は[[linklocal|リンクローカル]]（169.254.x.x）だけで動き、セグメント A に、事務所の LAN はセグメント B にあります。原因を見つけて直します。`;
+    sc.conditions = [`原因は ${F.size} つあります（セグメントの所属か、録画機の登録）。`, 'リンクローカルのアドレスはルータを越えないので、同じセグメントの中でだけ通信できます。'];
+    sc.docs = [{ t: 'あるべき構成（設計書）', head: ['機器', 'つなぎ先・アドレス'], rows: [['事務所ルータ・事務用PC', 'セグメント切替SW の P1・P2（セグメント B）・192.168.10.0/24'], ['録画機', 'P3（セグメント A）・リンクローカル。全カメラのいまのアドレスを登録'], ['監視用PC', 'P4（セグメント A）・リンクローカル'], ['カメラ', `P5〜P${4 + n}（セグメント A）・リンクローカル`]] }, llDoc];
+    const goals = [];
+    if (F.has('g_pcseg') || F.has('g_nvrseg')) goals.push({ t: '報告：監視用PC から録画機の画面が開かない', subs: [['監視用PC → 録画機の画面（HTTPS・TCP 443）に接続できる（通信テストのポート疎通）', () => viewOk()]], hints: ['リンクローカルの相手は、ARP（ブロードキャスト）で探します。セグメントが違うと ARP が届きません。', '見る場所：セグメント切替SW の「セグメント（ポートの所属）」と設計書。監視用PC から録画機へ Ping。'] });
+    if (F.has('g_camseg') || F.has('g_reg') || F.has('g_nvrseg')) goals.push({ t: '報告：録画が止まっている', subs: [['録画機が、全カメラのいまのアドレスを録画できている（RTSP）', () => recAll(nmd('録画機'))]], hints: ['録画機は、登録したアドレスに 20 秒ごとに接続します。カメラのアドレスは、カメラが自分で選んだものです（重なると選び直す）。', '見る場所：録画機の「録画するカメラ」の状態の表、各カメラの「状態」のアドレス、セグメントの表。'] });
+    goals.push({ t: '原因（見つけて直したもの）', found: true, subs: [...F].map((f) => FX[f]) });
+    E.goalsList = goals;
+  }
+
   // 新規構築に「顧客 LAN との接続」を足す：拠点ルータ（LAN 側だけ設定済み）・顧客スイッチ・顧客ルータ・監視用PC を置き、要件と目標を加える
   function addCustomer(sc, req, G) {
     const rt = mk('router', ...rk(3), { name: '拠点ルータ', nat: false, ifs: [{ ip: '192.168.10.1', mask: '255.255.255.0', nat: '' }, { ip: '', mask: '255.255.255.0', nat: '' }], routes: [], fw: [], dhcp: { on: false } });
@@ -444,8 +533,9 @@
     ], hints: ['入れ替えのあいだ録画が止まります。止まる時間を短くする順番を考えます。', `${what.neu}は、ネットワークにつなぐ前でも設定欄で設定できます。同じ IP の機器が 2 台同時につながると IP 競合が起きます。`, `① ${what.neu}を置いて（まだつながずに）設定を済ませる → ② ${what.old}を外す → ③ ${what.neu}をつなぐ、の順にします。`] };
   }
   function buildReplace(sc, R) {
-    const v = ['cam', 'nvr', 'poe', 'analog', 'overlap', 'cloud'][Math.floor(R() * 6)];
+    const v = ['cam', 'nvr', 'poe', 'analog', 'fullip', 'overlap', 'cloud'][Math.floor(R() * 7)];
     E.variant = v;
+    if (v === 'fullip') return buildFullIp(sc, R);
     if (v === 'overlap') return buildCust(sc, R, 'overlap');
     if (v === 'cloud') return buildCloud(sc, R, 'move');
     if (v === 'poe') return buildMigrate(sc, R);
@@ -532,6 +622,68 @@
       { t: '時刻を合わせる', subs: [['録画機が同期済', () => nvrs().some((d) => synced(d))]], hints: HINT_TIME },
     ];
   }
+  // アナログ（DVR）から IP（NVR）への全面更新。工事中の映像のロス（DVR でも NVR でも録画されていない時間）を少なくする段取りを問う（SPEC §3.10・Issue #9）
+  // 正しい段取り：DVR は動かしたまま、カメラを 1 台ずつ IP にして NVR で録画を始める → 全台が済んだら監視用PC を DVR から NVR 側へつなぎ替え → DVR を撤去
+  const LOSS_OK = 30; // 秒（シミュレーション時間）。録画機の確認は 20 秒ごとなので、その分の余裕
+  function buildFullIp(sc, R) {
+    const pw = R() < 0.5 ? 'dc' : 'poc';
+    const req = genReq(R, { maxDist: 100, maxCams: 3, addr: 'static', time: 'sntp' });
+    const pick = (a) => a[Math.floor(R() * a.length)];
+    req.days = pick([14, 30]); calcReq(req);
+    E.req = req; req.showKind = true;
+    layoutSite(req);
+    const n = req.list.length, places = req.list.map((c) => c.place);
+    const ipOf = (i) => camIp(req, i);
+    const dvr = mk('dvr4', ...rk(1), { name: 'DVR（旧）', cfg: st('192.168.10.199', '192.168.10.1', {}) });
+    const pc = mk('laptop', ...inPlace('office', 'c'), { name: '監視用PC', cfg: { mode: 'static', ip: '192.168.10.50', mask: '255.255.255.0', gw: '', sntp: '' } });
+    wire(pc, dvr, 'utp', true, 0, 0);
+    const psu = pw === 'dc' ? mk('psu', ...rk(3), { name: 'DC電源ユニット' }) : null;
+    const aName = (i) => `アナログカメラ（${placeN(req.list[i].place)}）`;
+    req.list.forEach((c, i) => { const a = mk(pw === 'dc' ? 'acam' : 'acamp', ...inPlace(c.place, 'top'), { name: aName(i) }); wire(a, dvr, 'coax', true, 0, 1 + i); if (psu) wire(psu, a, 'dcw', true, i, 1); });
+    // 計測：場所ごとに「DVR か NVR のどちらかで録画されているか」を毎ステップ確かめる
+    const T = (E.track = { loss: places.map(() => 0), last: S.t, allNvrAt: null, dvrGoneAt: null, pcMovedAt: null });
+    const dvrRec = (p) => { const d = nmd('DVR（旧）'); return !!d && NL.powerInfo(d).on && NL.dvrFeeds(d).some((f) => f.cam && placeId(f.cam) === p); };
+    const nvRec = (i) => { const nv = nvrs()[0]; const ip = ipOf(i); return !!nv && NL.powerInfo(nv).on && cams().some((c) => placeId(c) === places[i] && c.ip === ip2n(ip)) && nv.recOk(ip); };
+    NL.onTick = (t) => {
+      const dt = Math.max(0, t - T.last); T.last = t;
+      const allNvr = places.every((p, i) => nvRec(i));
+      if (allNvr && T.allNvrAt == null) T.allNvrAt = t;
+      if (T.dvrGoneAt == null && !nmd('DVR（旧）')) T.dvrGoneAt = t;
+      const p0 = nmd('監視用PC');
+      if (T.pcMovedAt == null && p0 && !(peerOf(p0) && peerOf(p0).name === 'DVR（旧）')) T.pcMovedAt = t;
+      places.forEach((p, i) => { if (!dvrRec(p) && !nvRec(i)) T.loss[i] += dt; });
+    };
+    const kinds = req.list.map((c) => c.kind);
+    sc.situation = `この拠点では、アナログカメラ ${n} 台を同軸ケーブルで DVR（アナログ録画機）につないで録画し、事務所の監視用PC で DVR の映像を見ています。DVR とカメラが古くなったので、カメラを IP カメラに、録画機を NVR に入れ替えます。お客様から「工事のあいだも、録画が止まる時間（映像のロス）をできるだけ少なくしてほしい」という依頼がありました。`;
+    sc.conditions = ['新しい IP カメラは、今のアナログカメラと同じ場所に付けます（LAN ケーブルは 100 m まで）。', '監視用PC は、いま DVR の LAN ポートに直接つないでいます。工事のあとは NVR の画面を見られるようにします。', 'NVR にたまった録画データを、つなぎ替えのときにお客様と共有する作業は、このシミュレーションでは扱いません（説明だけ）。', '録画機は、登録したカメラに 20 秒ごとに接続を確かめます。'];
+    sc.docs = [
+      { t: '要件書（お客様の要望）', head: ['項目', '内容'], rows: reqRows(req).filter((r) => !/^時刻|^セキュリティ/.test(r[0])).concat([['工事中', '録画が止まる時間（映像のロス）をできるだけ少なくする']]) },
+      { t: '今の構成', head: ['機器', '状態'], rows: [['DVR（旧）', `192.168.10.199/24・アナログカメラ ${n} 台を録画中（${pw === 'dc' ? 'カメラの電源は DC 電源ユニットから別配線' : 'カメラの電源は DVR から同軸給電（PoC）'}）`], ['監視用PC', '192.168.10.50/24・DVR の LAN ポートに直接つないで映像を見ている']] },
+      { t: 'アドレス計画（新しい構成）', head: ['機器', '設定'], rows: req.list.map((c, i) => [`${KIND_N[c.kind]}（${placeN(c.place)}）`, `${ipOf(i)}/24（固定）`]).concat([['NVR', '192.168.10.200/24（固定）'], ['監視用PC', '192.168.10.50/24（そのまま）']]) },
+      calcDoc(req),
+    ];
+    const kindOk = (i) => cams().some((c) => placeId(c) === places[i] && c.item === kinds[i] && camOn(c));
+    const memo = {};
+    const sticky = (k, f) => () => memo[k] || (memo[k] = !!f());
+    const fmt = (i) => `${placeN(places[i])} ${secs(T.loss[i])} 秒`;
+    E.goalsList = [
+      { t: 'IP カメラと NVR に入れ替える', subs: [
+        [`要件（台数・保存日数・予算）に合う NVR が ${RACK_N()} にある`, () => nvrs().some((d) => d.item === req.nvr && placeId(d) === 'rack')],
+        ...req.list.map((c, i) => [`${placeN(c.place)}：${KIND_N[c.kind]}（${ipOf(i)}）が NVR で録画されている`, () => kindOk(i) && nvRec(i)]),
+        ['アナログカメラと DVR（旧）を取り外した', () => !nmd('DVR（旧）') && !S.devs.some((d) => d.type === 'acam')],
+      ], hints: ['IP カメラは PoE スイッチから給電し、NVR が RTSP（TCP 554）で録画します。アナログカメラは DVR が録画しています。', '見る場所：要件書・インベントリの「📖 カタログ」・アドレス計画。NVR の「録画するカメラ」の状態の表。', `PoE スイッチと ${NL.ITEMS[req.nvr].short}（192.168.10.200）を ${RACK_N()} に置き、IP カメラを各場所に付けてアドレス計画どおりに設定し、NVR に登録します。録画できたのを確かめてから、その場所のアナログカメラを外します。`] },
+      { t: '監視用PC から NVR を見られるようにする', subs: [
+        ['監視用PC が、DVR ではなく新しいネットワーク（スイッチ）につながっている', () => { const p0 = nmd('監視用PC'); return !!p0 && linkOk(p0) && !!peerOf(p0) && peerOf(p0).type === 'switch'; }],
+        ['監視用PC → NVR の画面（HTTPS・TCP 443）に接続できる（通信テストのポート疎通）', sticky('https', () => { const p0 = nmd('監視用PC'); const t = p0 && p0.lastTest; return !!t && t.kind === 'port' && t.ok && t.dst === ip2n('192.168.10.200') && +t.port === 443; })],
+      ], hints: ['監視用PC は、いまは DVR の LAN ポートに直接つながっています。NVR は新しいスイッチの先にあります。', '見る場所：「今の構成」と監視用PC のつながっている先。', '全カメラが NVR で録画できるようになってから、監視用PC のケーブルを DVR から PoE スイッチにつなぎ替え、通信テストで 192.168.10.200 の TCP 443 を確かめます。実際の現場では、このとき NVR にたまった録画をお客様と共有します（シミュレーションでは扱いません）。'] },
+      { t: '映像のロスを少なくする（作業の段取り）', subs: [
+        [() => (T.dvrGoneAt != null && (T.allNvrAt == null || T.allNvrAt > T.dvrGoneAt) ? '✕ 全カメラを NVR で録画できるようになる前に、DVR を外しました（「この問題を最初から」でやり直せます）' : 'DVR は、全カメラを NVR で録画できるようになってから外した'), () => T.dvrGoneAt != null && T.allNvrAt != null && T.allNvrAt <= T.dvrGoneAt],
+        [() => (T.pcMovedAt != null && (T.allNvrAt == null || T.allNvrAt > T.pcMovedAt) ? '✕ 全カメラが NVR に移る前に、監視用PC を DVR から外しました（そのあいだお客様が映像を見られません）' : '監視用PC のつなぎ替えは、全カメラが NVR に移ってから'), () => T.pcMovedAt != null && T.allNvrAt != null && T.allNvrAt <= T.pcMovedAt],
+        [() => `映像のロス（DVR でも NVR でも録画されていなかった時間）：${places.map((p, i) => fmt(i)).join('・')}（どのカメラも ${LOSS_OK} 秒以内なら達成）`, () => T.dvrGoneAt != null && T.loss.every((x) => secs(x) <= LOSS_OK)],
+      ], hints: ['アナログカメラを外すと、その場所は DVR で録画されなくなります。NVR で録画が始まるまでのあいだが「映像のロス」です。', 'IP カメラは、アナログカメラを外す前に付けて、NVR で録画できるようにしておけます（同じ場所に 2 台あってよい）。DVR は最後まで動かしておきます。', '① PoE スイッチ・NVR を置いて設定 ② 1 台ずつ：IP カメラを付けて設定 → NVR に登録 → 録画を確かめる → アナログカメラを外す ③ 全台済んだら監視用PC をスイッチにつなぎ替え ④ DVR（と DC 電源ユニット）を撤去。'] },
+    ];
+  }
+
   // 旧構成（PoE 非対応の L2 スイッチ＋カメラごとのインジェクタ）を、PoE スイッチ 1 台にまとめる
   function buildMigrate(sc, R) {
     const req = genReq(R, { maxDist: 100, maxCams: 3, noPtz: true, afOnly: true, addr: 'static', time: 'sntp' });
@@ -851,10 +1003,10 @@
     E.type = E.pick === 'auto' ? keys[Math.floor(r0 * keys.length)] : E.pick;
     E.goalsList = []; E.faults = []; E.track = null; E.req = null; E.variant = null;
     const STAGE = {
-      design: () => { const r = R(); return r < 0.45 ? buildDesign(sc, R) : r < 0.65 ? buildFloors(sc, R) : r < 0.82 ? buildDesign(sc, R, 'custnet') : buildCloud(sc, R, 'design'); },
+      design: () => { const r = R(); return r < 0.4 ? buildDesign(sc, R) : r < 0.55 ? buildFloors(sc, R) : r < 0.7 ? buildLL(sc, R, 'design') : r < 0.85 ? buildDesign(sc, R, 'custnet') : buildCloud(sc, R, 'design'); },
       config: () => buildConfig(sc, R),
       replace: () => buildReplace(sc, R),
-      trouble: () => { const r = R(); return r < 0.5 || E.force ? buildTrouble(sc, R) : r < 0.75 ? buildCust(sc, R, 'route') : buildCloud(sc, R, 'trouble'); },
+      trouble: () => { const r = R(); return E.forceLL ? buildLL(sc, R, 'trouble') : r < 0.4 || E.force ? buildTrouble(sc, R) : r < 0.6 ? buildCust(sc, R, 'route') : r < 0.8 ? buildCloud(sc, R, 'trouble') : buildLL(sc, R, 'trouble'); },
     };
     STAGE[E.type]();
     fillInv();

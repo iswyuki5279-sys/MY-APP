@@ -458,6 +458,7 @@
       const c = { id: d.id, type: d.type, cls: k, item: d.item, name: d.name, x: d.x, y: d.y, fixed: d.fixed, place: d.fixedPlace, invKey: d.invKey || null, power: d.power, pd: d.pd,
         ports: d.ports.map((p) => [p.name, p.kind, p.pse, p.sfp, p.admin]) };
       if (k === 'host') Object.assign(c, { hcfg: cp(d.cfg), svc: cp(d.svc), stratum: d.stratum, refId: d.refId });
+      if (k === 'switch' && d.seg) c.seg = d.seg.slice();
       if (k === 'router') Object.assign(c, { ifs: d.ifs.map((i) => ({ name: i.name, ip: i.cfgIp, mask: i.cfgMask, nat: i.nat })), routes: cp(d.routes), nat: d.nat.on, fw: cp(d.fw.rules), dhcp: { on: d.dhcp.on, start: d.dhcp.start, end: d.dhcp.end, ntp: d.dhcp.ntp }, svc: cp(d.svc) });
       return c;
     });
@@ -478,6 +479,7 @@
       if (c.cls === 'host') Object.assign(o, { cfg: cp(c.hcfg), svc: cp(c.svc), stratum: c.stratum, refId: c.refId });
       if (c.cls === 'router') Object.assign(o, { ifnames: c.ifs.map((i) => i.name), ifs: c.ifs.map((i) => ({ ip: i.ip, mask: i.mask, nat: i.nat })), routes: cp(c.routes), nat: c.nat, fw: cp(c.fw), dhcp: cp(c.dhcp) });
       if (c.cls === 'switch') o.portsDef = c.ports.map(([name, kind, pse]) => ({ name, kind, pse }));
+      if (c.cls === 'switch' && c.seg) o.seg = c.seg.slice();
       const d = NL.add(c.type, o);
       d.id = c.id; d.invKey = c.invKey;
       if (c.cls === 'router') d.svc = cp(c.svc);
@@ -877,7 +879,7 @@
   function infHead() {
     const r = infStat();
     const E = NL.endless, T = E.TYPES;
-    return `<div class="infhead"><label>問題の種類 <select id="infType"><option value="auto" ${E.pick === 'auto' ? 'selected' : ''}>おまかせ（ランダム）</option>${Object.keys(T).map((k) => `<option value="${k}" ${E.pick === k ? 'selected' : ''}>${T[k]}</option>`).join('')}</select></label><span>問題 <b>#${E.seed}</b>・${T[E.type]}${E.type === 'trouble' ? `（障害 ${(E.faults || []).length} つ）` : ''}</span><span>クリア ${r.n} 回（ヒントなし ${r.clean} 回）</span><span>ヒントなしの連続 ${r.streak}（最高 ${r.best}）</span></div>`;
+    return `<div class="infhead"><label>問題の種類 <select id="infType"><option value="auto" ${E.pick === 'auto' ? 'selected' : ''}>おまかせ（ランダム）</option>${Object.keys(T).map((k) => `<option value="${k}" ${E.pick === k ? 'selected' : ''}>${T[k]}</option>`).join('')}</select></label><span>問題 <b>#${E.seed}</b>・${T[E.type]}${E.type === 'trouble' ? `（障害 ${(E.faults || []).length} つ）` : ''}</span><span>クリア ${r.n} 回（ヒントなし ${r.clean} 回）</span><span>ヒントなしの連続 ${r.streak}（最高 ${r.best}）</span><button class="infcase" data-case="1" title="実際にあった現場の事例を送ると、次の更新で問題として作ります">📚 事例を追加</button></div>`;
   }
   const hintsUsed = () => Object.values((NL.cur && NL.cur.hint) || {}).reduce((a, b) => a + b, 0);
   function updGoals(force) {
@@ -967,8 +969,8 @@
     return `
     <section><h4>状態</h4><div data-dyn="power"></div><div data-dyn="hstat"></div></section>
     <section><h4>IPアドレス設定（L3）</h4>
-      <div class="seg"><label><input type="radio" name="mode" value="static" ${c.mode === 'static' ? 'checked' : ''}> 固定IP（Static）</label><label><input type="radio" name="mode" value="dhcp" ${c.mode === 'dhcp' ? 'checked' : ''}> 自動取得（DHCP）</label></div>
-      <div class="frm ${c.mode === 'dhcp' ? 'dim' : ''}" id="staticFrm">
+      ${d.item && NL.ITEMS[d.item].llOnly ? `<p class="note">このカメラは IP アドレスの設定を持ちません。つないだネットワークの中で、169.254.0.0/16 から自分でアドレスを選びます（[[linklocal|リンクローカル]]・RFC 3927）。いまのアドレスは上の「状態」で確かめます。</p><div hidden><input type="radio" name="mode" value="ll" checked></div>` : `<div class="seg"><label><input type="radio" name="mode" value="static" ${c.mode === 'static' ? 'checked' : ''}> 固定IP（Static）</label><label><input type="radio" name="mode" value="dhcp" ${c.mode === 'dhcp' ? 'checked' : ''}> 自動取得（DHCP）</label><label><input type="radio" name="mode" value="ll" ${c.mode === 'll' ? 'checked' : ''}> リンクローカル（169.254 を自分で選ぶ）</label></div>`}
+      <div class="frm ${c.mode !== 'static' ? 'dim' : ''}" id="staticFrm" ${d.item && NL.ITEMS[d.item].llOnly ? 'hidden' : ''}>
         <label>IPアドレス<input data-c="ip" value="${esc(c.ip)}" placeholder="x.x.x.x" inputmode="decimal"></label>
         <label>サブネットマスク<input data-c="mask" value="${esc(c.mask)}" placeholder="x.x.x.x または /nn"></label>
         <label>デフォルトGW<input data-c="gw" value="${esc(c.gw)}" placeholder="x.x.x.x（空欄可）" inputmode="decimal"></label>
@@ -997,7 +999,7 @@
     ${d.type === 'dvr' || d.type === 'encoder' ? `<section><h4>${d.type === 'dvr' ? '録画（アナログカメラの入力）' : '映像入力と配信'}</h4><p class="note">${d.type === 'dvr' ? `BNC 端子に同軸ケーブルでつないだアナログカメラを、そのまま録画します（${d.ch} 台まで・HDD ${d.tb || ''} TB）。` : 'BNC 端子に入ったアナログの映像を IP に変え、RTSP（TCP 554）で配信します。録画機には、このエンコーダの IP アドレスを登録します。'}HD-A 方式は架空の規格です。</p><div data-dyn="analog"></div></section>` : ''}
     ${d.type === 'nvr' ? `<section><h4>録画（カメラの登録）</h4>
       <p class="note">機種：${esc(d.label)}。録画できるカメラは <b>${d.ch} 台</b>まで、HDD は <b>${d.tb} TB</b>（1 TB＝10<sup>12</sup> バイト）。登録したカメラへ [[rtsp|RTSP]]（TCP 554）で接続し、映像を受け取って録画します（このシミュレータでは接続できるかだけを確かめます）。</p>
-      <label class="recl">録画するカメラの IP（1 行に 1 台）<textarea id="recCams" rows="4" placeholder="x.x.x.x" inputmode="decimal">${esc(d.recList().join('\n'))}</textarea></label>
+      <label class="recl">録画するカメラの IP（1 行に 1 台。改行・カンマ・スペースのどれで区切ってもよい）<textarea id="recCams" rows="4" placeholder="x.x.x.x" inputmode="text" autocapitalize="off" autocomplete="off" spellcheck="false">${esc(d.recList().join('\n'))}</textarea></label>
       <div class="btns"><button class="pri" data-act="recset">登録を保存</button><button data-act="reccheck">今すぐ接続を確認</button></div>
       <div data-dyn="rec"></div></section>` : ''}
     <section><h4>通信テスト</h4>
@@ -1037,7 +1039,15 @@
   }
   function switchPane() {
     return `<section><h4>MACアドレステーブル（L2）</h4><p class="note">受信したフレームの送信元MACと受信ポートを覚えます。宛先MACが表にあればそのポートだけへ、ない／ブロードキャストなら他の全ポートへ流します（フラッディング）。</p>
-      <div data-dyn="mt"></div><div class="btns"><button data-act="mtclear">テーブルをクリア</button></div></section>${portsSection()}`;
+      <div data-dyn="mt"></div><div class="btns"><button data-act="mtclear">テーブルをクリア</button></div></section>${segSection()}${portsSection()}`;
+  }
+  // セグメント切替スイッチ（v7.4）：ポートごとのセグメント
+  function segSection() {
+    const d = UI.sel;
+    if (!d || !d.seg) return '';
+    return `<section><h4>セグメント（ポートの所属）</h4><p class="note">同じセグメントのポートどうしだけが通信できます（ブロードキャストも ARP もセグメントの中だけ）。[[vlan|ポートベース VLAN]] と同じ考え方です。運用に合わせて所属を切り替えます。</p>
+      <div class="segtbl">${d.ports.map((p, i) => { const l = p.link; const o = l ? (l.a.dev === d ? l.b.dev : l.a.dev) : null;
+        return `<label class="segrow"><span class="mono">${esc(p.name)}</span><span class="dimt">${o ? esc(o.name) : '（空き）'}</span><select data-seg="${i}">${['A', 'B', 'C'].map((v) => `<option value="${v}" ${d.seg[i] === v ? 'selected' : ''}>セグメント ${v}</option>`).join('')}</select></label>`; }).join('')}</div></section>`;
   }
   function linkPane(l) {
     const k = NL.CABLE[l.kind].label;
@@ -1136,10 +1146,11 @@
   const pd = $('#pane-dev');
   pd.addEventListener('change', (e) => {
     const t = e.target, d = UI.sel;
-    if (t.matches('input[name=mode]')) { $('#staticFrm').classList.toggle('dim', t.value === 'dhcp'); return; }
+    if (t.matches('input[name=mode]')) { $('#staticFrm').classList.toggle('dim', t.value !== 'static'); return; }
     if (!d) return;
     if (t.dataset.f !== 'name' && !(t.dataset.c && !['sntp', 'mgmt'].includes(t.dataset.c)) && !t.dataset.if) beginAction(t.dataset.sfp != null ? `${d.name} の SFP モジュール` : t.dataset.svc ? `${d.name} の待ち受けポート` : t.dataset.fw != null ? `${d.name} のファイアウォール` : t.dataset.act === 'nat' ? `${d.name} の NAT` : t.dataset.act === 'dhcp' || t.dataset.dh ? `${d.name} の DHCP サーバ` : t.dataset.c === 'sntp' ? `${d.name} の SNTP サーバ` : t.dataset.c === 'mgmt' ? `${d.name} の管理サーバ` : `${d.name} の設定`);
     if (t.dataset.f === 'name') { beginAction('名前の変更', { key: 'name:' + d.id }); d.name = t.value.trim() || d.name; UI.dirty = true; return; }
+    if (t.dataset.seg != null) { d.setSeg(+t.dataset.seg, t.value); UI.dirty = true; paneDev(); return; }
     if (t.dataset.sfp != null) {
       const r = NL.setSfp(d, +t.dataset.sfp, t.value || null);
       if (r.err) toast(r.err);
@@ -1246,6 +1257,7 @@
     UI.dirty = true;
   });
   $('#pane-scn').addEventListener('click', (e) => {
+    if (e.target.closest('[data-case]')) { if (window.NLREV) NLREV.caseDialog(); return; }
     const h = e.target.closest('[data-hint]');
     if (h) { const gi = +h.dataset.hint; NL.cur.hint[gi] = (NL.cur.hint[gi] || 0) + 1; updGoals(true); return; }
     const fh = e.target.closest('[data-fhint]');

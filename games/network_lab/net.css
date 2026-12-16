@@ -84,6 +84,15 @@ body { padding-bottom: calc(84px + env(safe-area-inset-bottom)); }
 .mdlg .box.wide { max-width: 860px; width: calc(100vw - 32px); }
 .mdlg .box .about { background: #f4f8fd; border-radius: 6px; padding: 6px 8px; }
 .tbl.cat td { font-size: 12px; vertical-align: top; }
+.segtbl { display: grid; gap: 4px; }
+.segrow { display: grid; grid-template-columns: 3em 1fr auto; gap: 6px; align-items: center; font-size: 13px; }
+.infcase { margin-left: auto; padding: 3px 10px; border: 1px solid var(--pri); border-radius: 999px; background: #fff; color: var(--pri); font-size: 12px; cursor: pointer; }
+#rvDlg .casebox { max-height: calc(100vh - 40px); overflow-y: auto; }
+.casef { display: grid; gap: 3px; margin: 8px 0; font-size: 13px; }
+.casef em { font-style: normal; font-size: 11px; color: #b4231f; }
+.casef textarea { min-height: 64px; }
+.casef input, .casef textarea, .casef select { width: 100%; box-sizing: border-box; font: inherit; padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; }
+.hcase { border-left: 4px solid var(--pri); }
 .invtab.on { background: var(--pri); border-color: var(--pri); color: #fff; }
 .condd > summary { cursor: pointer; list-style: none; display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; }
 .condd > summary::-webkit-details-marker { display: none; }

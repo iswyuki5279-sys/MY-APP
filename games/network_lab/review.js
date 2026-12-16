@@ -318,8 +318,55 @@
     };
   }
 
+  // ---------- 事例追加（v7.4）：実際にあった現場の事例を書いて送り、次の更新でシナリオにしてもらう（SPEC §4.5）----------
+  const CASE_LABEL = 'network-lab-case';
+  const CASE_KEY = 'netlab.case.draft';
+  const CASE_F = [
+    ['title', 'タイトル', 'input', '例：アナログから IP への更新で、映像のロスを少なくしたい'],
+    ['kind', '問題の種類', 'select', ''],
+    ['site', '現場と構成', 'textarea', '例：倉庫。アナログカメラ 4 台を同軸で DVR に。事務所の PC で DVR の映像を見ている'],
+    ['what', '起きたこと・お客様の要望', 'textarea', '例：カメラと録画機を IP にしたい。工事中も録画をなるべく止めたくない'],
+    ['fix', '原因・対応（わかっていれば）', 'textarea', '例：DVR は動かしたまま、1 台ずつ IP にして NVR で録画を始め、最後に PC のつなぎ先を NVR に替えた'],
+    ['learn', 'シミュレーションで練習したいこと（任意）', 'textarea', '例：作業の順番で、映像のロスがどれだけ変わるか'],
+  ];
+  const CASE_KINDS = ['新規構築', '機器設定', 'リプレイス', '障害切り分け', 'その他・わからない'];
+  function caseDialog() {
+    let dlg = document.getElementById('rvDlg');
+    if (!dlg) { dlg = document.createElement('div'); dlg.id = 'rvDlg'; dlg.setAttribute('role', 'dialog'); dlg.setAttribute('aria-modal', 'true'); document.body.appendChild(dlg); }
+    let dr = {}; try { dr = JSON.parse(localStorage.getItem(CASE_KEY) || '{}') || {}; } catch (e) { dr = {}; }
+    dlg.innerHTML = `<div class="box casebox"><h3>📚 事例を追加</h3>
+      <p class="dimt">実際にあった現場の事例を書いて送ると、次の更新でシミュレータの問題（シナリオ）として作ります。お客様の名前・住所など、個人や会社を特定できることは書かないでください。書きかけはこの端末に保存されます。</p>
+      ${CASE_F.map(([k, t, ty, ph]) => `<label class="casef"><span>${esc(t)}${k === 'learn' || k === 'fix' ? '' : ' <em>必須</em>'}</span>${ty === 'select' ? `<select data-cf="${k}">${CASE_KINDS.map((x) => `<option ${dr[k] === x ? 'selected' : ''}>${esc(x)}</option>`).join('')}</select>` : ty === 'input' ? `<input data-cf="${k}" maxlength="80" placeholder="${esc(ph)}" value="${esc(dr[k] || '')}">` : `<textarea data-cf="${k}" maxlength="1500" placeholder="${esc(ph)}">${esc(dr[k] || '')}</textarea>`}</label>`).join('')}
+      <div class="rverr" id="caseE" hidden></div>
+      <div class="btns"><button data-d="cancel">閉じる</button><button data-d="copy">Markdown をコピー</button><button class="pri" data-d="send">📤 GitHub に送る</button></div></div>`;
+    dlg.hidden = false;
+    const val = () => { const o = {}; dlg.querySelectorAll('[data-cf]').forEach((e) => { o[e.dataset.cf] = e.value.trim(); }); return o; };
+    const keep = () => { try { localStorage.setItem(CASE_KEY, JSON.stringify(val())); } catch (e) { /* 保存できなくても続ける */ } };
+    dlg.oninput = keep; dlg.onchange = keep;
+    const md = (o) => ['# NETWORK LAB 事例追加', '', '> 修正する人へ：この事例を、シミュレータの無限モードのシナリオ（問題の種類の中のステージ）として実装してください。実装したら、この Issue にコメントを付けて閉じます。', '',
+      `- 問題の種類：${o.kind}`, `- 送った版：${VER}`, `- 送った日時：${new Date().toLocaleString('ja-JP')}`, '', '## 現場と構成', '', o.site, '', '## 起きたこと・お客様の要望', '', o.what, '', '## 原因・対応', '', o.fix || '（未記入）', '', '## シミュレーションで練習したいこと', '', o.learn || '（未記入）', ''].join('\n');
+    const close = () => { dlg.hidden = true; dlg.onclick = null; dlg.oninput = null; dlg.onchange = null; };
+    dlg.onclick = (e) => {
+      if (e.target === dlg) { close(); return; }
+      const b = e.target.closest('[data-d]'); if (!b) return;
+      if (b.dataset.d === 'cancel') { close(); return; }
+      const o = val();
+      const miss = ['title', 'site', 'what'].filter((k) => !o[k]);
+      if (miss.length) { const er = dlg.querySelector('#caseE'); er.textContent = `${miss.map((k) => CASE_F.find((f) => f[0] === k)[1]).join('・')}を書いてください`; er.hidden = false; return; }
+      const text = md(o);
+      if (b.dataset.d === 'copy') { copy(text, true); toast('事例を Markdown でコピーしました'); return; }
+      const base = `https://github.com/${REPO}/issues/new?labels=${encodeURIComponent(CASE_LABEL)}&title=${encodeURIComponent('NETWORK LAB 事例追加：' + o.title)}`;
+      let url = `${base}&body=${encodeURIComponent(text)}`, viaClip = false;
+      if (url.length > 7000) { viaClip = true; copy(text, true); url = `${base}&body=${encodeURIComponent('<!-- この下に、コピーされた事例の Markdown を貼り付けてから「Submit new issue」を押してください。 -->')}`; }
+      window.open(url, '_blank', 'noopener');
+      try { localStorage.removeItem(CASE_KEY); } catch (er) { /* 続ける */ }
+      close();
+      toast(viaClip ? '📋 事例をコピーしました。開いた GitHub の画面に貼り付けて送信してください' : '📤 GitHub の画面を開きました。「Submit new issue」を押すと送信されます');
+    };
+  }
+
   const stampD = () => new Date().toISOString().slice(0, 10);
   const jsonOut = () => JSON.stringify({ app: 'NETWORK LAB', ver: VER, exported: new Date().toISOString(), causes: CAUSES.map(({ id, t }) => ({ id, t })), reviews: list() }, null, 2);
-  window.NLREV = { bar, click, input, renderReport, markdown, plain, count: () => Object.keys(db).length, CAUSES, KINDS, _db: () => db, _arch: () => arch, applyResolved, sendGitHub, simDialog,
+  window.NLREV = { bar, click, input, renderReport, markdown, plain, count: () => Object.keys(db).length, CAUSES, KINDS, _db: () => db, _arch: () => arch, applyResolved, sendGitHub, simDialog, caseDialog,
     copyMd: () => copy(markdown()), saveMd: () => download(`network_lab_review_${stampD()}.md`, markdown(), 'text/markdown'), saveJson: () => download(`network_lab_review_${stampD()}.json`, jsonOut(), 'application/json'), download };
 })();

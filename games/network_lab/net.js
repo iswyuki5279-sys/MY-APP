@@ -118,6 +118,7 @@
       if (!e.dead) { try { e.fn(); } catch (err) { console.error(err); } }
     }
     S.t = end;
+    if (NL.onTick) { try { NL.onTick(S.t); } catch (err) { console.error(err); } } // 問題ごとの計測（録画のロスなど。loadScenario で外す）
   };
 
   NL.log = function (dev, kind, text, frame, meta) {
@@ -213,6 +214,7 @@
   NL.ITEMS = {
     laptop: { type: 'laptop', cat: 'dev', label: 'キッティング用ノートPC', short: 'ノートPC', power: 'battery', spec: 'RJ45×1 ／ バッテリー駆動 ／ 初期設定は DHCP' },
     camera: { type: 'camera', cat: 'dev', label: '固定ネットワークカメラ', short: '固定カメラ', power: 'poe', pd: 'af', br: 4, spec: '録画時の平均ビットレート 4 Mbps（例）／ RJ45×1 ／ PoE 受電専用 IEEE 802.3af（12.95 W 以下）' },
+    camll: { type: 'camera', cat: 'dev', label: 'ネットワークカメラ（リンクローカル動作）', short: 'LLカメラ', power: 'poe', pd: 'af', br: 4, llOnly: true, art: 'camera', use: 'アドレスの設定を持たず、169.254 で自分で名乗るカメラ', spec: '録画時の平均ビットレート 4 Mbps（例）／ RJ45×1 ／ PoE 受電専用 IEEE 802.3af ／ IP アドレスはリンクローカル（169.254.0.0/16。RFC 3927）だけ。固定 IP・DHCP の設定はない ／ 映像を RTSP（TCP 554）で配信' },
     ptz: { type: 'ptz', cat: 'dev', label: 'PTZネットワークカメラ', short: 'PTZカメラ', power: 'poe', br: 6, pd: 'at', spec: '録画時の平均ビットレート 6 Mbps（例）／ RJ45×1 ／ PoE 受電専用 IEEE 802.3at（25.5 W 以下）。旋回・ズームのモーターがあるため 802.3af では電力が足りない' },
     // ネットワークカメラの形（ビットレート・PoE の規格は例。SPEC §1.1）
     dome: { type: 'camera', cat: 'dev', label: 'ドーム型ネットワークカメラ', short: 'ドームカメラ', art: 'dome', power: 'poe', pd: 'af', br: 4, use: '屋内の天井に付ける。目立ちにくく、向きがわかりにくい', spec: '屋内・天井用 ／ 録画時の平均ビットレート 4 Mbps（例）／ RJ45×1 ／ PoE 受電 IEEE 802.3af' },
@@ -232,6 +234,7 @@
     sntp: { type: 'sntp', cat: 'dev', label: 'SNTPサーバ（GPS受信機付き）', short: 'SNTPサーバ', power: 'ac', spec: 'RJ45×1 ／ AC 電源 ／ GPS から時刻を得る Stratum 1' },
     switch: { type: 'switch', cat: 'dev', label: 'L2スイッチ（PoE非対応）', short: 'L2スイッチ', power: 'ac', ports: [1, 2, 3, 4, 5, 6, 7, 8].map((i) => RJ('P' + i)), spec: 'RJ45×8 ／ PoE 給電なし ／ AC 電源' },
     coresw: { type: 'switch', cat: 'dev', label: 'コアスイッチ（L2・SFP×4）', short: 'コアスイッチ', power: 'ac', ports: [1, 2, 3, 4, 5, 6, 7, 8].map((i) => RJ('P' + i)).concat([SF('S1'), SF('S2'), SF('S3'), SF('S4')]), spec: 'RJ45×8 ＋ SFP スロット×4 ／ PoE 給電なし ／ AC 電源。各階のスイッチをまとめる幹線用' },
+    segsw: { type: 'switch', cat: 'dev', label: 'セグメント切替スイッチ（PoE・8 ポート）', short: 'セグメント切替SW', power: 'ac', seg: true, ports: [1, 2, 3, 4, 5, 6, 7, 8].map((i) => RJ('P' + i, 'at')), spec: 'RJ45×8（PoE+ IEEE 802.3at 給電）／ ポートごとにセグメント A・B・C を選ぶ（違うセグメントのポートどうしは通信できない。ポートベース VLAN と同じ考え方）／ AC 電源' },
     poesw: { type: 'switch', cat: 'dev', label: 'PoE対応L2スイッチ', short: 'PoEスイッチ', power: 'ac', ports: [1, 2, 3, 4, 5, 6, 7, 8].map((i) => RJ('P' + i, 'at')).concat([SF('S1'), SF('S2')]), spec: 'RJ45×8（PoE+ IEEE 802.3at 給電）＋ SFP スロット×2 ／ AC 電源' },
     injector: { type: 'injector', cat: 'dev', label: 'PoEインジェクタ', short: 'インジェクタ', power: 'ac', ports: [RJ('IN'), RJ('OUT', 'af')], spec: 'IN（データのみ）→ OUT（データ＋PoE 給電 IEEE 802.3af）／ AC 電源。フレームはそのまま中継する' },
     mc: { type: 'mc', cat: 'dev', label: 'PoE対応メディアコンバータ', short: 'メディアコンバータ', power: 'ac', ports: [SF('SFP'), RJ('LAN', 'at')], spec: 'SFP スロット×1 ⇔ RJ45×1（PoE+ IEEE 802.3at 給電）／ AC 電源。光と LAN の信号を変換して中継する' },
@@ -246,7 +249,7 @@
     smf: { cat: 'cable', label: '光ファイバー（シングルモード 9/125 µm）', short: '光ファイバーSM', spec: 'SFP ⇔ SFP ／ 1000BASE-LX と組み合わせて最大 5 km' },
   };
   // 部材の概要（何をするための機器か）。ⓘ とカタログの先頭に出す（SPEC §3.1・Issue #7）
-  const ABOUT = {"laptop": "設定や確認に使う作業用のパソコン。機器の設定画面を開いたり、Ping で通信を確かめたりする", "camera": "映像を撮って、ネットワーク（LAN）で録画機に送るカメラ。壁に付けて決まった方向を撮る", "ptz": "遠隔操作で向き（パン・チルト）と倍率（ズーム）を変えられるネットワークカメラ。広い場所を 1 台で見回す", "dome": "半球のカバーに入った天井付けのネットワークカメラ。目立ちにくく、どこを撮っているかわかりにくい", "bullet": "筒形で屋外向きのネットワークカメラ。赤外線で夜も撮れる", "fisheye": "魚眼レンズで、天井から部屋全体を 1 台で見渡すネットワークカメラ", "acam": "IP アドレスを持たない古い方式のカメラ。映像は同軸ケーブル、電源は DC 電源ケーブルで別に送る", "acamp": "IP アドレスを持たない古い方式のカメラ。同軸ケーブル 1 本で、映像と電源（同軸給電）を送る", "psu": "コンセントの電気を DC 12 V に変えて、DC 別配線のアナログカメラに電源を送る装置", "dvr4": "アナログカメラの映像を同軸ケーブルで受けて録画する、古い方式の録画機", "encoder": "アナログカメラの映像を IP（ネットワーク）の映像に変える変換器。録画機（NVR）からはネットワークカメラに見える", "encoderp": "アナログカメラの映像を IP の映像に変える変換器。同軸給電でカメラに電源も送れる", "controller": "工場の機械などを動かす制御機器。状態をクラウドの管理サーバへ送る", "nvr4": "ネットワークカメラの映像を LAN 経由で受けて、HDD に録画する機器（4 台まで）", "nvr8": "ネットワークカメラの映像を LAN 経由で受けて、HDD に録画する機器（8 台まで）", "nvr8l": "ネットワークカメラの映像を LAN 経由で受けて、HDD に録画する機器（8 台まで・大容量）", "nvr16": "ネットワークカメラの映像を LAN 経由で受けて、HDD に録画する機器（16 台まで）", "sntp": "ネットワーク上の機器に正しい時刻を配るサーバ。機器はここに時刻を問い合わせて合わせる", "switch": "LAN ケーブルで機器どうしをつなぎ、同じネットワークの中で通信を届ける機器（電源は送らない）", "coresw": "各階・各場所のスイッチを 1 か所にまとめる幹線用のスイッチ。光ファイバーの口（SFP）が多い", "poesw": "LAN ケーブルで機器どうしをつなぎ、カメラなどに電源（PoE）も送るスイッチ。光ファイバーの口（SFP）も持つ", "injector": "PoE に対応していないスイッチとカメラの間に入れて、LAN ケーブルに電源を足す機器", "mc": "光ファイバーと LAN ケーブルの信号を変換する中継器。100 m より遠い場所へ延ばすときに使い、LAN 側に PoE で電源も送る", "router": "別のネットワーク（拠点の LAN とインターネットなど）の間で通信を中継する機器。NAT・ファイアウォール・DHCP も受け持つ", "onu": "通信事業者の光回線の終端装置。ここからインターネットへつながる", "sfp-sx": "スイッチなどの SFP スロットに挿して、マルチモード光ファイバーをつなげるようにする部品（550 m まで）", "sfp-lx": "スイッチなどの SFP スロットに挿して、シングルモード光ファイバーをつなげるようにする部品（5 km まで）", "utp": "機器どうしをつなぐ一般的なケーブル。PoE の電源も通る（100 m まで）", "mmf": "光で信号を送るケーブル。LAN ケーブルが届かない数百 m の距離に使う（SFP-SX と組み合わせる）", "smf": "光で信号を送るケーブル。km 単位の長い距離に使う（SFP-LX と組み合わせる）", "dcw": "DC 電源ユニットからアナログカメラへ電源だけを送るケーブル", "coax": "アナログカメラの映像を送るケーブル。同軸給電のカメラには電源も送る"};
+  const ABOUT = {"laptop": "設定や確認に使う作業用のパソコン。機器の設定画面を開いたり、Ping で通信を確かめたりする", "camll": "IP アドレスの設定を持たず、つないだネットワークの中で 169.254.x.x を自分で選んで名乗るカメラ。同じセグメントの機器とだけ通信できる", "segsw": "ポートを A・B・C のグループ（セグメント）に分けられる PoE スイッチ。違うセグメントどうしは通信できず、ポートの所属を切り替えて使い分ける", "camera": "映像を撮って、ネットワーク（LAN）で録画機に送るカメラ。壁に付けて決まった方向を撮る", "ptz": "遠隔操作で向き（パン・チルト）と倍率（ズーム）を変えられるネットワークカメラ。広い場所を 1 台で見回す", "dome": "半球のカバーに入った天井付けのネットワークカメラ。目立ちにくく、どこを撮っているかわかりにくい", "bullet": "筒形で屋外向きのネットワークカメラ。赤外線で夜も撮れる", "fisheye": "魚眼レンズで、天井から部屋全体を 1 台で見渡すネットワークカメラ", "acam": "IP アドレスを持たない古い方式のカメラ。映像は同軸ケーブル、電源は DC 電源ケーブルで別に送る", "acamp": "IP アドレスを持たない古い方式のカメラ。同軸ケーブル 1 本で、映像と電源（同軸給電）を送る", "psu": "コンセントの電気を DC 12 V に変えて、DC 別配線のアナログカメラに電源を送る装置", "dvr4": "アナログカメラの映像を同軸ケーブルで受けて録画する、古い方式の録画機", "encoder": "アナログカメラの映像を IP（ネットワーク）の映像に変える変換器。録画機（NVR）からはネットワークカメラに見える", "encoderp": "アナログカメラの映像を IP の映像に変える変換器。同軸給電でカメラに電源も送れる", "controller": "工場の機械などを動かす制御機器。状態をクラウドの管理サーバへ送る", "nvr4": "ネットワークカメラの映像を LAN 経由で受けて、HDD に録画する機器（4 台まで）", "nvr8": "ネットワークカメラの映像を LAN 経由で受けて、HDD に録画する機器（8 台まで）", "nvr8l": "ネットワークカメラの映像を LAN 経由で受けて、HDD に録画する機器（8 台まで・大容量）", "nvr16": "ネットワークカメラの映像を LAN 経由で受けて、HDD に録画する機器（16 台まで）", "sntp": "ネットワーク上の機器に正しい時刻を配るサーバ。機器はここに時刻を問い合わせて合わせる", "switch": "LAN ケーブルで機器どうしをつなぎ、同じネットワークの中で通信を届ける機器（電源は送らない）", "coresw": "各階・各場所のスイッチを 1 か所にまとめる幹線用のスイッチ。光ファイバーの口（SFP）が多い", "poesw": "LAN ケーブルで機器どうしをつなぎ、カメラなどに電源（PoE）も送るスイッチ。光ファイバーの口（SFP）も持つ", "injector": "PoE に対応していないスイッチとカメラの間に入れて、LAN ケーブルに電源を足す機器", "mc": "光ファイバーと LAN ケーブルの信号を変換する中継器。100 m より遠い場所へ延ばすときに使い、LAN 側に PoE で電源も送る", "router": "別のネットワーク（拠点の LAN とインターネットなど）の間で通信を中継する機器。NAT・ファイアウォール・DHCP も受け持つ", "onu": "通信事業者の光回線の終端装置。ここからインターネットへつながる", "sfp-sx": "スイッチなどの SFP スロットに挿して、マルチモード光ファイバーをつなげるようにする部品（550 m まで）", "sfp-lx": "スイッチなどの SFP スロットに挿して、シングルモード光ファイバーをつなげるようにする部品（5 km まで）", "utp": "機器どうしをつなぐ一般的なケーブル。PoE の電源も通る（100 m まで）", "mmf": "光で信号を送るケーブル。LAN ケーブルが届かない数百 m の距離に使う（SFP-SX と組み合わせる）", "smf": "光で信号を送るケーブル。km 単位の長い距離に使う（SFP-LX と組み合わせる）", "dcw": "DC 電源ユニットからアナログカメラへ電源だけを送るケーブル", "coax": "アナログカメラの映像を送るケーブル。同軸給電のカメラには電源も送る"};
   Object.keys(ABOUT).forEach((k) => { if (NL.ITEMS[k]) NL.ITEMS[k].about = ABOUT[k]; });
   NL.CABLE = {
     utp: { label: 'LANケーブル', port: 'rj45', max: 100 },
@@ -622,7 +625,8 @@
       if (itB && itB.bnc) for (let i = 1; i <= itB.bnc; i++) this.addPort(itB.bnc > 1 ? 'CH' + i : 'VIDEO IN', { kind: 'bnc', pse: itB.poc ? 'poc' : null });
       this.mac = genMac();
       this.pi = 0;
-      this.cfg = Object.assign({ mode: 'dhcp', ip: '', mask: '255.255.255.0', gw: '', sntp: '', mgmt: '' }, o.cfg || {});
+      this.cfg = Object.assign({ mode: o.item && NL.ITEMS[o.item].llOnly ? 'll' : 'dhcp', ip: '', mask: '255.255.255.0', gw: '', sntp: '', mgmt: '' }, o.cfg || {});
+      if (o.item && NL.ITEMS[o.item].llOnly) this.cfg.mode = 'll'; // 設定の項目を持たないカメラ
       this.ip = 0; this.prefix = 0; this.gw = 0; this.src = null; this.phase = 'down';
       this.arp = new Map(); this.pend = new Map(); this.ops = new Map();
       this.svc = Object.assign({ icmp: 'open', 'tcp/22': 'closed', 'tcp/80': 'closed', 'tcp/443': 'closed', 'udp/123': 'closed' }, SVC_BY[type] || {}, o.svc || {});
@@ -718,6 +722,8 @@
         if (this.cfg.mode === 'dhcp') { this.ip = 0; this.src = null; }
         return;
       }
+      // アドレスの取り方「リンクローカル」（v7.4）：DHCP を待たず、最初から RFC 3927 の手順で 169.254 を自分で選ぶ
+      if (this.cfg.mode === 'll') { this.ip = 0; this.src = null; this.apipaStart(); return; }
       if (this.cfg.mode === 'static') {
         const ip = ip2n(this.cfg.ip), p = parsePrefix(this.cfg.mask);
         const gwS = String(this.cfg.gw || '').trim();
@@ -1154,6 +1160,19 @@
       this.mac = genMac();
       this.mt = new Map();
       this.flash = {};
+      // セグメント（v7.4。セグメント切替スイッチだけ）：ポートごとに A・B・C。違うセグメントのポートへは、ブロードキャストも含めて転送しない
+      this.seg = o.item && NL.ITEMS[o.item].seg ? this.ports.map((p, i) => (o.seg && o.seg[i]) || 'A') : null;
+    }
+    segOf(pi) { return this.seg ? this.seg[pi] : ''; }
+    setSeg(pi, v) {
+      if (!this.seg || this.seg[pi] === v) return;
+      const was = this.seg[pi];
+      this.seg[pi] = v;
+      let n = 0;
+      for (const [m, e] of this.mt) if (e.port === pi) { this.mt.delete(m); n++; }
+      NL.log(this, 'l2', `ポート ${this.ports[pi].name} をセグメント ${was} → ${v} に切り替え${n ? `（このポートで学習した MAC ${n} 件を削除）` : ''}`);
+      S.ver++;
+      if (NL.onTopo) NL.onTopo('seg', this);
     }
     onLink(pi, up) {
       if (!up) {
@@ -1170,9 +1189,11 @@
         NL.log(this, 'l2', `MACアドレス学習: ${f.src}（${NL.byMac(f.src) || '?'}）はポート ${this.ports[pi].name} の先にいる`);
       } else e.t = S.t;
       const lbl = NL.label(f);
-      if (f.dst === BC || !this.mt.has(f.dst)) {
-        const outs = this.ports.map((p, i) => i).filter((i) => i !== pi && this.portUp(i));
-        NL.log(this, 'l2', `${lbl}: ${f.dst === BC ? 'ブロードキャスト' : '宛先MAC未学習'} → 受信ポート以外の ${outs.length} ポートへフラッディング`, f);
+      const sg = this.segOf(pi), segT = this.seg ? `（セグメント ${sg} の中だけ）` : '';
+      const known = this.mt.has(f.dst) && this.segOf(this.mt.get(f.dst).port) === sg;
+      if (f.dst === BC || !known) {
+        const outs = this.ports.map((p, i) => i).filter((i) => i !== pi && this.portUp(i) && this.segOf(i) === sg);
+        NL.log(this, 'l2', `${lbl}: ${f.dst === BC ? 'ブロードキャスト' : '宛先MAC未学習'} → 受信ポート以外の ${outs.length} ポートへフラッディング${segT}`, f);
         outs.forEach((i) => NL.tx(this, i, f));
       } else {
         const o = this.mt.get(f.dst).port;

@@ -67,6 +67,7 @@
         ${next >= 0 ? `<button class="hrow" data-h="les:${next}"><b>${icon('lesson', 'lic hic')}レッスン ${next}：${esc(L[next].title)}</b><span>${esc(L[next].goal)}</span></button>` : '<p>すべてのレッスンを終えました。シミュレータの Step で腕試しをしましょう。</p>'}
         ${today.length ? `<p class="dimt" style="margin:10px 0 4px">今日の練習（まだ習熟していないテーマ）</p>${today.map((t) => `<button class="hrow" data-h="prac:${t.id}"><b>${icon('practice', 'lic hic')}${esc(t.t)}</b><span>連続 10 問正解で習熟</span></button>`).join('')}` : ''}
       </div>
+      <div class="card hcase"><h3>📚 現場の事例を追加</h3><p>実際にあった現場の事例（構成・起きたこと・対応）を書いて送ると、次の更新でシミュレータの問題として作ります。</p><div class="btns"><button class="pri" data-h="case">事例を書く</button></div></div>
       <div class="card"><h3>はじめての方へ</h3><p>レッスンで図を見て操作しながら基礎を学び、シミュレータで現場の機器を設置・設定して試します。わかりづらいところは、各設問の下の「📝 わかりづらい点を報告」から送れます。</p>
         <div class="btns"><button data-h="menu:howto">使い方を見る</button><button data-h="menu:about">この教材について</button></div></div>
     </div>`;
@@ -76,6 +77,7 @@
     const b = e.target.closest('[data-h]');
     if (!b || NLL.mode() !== 'home') return;
     const [k, v] = b.dataset.h.split(':');
+    if (k === 'case') { if (window.NLREV) NLREV.caseDialog(); return; }
     if (k === 'les') NLL.play(+v);
     else if (k === 'prac') NLL.startPractice(v);
     else if (k === 'sim') NLL.goSim(v);
@@ -99,6 +101,8 @@
       menu.innerHTML = sheet('メニュー', `
         <h4 class="mh">${icon('review')}教材レビュー（${nrev} 件）</h4>
         <div class="mlist"><button data-mn="rv:send" ${nrev ? '' : 'disabled'}>📤 レビューを送る（GitHub）</button><button data-mn="rv:open">レポートを見る</button><button data-mn="rv:copy" ${nrev ? '' : 'disabled'}>Markdown をコピー</button><button data-mn="rv:md" ${nrev ? '' : 'disabled'}>Markdown を保存</button><button data-mn="rv:json" ${nrev ? '' : 'disabled'}>JSON を保存</button></div>
+        <h4 class="mh">📚 事例</h4>
+        <div class="mlist"><button data-mn="case">📚 事例を追加（実際にあった現場の事例を送る）</button></div>
         <h4 class="mh">${icon('backup')}学習記録</h4>
         <div class="mlist"><button data-mn="bk:save">バックアップを保存</button><button data-mn="bk:load">バックアップから復元</button><button data-mn="bk:reset" class="${clearSure ? 'danger' : ''}">${clearSure ? '本当にリセットする（もう一度押す）' : '学習記録をリセット'}</button></div>
         <p class="note">記録はこの端末のこのブラウザだけに保存されています。端末を替えるときは、バックアップを保存して新しい端末で復元してください。リセットしても教材レビューは消えません。</p>
@@ -158,6 +162,7 @@
     const a = b.dataset.mn;
     if (a !== 'bk:reset') clearSure = false;
     if (a === 'close') return closeMenu();
+    if (a === 'case') { closeMenu(); if (window.NLREV) NLREV.caseDialog(); return; }
     if (a === 'top' || a === 'settings' || a === 'howto' || a === 'about') { view = a; renderMenu(); return; }
     if (a === 'rv:open') { closeMenu(); NLL.setMode('report'); return; }
     if (a === 'rv:send') NLREV.sendGitHub();
