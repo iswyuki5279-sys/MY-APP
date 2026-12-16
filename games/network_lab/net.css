@@ -101,6 +101,8 @@ body { padding-bottom: calc(84px + env(safe-area-inset-bottom)); }
 .catlk { display: flex; gap: 12px; font-size: 12px; }
 .catf button.on { background: var(--pri); color: #fff; border-color: var(--pri); }
 .catq { width: 100%; box-sizing: border-box; margin: 6px 0; padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; font: inherit; }
+#detailChip { position: fixed; left: 50%; bottom: calc(16px + env(safe-area-inset-bottom)); transform: translateX(-50%); z-index: 60; max-width: calc(100vw - 32px); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 10px 16px; border: 0; border-radius: 999px; background: var(--pri); color: #fff; font: inherit; font-size: 14px; box-shadow: 0 4px 16px rgba(31, 42, 55, 0.25); cursor: pointer; }
+#detailChip[hidden] { display: none; }
 .invtab.on { background: var(--pri); border-color: var(--pri); color: #fff; }
 .condd > summary { cursor: pointer; list-style: none; display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; }
 .condd > summary::-webkit-details-marker { display: none; }

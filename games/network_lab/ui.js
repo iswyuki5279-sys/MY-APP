@@ -199,7 +199,9 @@
     let s = zonesSVG();
     s += '<g class="links">' + S.links.map(linkSVG).join('') + '</g>';
     s += '<g class="devs">' + S.devs.map(devSVG).join('') + '</g>';
-    $('#static').innerHTML = s;
+    // 中身が変わらないときは作り直さない（指の下の機器の絵が入れ替わると、タップが届かないことがあるため）
+    const st = $('#static');
+    if (st.dataset.h !== s) { st.innerHTML = s; st.dataset.h = s; }
   }
   const PCOL = { arp: 'arp', dhcp: 'dhcp', icmp: 'icmp', icmperr: 'icmperr', sntp: 'sntp', tcp: 'tcp', udp: 'udp' };
   function renderDynamic() {
@@ -333,7 +335,7 @@
         return;
       }
       select(d, true);
-      revealPane();
+      showDetailChip(d.name);
       return;
     }
     if (le) {
@@ -342,10 +344,11 @@
       if (UI.mode === 'wire') return; // 配線中にケーブルをタップしても配線は続ける
       if (!l.plugged) { beginAction('ケーブルを挿す'); NL.setPlug(l, true); }
       selectLink(l);
-      revealPane();
+      showDetailChip('ケーブル');
       return;
     }
     // 何もないところをタップしたら、配線・設置をやめる
+    hideDetailChip();
     if (UI.mode === 'wire' || UI.placing) setMode('select');
   }
   // ネクストホップに指定できるネットワーク（インターフェースごと）
@@ -393,8 +396,21 @@
   }
   UI._testWatch = () => testWatch;
   function revealPane() {
+    hideDetailChip();
     if (matchMedia('(max-width: 900px)').matches) $('#side').scrollIntoView({ behavior: 'smooth', block: 'start' });
   }
+  // スマホ：キャンバスで機器やケーブルを選んでも詳細へ自動でスクロールしない。代わりに画面の下に「詳細を見る」を出す（Issue #10・SPEC §3.4）
+  function showDetailChip(name) {
+    if (!matchMedia('(max-width: 900px)').matches) return;
+    let c = $('#detailChip');
+    if (!c) { c = document.createElement('button'); c.id = 'detailChip'; c.type = 'button'; c.addEventListener('click', revealPane); document.body.appendChild(c); }
+    c.textContent = `▼ ${name} の詳細を見る`;
+    c.hidden = false;
+  }
+  function hideDetailChip() { const c = $('#detailChip'); if (c) c.hidden = true; }
+  UI.hideDetailChip = hideDetailChip;
+  // 詳細欄が画面に入ったら、ボタンを消す
+  window.addEventListener('scroll', () => { const c = $('#detailChip'); if (c && !c.hidden && $('#side').getBoundingClientRect().top < innerHeight * 0.6) c.hidden = true; }, { passive: true });
 
   function select(d, quiet) {
     UI.selLink = null;
@@ -682,7 +698,7 @@
   UI.zoomTo = zoomTo;
   $('#zoomIn').addEventListener('click', () => zoomTo(Z.z * 1.25));
   $('#zoomOut').addEventListener('click', () => zoomTo(Z.z / 1.25));
-  $('#zoomFit').addEventListener('click', () => { Z.z = 1; Z.tx = 0; Z.ty = 0; applyZoom(); });
+  $('#zoomFit').addEventListener('click', () => { resetTouches(); Z.z = 1; Z.tx = 0; Z.ty = 0; applyZoom(); const sc = $('#scroller'); if (sc) sc.scrollLeft = 0; });
   svg.addEventListener('wheel', (e) => {
     if (isMob()) return;
     e.preventDefault();
@@ -692,8 +708,17 @@
   // 2 本指で広げる・つまむ（スマホ）。PC で何もないところをドラッグすると移動
   const touches = new Map();
   let pinch = null, pan = null;
+  // 指の記録をすべて消す（ピンチ中・移動中の状態も）
+  function resetTouches() { touches.clear(); pinch = null; pan = null; UI.pinching = false; UI.panning = false; }
+  UI.resetTouches = resetTouches;
+  // 新しい触れ始め（1 本目の指）で数え直す。描き直しで機器の絵が入れ替わると、iPhone の Safari では指を離した合図が
+  // 消えた絵に送られてアプリに届かず、「ピンチ中のまま（タップが効かない）」や「幽霊の指で縮尺が変わる」が起きていたため（Issue #10）
+  window.addEventListener('touchstart', (e) => { if (e.touches.length === 1) resetTouches(); }, { capture: true, passive: true });
   svg.addEventListener('pointerdown', (e) => {
     if (e.pointerType === 'touch') {
+      if (e.isPrimary) resetTouches();
+      // 指を離した合図を、描き直しで消えることのないキャンバス自体が受け取る
+      try { svg.setPointerCapture(e.pointerId); } catch (err) { /* 無視 */ }
       touches.set(e.pointerId, { x: e.clientX, y: e.clientY });
       if (touches.size === 2) {
         const [a, b] = [...touches.values()];
@@ -730,6 +755,7 @@
     if (touches.size < 2 && pinch) { pinch = null; setTimeout(() => { UI.pinching = false; }, 50); }
     if (pan) { const m = pan.moved; pan = null; if (m) setTimeout(() => { UI.panning = false; }, 0); }
   };
+  UI._zoomDbg = () => ({ touches: [...touches.keys()], pinch: !!pinch, pan: !!pan }); // テスト用
   window.addEventListener('pointerup', endTouch, true);
   window.addEventListener('pointercancel', endTouch, true);
   $('#inv').addEventListener('click', (ev) => {
@@ -784,6 +810,7 @@
   const scn = $('#scn');
   scn.innerHTML = NL.SCENARIOS.map((s) => `<option value="${s.id}">${esc(s.title.split('：')[0])}：${esc(s.title.split('：')[1] || '')}</option>`).join('');
   function load(id) {
+    hideDetailChip(); resetTouches();
     NL.loadScenario(id);
     W = (NL.canvas && NL.canvas.w) || 1280; H = (NL.canvas && NL.canvas.h) || 760;
     UI.zoomState.z = 1; UI.zoomState.tx = 0; UI.zoomState.ty = 0; UI.applyZoom(); fitCanvas(true);
