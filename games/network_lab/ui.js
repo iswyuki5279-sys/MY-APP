@@ -151,12 +151,14 @@
       if (r.type !== 'rack') continue;
       const ds = NL.rackDevs(r).sort((a, b) => (NL.ruOf(a) === 0) - (NL.ruOf(b) === 0) || b.u - a.u);
       let y = r.y + BH + 14 + badges(r).length * 20;
-      for (const d of ds) { d.x = r.x; d.y = y; y += BH + 14 + badges(d).length * 20; }
+      for (const d of ds) { if (d !== UI.dragDev) { d.x = r.x; d.y = y; } y += BH + 14 + badges(d).length * 20; }
       r._rb = y - 14;
+      const fx = r.x - BW / 2 - 12, fy = r.y - BH / 2 - 10;
+      r._fb = { x: fx, y: fy, w: BW + 24, h: Math.max(r._rb - fy + 4, BH + 60) };
     }
   }
   function rackFrameSVG(r) {
-    const x = r.x - BW / 2 - 12, y = r.y - BH / 2 - 10, h = (r._rb || r.y + BH / 2) - y + 4;
+    const x = r.x - BW / 2 - 12, y = r.y - BH / 2 - 10, h = r._fb ? r._fb.h : (r._rb || r.y + BH / 2) - y + 4;
     return `<g class="rackf"><rect x="${x}" y="${y}" width="${BW + 24}" height="${h}" rx="6"/><line x1="${x + 6}" y1="${y + 4}" x2="${x + 6}" y2="${y + h - 4}"/><line x1="${x + BW + 18}" y1="${y + 4}" x2="${x + BW + 18}" y2="${y + h - 4}"/></g>`;
   }
   function devSVG(d) {
@@ -167,7 +169,8 @@
     s += `<text class="nm" x="${-BW / 2 + 49}" y="-3">${esc(d.name)}</text>`;
     s += `<text class="ty" x="${-BW / 2 + 49}" y="13">${esc(d.label.length > 9 ? d.label.slice(0, 9) + '…' : d.label)}</text>`;
     if (d.fixed) s += `<text class="lock" x="${BW / 2 - 12}" y="-10">🔒</text>`;
-    if (d.rack && d.u) s += `<text class="ulab" x="${-BW / 2 - 4}" y="4" text-anchor="end">${d.u}U</text>`;
+    else if (plugable(d)) s += `<g class="plugb ${plugSt(d)}" data-plug="${d.id}" transform="translate(${BW / 2 - 4},${-BH / 2 + 4})"><circle r="10"/><text y="4" text-anchor="middle">🔌</text></g>`;
+    if (d.rack && d.u) s += `<text class="ulab" x="${-BW / 2 - 15}" y="4" text-anchor="end">${d.u}U</text>`;
     if (d.type === 'switch') {
       const n = d.ports.length, gap = n > 8 ? 11 : 12, x0 = -((n - 1) * gap) / 2;
       d.ports.forEach((p, i) => {
@@ -293,12 +296,35 @@
     if (!drag.moved && Math.hypot(e.clientX - drag.sx, e.clientY - drag.sy) < 6) return;
     if (!drag.moved) { HIST.pend = null; beginAction(`${drag.d.name} を移動`); clearTimeout(HIST.t); HIST.dragging = true; }
     drag.moved = true;
+    UI.dragDev = drag.d;
+    drag.cx = e.clientX; drag.cy = e.clientY;
+    const iw = $('#invWrap').getBoundingClientRect();
+    drag.overInv = e.clientX >= iw.left && e.clientX <= iw.right && e.clientY >= iw.top && e.clientY <= iw.bottom;
+    $('#invWrap').classList.toggle('droptrash', drag.overInv);
     drag.d.x = Math.round(Math.min(W - BW / 2 - 10, Math.max(BW / 2 + 10, pt.x - drag.ox)));
     drag.d.y = Math.round(Math.min(H - 70, Math.max(BH / 2 + 40, pt.y - drag.oy)));
     UI.dirty = true;
   });
+  // ラックの枠の中か（v7.15）
+  const rackAt = (x, y) => S.devs.find((r) => r.type === 'rack' && r._fb && x >= r._fb.x && x <= r._fb.x + r._fb.w && y >= r._fb.y && y <= r._fb.y + r._fb.h);
   function finishDrag() {
     const d = drag.d;
+    UI.dragDev = null;
+    $('#invWrap').classList.remove('droptrash');
+    // インベントリへ落とした：取り外してインベントリに戻す（v7.15）
+    if (drag.overInv) {
+      NL.removeDev(d); NL.log(null, 'info', `${d.name} を取り外し、インベントリに戻しました`); toast(`${d.name} をインベントリに戻しました`);
+      if (UI.sel === d) UI.sel = null; paneDev(); renderInv(); UI.dirty = true; HIST.dragging = false; endAction(); return;
+    }
+    // ラックの枠へ落とした：載せる。ラックの枠の外へ出した：降ろす（v7.15）
+    if (d.type !== 'rack' && NL.ruOf(d) >= 0) {
+      const r = rackAt(d.x, d.y);
+      if (r && d.rack !== r.id) {
+        const near = NL.rackDevs(r).filter((x) => NL.ruOf(x) > 0).sort((a, b) => Math.abs(a.y - d.y) - Math.abs(b.y - d.y))[0];
+        const res = NL.mount(d, r, near ? near.u : undefined);
+        if (res.err) { toast(res.err); d.x = drag.ox0; d.y = drag.oy0; } else toast(`${d.name} をラック ${r.name} に載せました`);
+      } else if (!r && d.rack) { NL.unmount(d, true); toast(`${d.name} をラックから降ろしました`); }
+    }
     const pl = NL.placeOf(d);
     if (!pl || pl.cloud) { toast('クラウド側には置けません'); d.x = drag.ox0; d.y = drag.oy0; }
     NL.refreshLinks();
@@ -314,7 +340,7 @@
     drag = null; press = null;
   });
   svg.addEventListener('pointercancel', () => { // ブラウザがスクロールを始めた
-    if (drag && drag.moved) finishDrag();
+    if (drag && drag.moved) { drag.overInv = false; finishDrag(); }
     drag = null; press = null;
   });
   // スマホ：選択中の機器の上から始めた指の動きだけは、スクロールではなく移動にする
@@ -329,6 +355,8 @@
 
   function tapAt(p) {
     const t = p.target, pt = p.pt;
+    const pg = t.closest('[data-plug]');
+    if (pg && !UI.placing && UI.mode !== 'wire') { const d = NL.byId(pg.dataset.plug); if (d) { beginAction(`${d.name}：電源プラグを挿す／抜く`); NL.toggleAc(d); if (UI.sel === d) paneDev(); UI.dirty = true; } return; }
     const pk = t.closest('[data-uid]');
     if (pk) {
       const fl = S.flights.find((f) => String(f.f.uid) === pk.dataset.uid);
@@ -467,7 +495,7 @@
     UI.dirty = true;
   }
   function hint() {
-    let t = '機器はタップで選んで設定、ドラッグで移動。部材はインベントリから取り出します';
+    let t = '機器はタップで選んで設定、ドラッグで移動。部材はインベントリからドラッグで出し入れします';
     const act = !!UI.placing || UI.mode === 'wire';
     if (UI.placing) t = `「${NL.ITEMS[NL.invGet(UI.placing).item].label}」を置く設置場所をタップ`;
     if (UI.mode === 'wire') t = UI.wireFrom ? `${UI.wireFrom.name} から — つなぐ相手をタップ` : `「${NL.ITEMS[UI.cable].label}」でつなぐ 1 台目をタップ`;
@@ -789,7 +817,49 @@
   UI._zoomDbg = () => ({ touches: [...touches.keys()], pinch: !!pinch, pan: !!pan }); // テスト用
   window.addEventListener('pointerup', endTouch, true);
   window.addEventListener('pointercancel', endTouch, true);
+  // インベントリのカードをキャンバスへドラッグして置く（v7.15）。マウスはすぐ、タッチは少し長押ししてから動かす（横スクロールと区別する）
+  let invDrag = null;
+  $('#inv').addEventListener('pointerdown', (e) => {
+    const b = e.target.closest('[data-inv]'); if (!b || e.button > 0) return;
+    const en = NL.invGet(b.dataset.inv), it = en && NL.ITEMS[en.item];
+    if (!it || it.cat !== 'dev' || en.n <= 0) return;
+    invDrag = { key: en.key, label: it.short || it.label, sx: e.clientX, sy: e.clientY, armed: e.pointerType === 'mouse', started: false };
+    if (!invDrag.armed) { const me = invDrag; me.timer = setTimeout(() => { if (invDrag === me && !me.cancel) { me.armed = true; b.classList.add('invarm'); try { navigator.vibrate && navigator.vibrate(10); } catch (er) { /* 無視 */ } } }, 350); }
+  });
+  $('#inv').addEventListener('touchmove', (e) => { if (invDrag && invDrag.armed) e.preventDefault(); }, { passive: false });
+  window.addEventListener('pointermove', (e) => {
+    if (!invDrag) return;
+    const far = Math.hypot(e.clientX - invDrag.sx, e.clientY - invDrag.sy) > 8;
+    if (!invDrag.armed) { if (far) { invDrag.cancel = true; clearTimeout(invDrag.timer); invDrag = null; } return; }
+    if (!invDrag.started && far) { invDrag.started = true; const g = document.createElement('div'); g.id = 'invGhost'; g.textContent = invDrag.label; document.body.appendChild(g); }
+    if (invDrag.started) { const g = $('#invGhost'); g.style.left = e.clientX + 'px'; g.style.top = e.clientY + 'px'; }
+  });
+  const invDrop = (e, cancel) => {
+    if (!invDrag) return;
+    const me = invDrag; invDrag = null; clearTimeout(me.timer);
+    document.querySelectorAll('.invarm').forEach((x) => x.classList.remove('invarm'));
+    const g = $('#invGhost'); if (g) g.remove();
+    if (!me.started || cancel) return;
+    UI.suppressInvClick = true; setTimeout(() => { UI.suppressInvClick = false; }, 0);
+    const sr = svg.getBoundingClientRect(), iw = $('#invWrap').getBoundingClientRect();
+    const inInv = e.clientX >= iw.left && e.clientX <= iw.right && e.clientY >= iw.top && e.clientY <= iw.bottom;
+    if (inInv || e.clientX < sr.left || e.clientX > sr.right || e.clientY < sr.top || e.clientY > sr.bottom) return;
+    const pt = svgPt(e);
+    beginAction(`「${NL.ITEMS[NL.invGet(me.key).item].short}」を設置`);
+    const r = NL.placeItem(me.key, pt.x, pt.y);
+    if (r && r.err) { toast(r.err); return; }
+    setPlacing(null);
+    // ラックの枠に落としたら、そのまま載せる
+    UI.dirty = true;
+    layoutRacks();
+    const rk = NL.ruOf(r) >= 0 && r.type !== 'rack' && rackAt(r.x, r.y);
+    if (rk) { const res = NL.mount(r, rk); if (res.err) toast(res.err); }
+    select(r, true); renderInv();
+  };
+  window.addEventListener('pointerup', (e) => invDrop(e, false));
+  window.addEventListener('pointercancel', (e) => invDrop(e, true));
   $('#inv').addEventListener('click', (ev) => {
+    if (UI.suppressInvClick) return;
     const ct = ev.target.closest('[data-invcat]');
     if (ct) { catalogDialog(ct.dataset.invcat); return; }
     const tb = ev.target.closest('[data-invtab]');
@@ -846,7 +916,7 @@
     W = (NL.canvas && NL.canvas.w) || 1280; H = (NL.canvas && NL.canvas.h) || 760;
     UI.zoomState.z = 1; UI.zoomState.tx = 0; UI.zoomState.ty = 0; UI.applyZoom(); fitCanvas(true);
     UI.sel = null; UI.selLink = null; UI.pkt = null; UI.pktMeta = null; UI.lastLog = 0; UI.wireFrom = null; UI.placing = null; UI.mode = 'select'; UI.drafts = {};
-    $('#invInfo').textContent = 'カードを押して取り出す（ⓘ で仕様を見る）';
+    $('#invInfo').textContent = 'カードを押すかドラッグして取り出す／機器をここへドラッグしてしまう（ⓘ で仕様を見る）';
     setMode('select');
     histReset();
     $('#logList').innerHTML = '';
@@ -865,7 +935,7 @@
 
   // ---------- タブ ----------
   // v7.14：インベントリに AC 電源の機器があるときは、電源プラグの約束ごとを補足の条件に足す
-  const PLUG_NOTE = '新しく置いた AC 電源の機器（スイッチ・録画機・インジェクタなど）は、電源プラグを挿すまで動きません。機器を選び、「状態」の「電源プラグ」で壁のコンセントか電源タップに挿します。最初から置いてある機器は挿してあります。';
+  const PLUG_NOTE = '新しく置いた AC 電源の機器（スイッチ・録画機・インジェクタなど）は、電源プラグを挿すまで動きません。機器の右上（または詳細欄の「状態」）の 🔌 を押すと挿します（灰＝抜けている、緑＝通電中、赤＝挿してあるのに電源が来ていない）。最初から置いてある機器は挿してあります。';
   const CONDS = (sc) => (sc.conditions || []).concat(NL.inv.some((e) => NL.ITEMS[e.item] && NL.ITEMS[e.item].cat === 'dev' && NL.ITEMS[e.item].power === 'ac') ? [PLUG_NOTE] : []);
   function setTab(t) {
     UI.tab = t;
@@ -1020,7 +1090,7 @@
     let s = `<div class="dh"><div class="dic">${NLART.icon(NLART.kindOf(d), 56)}</div><div><input class="nmi" data-f="name" value="${esc(d.name)}"><div class="sub">${esc(d.label)} ・ ${esc((NL.placeOf(d) || {}).name || '')}${d.fixed ? ' ・ 🔒 事業者の設備' : ''}</div></div></div>`;
     const itm = d.item && NL.ITEMS[d.item];
     if (itm) s += `<p class="note">仕様：${esc(itm.spec)}</p>`;
-    if (!d.fixed) s += '<div class="btns"><button data-act="devdel">この機器を取り外す（インベントリに戻す）</button></div>';
+    if (!d.fixed) s += '<p class="dimt">取り外すときは、キャンバスの機器を下のインベントリへドラッグします。</p>';
     if (k === 'host') s += hostPane(d);
     else if (k === 'router') s += routerPane(d);
     else if (k === 'rep') s += statusSection('');
@@ -1086,20 +1156,62 @@
       <details class="portd" data-keep="ports" ${UI.open.ports ? 'open' : ''}><summary>物理ポートの詳細（L1：配線・抜き挿し・有効／無効）</summary><div data-dyn="ports"></div></details></section>`;
   }
   const unap = (g) => `<span class="unap" data-unap="${g}" hidden>未適用</span>`;
+  // v7.15：録画機の録画設定（カメラごと・メインストリーム）。HDD の容量（保存日数）を見積もるための設定（SPEC §3.12）
+  const camByIp = (ip) => NL.S.devs.find((x) => (x.ip && NL.u.n2ip(x.ip) === ip) || (x.cfg && x.cfg.mode === 'static' && x.cfg.ip === ip));
+  const camMax = (c) => { const it = c && c.item && NL.ITEMS[c.item]; return (it && it.res) || '1920x1080'; };
+  const pxOf = (r) => (/^\d+x\d+$/.test(r) ? r.split('x').reduce((a, b) => a * b, 1) : 0);
+  function rqOf(d, ip) {
+    const c = camByIp(ip);
+    const def = { res: camMax(c), fps: 15, codec: 'H.264', brt: 'vbr', q: 'better', br: '', motion: 2 };
+    d.cfg.rq = d.cfg.rq || {};
+    return Object.assign(def, d.cfg.rq[ip] || {});
+  }
+  function rqMbps(o) { if (o.br !== '' && o.br != null && !isNaN(+o.br)) return { mbps: +o.br, how: 'input' }; return window.NLTOOL ? NLTOOL.estimate(o) : { mbps: null }; }
+  function recqHtml(d) {
+    const L = d.recList();
+    if (!L.length || !window.NLTOOL) return `<h4>録画の設定（メインストリーム）</h4><p class="dimt">カメラを登録すると、カメラごとに録画の解像度・フレームレート・画質を決めて、HDD に何日分残せるかの目安が出ます。</p>`;
+    const T = NLTOOL;
+    let sum = 0, ok = true;
+    const cards = L.map((ip) => {
+      const c = camByIp(ip), o = rqOf(d, ip), mx = camMax(c), e = rqMbps(o);
+      if (e.mbps == null) ok = false; else sum += e.mbps;
+      const resOpts = T.RES.filter(([v]) => pxOf(v) && pxOf(v) <= pxOf(mx));
+      const sel = (k, opts) => `<select data-rq="${ip}" data-rqk="${k}">${opts.map(([v, t]) => `<option value="${v}" ${String(o[k]) === String(v) ? 'selected' : ''}>${esc(t)}</option>`).join('')}</select>`;
+      return `<div class="rqc"><div class="rqh"><b>${esc(c ? c.name : 'カメラ')}</b> <span class="mono">${esc(ip)}</span> <span class="dimt">（最大 ${mx.replace('x', '×')}）</span></div>
+        <div class="tgrid">
+          <label>解像度${sel('res', resOpts.map(([v, t]) => [v, t + (v === mx ? '・最大' : '')]))}</label>
+          <label>フレームレート${sel('fps', T.FPS.filter((v) => v <= 30).map((v) => [v, v + ' fps']))}</label>
+          <label>圧縮方式${sel('codec', [['H.264', 'H.264'], ['H.265', 'H.265']])}</label>
+          <label>ビットレートの種類${sel('brt', [['vbr', '可変（VBR）'], ['cbr', '固定（CBR）']])}</label>
+          ${o.brt === 'vbr' ? `<label>画質${sel('q', Object.entries(T.BRT.q))}</label>` : ''}
+          ${e.how === 'kush' ? `<label>映るものの動き${sel('motion', Object.entries(T.MOTION))}</label>` : ''}
+          <label>${o.brt === 'vbr' ? '最大ビットレート' : 'ビットレート'}（Mbps）<input type="number" min="0" step="any" inputmode="decimal" data-rq="${ip}" data-rqk="br" value="${esc(o.br)}" placeholder="${e.how === 'input' || e.mbps == null ? '例：4' : '空欄なら目安 ' + e.mbps}"></label>
+        </div>
+        <p class="dimt">${e.mbps == null ? esc(e.note || '') : e.how === 'input' ? `入力した ${e.mbps} Mbps で見積もります。` : `目安 <b>${e.mbps} Mbps</b>（${esc(e.note)}）${e.how === 'kush' ? '<span class="catw">目安（経験則）</span>' : ''}`}</p></div>`;
+    }).join('');
+    const perDay = (sum * 1e6) / 8 * 86400, days = perDay ? (d.tb * 1e12) / perDay : 0;
+    return `<h4>録画の設定（メインストリーム）</h4>
+      <p class="note">録画機に保存されるのはメインストリームです。解像度・フレームレート・圧縮方式・画質で 1 秒あたりのデータ量（ビットレート）が決まり、ビットレートで HDD の必要な容量が決まります。解像度の初期値はカメラの最大です。可変（VBR）は映るものに合わせて増減し、ここでは最大ビットレートで多めに見積もります。</p>
+      ${cards}
+      <div class="rqsum">${ok ? `合計 <b>${f2(sum)} Mbps</b> → 1 日 ${f2(perDay / 1e9)} GB → HDD ${d.tb} TB に <b>約 ${Math.floor(days * 10) / 10} 日分</b>（24 時間ずっと録画・余裕なしの目安）` : 'ビットレートが決まらないカメラがあります（H.265 で目安の表がないなど）。ビットレートを入れてください。'}</div>
+      <div class="btns"><button data-act="hddcalc">💾 この設定で容量を計算（ツール）</button></div>`;
+  }
+  const f2 = (v) => (Math.round(v * 100) / 100).toLocaleString('ja-JP');
   // v7.14：ラック・電源タップ・モニタの詳細欄
   function passivePane(d) {
-    if (d.type === 'rack') return `<section><h4>ラック図（前から見た図）</h4><p class="note">上が 12U、下が 1U です（1U＝44.45 mm。EIA-310）。機器をタップすると、その機器の詳細を開きます。右の縦の帯は電源タップ、<span class="pwc">橙の線</span>は電源コード、左の<span class="lanc">青い線</span>はラックの中の LAN ケーブルです。</p><div data-dyn="rackfig"></div></section>
-      <section><h4>載っている機器と配線</h4><div data-dyn="racktbl"></div><p class="note">機器をラックに載せるには、その機器の詳細欄の「ラック」で選びます。</p></section>`;
-    if (d.type === 'pdu') return statusSection('') + '<section><h4>挿してある電源プラグ</h4><div data-dyn="pduout"></div><p class="note">機器の電源プラグは、その機器の詳細欄の「電源プラグ」で、この電源タップを選んで挿します（同じ場所の機器だけ）。この電源タップの電源が切れると、挿してある機器もすべて止まります。</p></section>';
-    return statusSection('') + '<section><h4>画面</h4><div data-dyn="mon"></div><p class="note">録画機（NVR・DVR）の HDMI 出力と、このモニタの HDMI 入力を HDMI ケーブルでつなぎます。両方に電源が入っていると、録画機の画面が映ります。</p></section>';
+    if (d.type === 'rack') return `<section><h4>ラック図（前から見た図）</h4><p class="note">上が 12U、下が 1U です（1U＝44.45 mm。EIA-310）。機器を上下にドラッグすると段を移せます（下の表の ▲▼ でも移せます）。タップすると、その機器の詳細を開きます。右の縦の帯は電源タップ、<span class="pwc">橙の線</span>は電源コード、左の<span class="lanc">青い線</span>はラックの中の LAN ケーブルです。</p><div data-dyn="rackfig"></div></section>
+      <section><h4>載っている機器と配線</h4><div data-dyn="racktbl"></div><p class="note">機器をラックに載せるには、キャンバスでラックの枠の中へドラッグします（その機器の詳細欄の「ラック」でも選べます）。枠の外へドラッグすると降ろします。</p></section>`;
+    if (d.type === 'pdu') return statusSection('') + '<section><h4>挿してある電源プラグ</h4><div data-dyn="pduout"></div><p class="note">ラックに載せた機器の 🔌 を押すと、同じラックの電源タップ（口が空いていれば）に挿します。この電源タップの電源が切れると、挿してある機器もすべて止まります。</p></section>';
+    return statusSection('') + '<section><h4>画面</h4><div data-dyn="mon"></div><p class="note">録画機（NVR・DVR）の HDMI 出力と、このモニタの HDMI 入力を HDMI ケーブルでつなぐと、録画機の画面が映ります（このシミュレータでは、モニタの電源や出力の設定は扱いません）。</p></section>';
   }
+  // 電源ボタン（v7.15）：🔌 1 つで挿す／抜く。灰＝抜けている、緑＝通電中、赤＝挿してあるのに電源が来ていない。挿し先は自動
+  const plugable = (d) => d.power === 'ac' && !d.fixed && !(NL.placeOf(d) || {}).cloud;
+  const plugSt = (d) => (!d.acSrc ? 'off' : NL.powerInfo(d).on ? 'on' : 'ng');
   function acCtl(d) {
-    if (d.power !== 'ac' || d.fixed || (NL.placeOf(d) || {}).cloud) return '';
-    const T = NL.acTargets(d);
-    const r = NL.rackOf(d), rp = r && T.find((t) => NL.rackOf(t.dev) === r);
-    const cur = d.acSrc || (rp ? rp.dev.id : 'wall');
-    const opts = [['wall', '壁のコンセント']].concat(T.map((t) => [t.dev.id, `${t.dev.name}（空き ${t.free} 口）`]));
-    return `<div class="acctl"><label>電源プラグ<select id="acSel">${opts.map(([v, n]) => `<option value="${v}" ${cur === v ? 'selected' : ''}>${esc(n)}</option>`).join('')}</select></label><button class="${d.acSrc ? '' : 'pri'}" data-act="acplug">${d.acSrc ? '挿し替える' : '🔌 電源プラグを挿す'}</button>${d.acSrc ? '<button data-act="acunplug">抜く</button>' : ''}</div>`;
+    if (!plugable(d)) return '';
+    const st = plugSt(d), src = d.acSrc === 'wall' ? '壁のコンセント' : d.acSrc ? ((NL.byId(d.acSrc) || {}).name || '') : '';
+    const next = d.acSrc ? '' : NL.autoAcTarget(d) === 'wall' ? '壁のコンセント' : NL.byId(NL.autoAcTarget(d)).name;
+    return `<div class="acctl"><button class="plugbtn ${st}" data-act="actoggle" aria-label="電源プラグを${d.acSrc ? '抜く' : '挿す'}" title="押すたびに挿す／抜く">🔌</button><span class="dimt">${st === 'off' ? `電源プラグが抜けています（押すと ${esc(next)} に挿します）` : st === 'on' ? `${esc(src)} に挿してあります（押すと抜きます）` : `${esc(src)} に挿してありますが、電源が来ていません`}</span></div>`;
   }
   function rackCtl(d) {
     if (NL.ruOf(d) < 0 || d.fixed) return '';
@@ -1129,7 +1241,7 @@
     let wallK = 0, used = 0;
     body.forEach((d) => {
       const h = NL.ruOf(d) * uh, y = yOf(d.u), on = NL.powerInfo(d).on;
-      g += `<g class="rk-dev${UI.sel === d ? ' sel' : ''}" data-seldev="${d.id}"><rect class="rk-box ${on ? 'on' : 'off'}" x="${X0 + 2}" y="${y + 2}" width="${BWr - 4}" height="${h - 4}" rx="3"/><circle cx="${X0 + 12}" cy="${y + h / 2}" r="3.5" class="rk-led ${on ? 'on' : ''}"/><text class="rk-nm" x="${X0 + 22}" y="${y + h / 2 + 4}">${esc(d.name)}</text></g>`;
+      g += `<g class="rk-dev${UI.sel === d ? ' sel' : ''}" data-seldev="${d.id}" data-rkd="${d.id}"><rect class="rk-box ${on ? 'on' : 'off'}" x="${X0 + 2}" y="${y + 2}" width="${BWr - 4}" height="${h - 4}" rx="3"/><circle cx="${X0 + 12}" cy="${y + h / 2}" r="3.5" class="rk-led ${on ? 'on' : ''}"/><text class="rk-nm" x="${X0 + 22}" y="${y + h / 2 + 4}">${esc(d.name)}</text></g>`;
       const cy = y + h / 2;
       if (pdu && d.acSrc === pdu.id) { const oyy = oy(used++); g += `<path class="rk-cord" d="M${X0 + BWr} ${cy} C${X0 + BWr + 40} ${cy} ${PX - 30} ${oyy} ${PX + 4} ${oyy}"/>`; }
       else if (d.acSrc === 'wall' || (d.acSrc && d.acSrc !== (pdu && pdu.id))) { const xx = X0 + BWr + 10 + (wallK++ % 4) * 7; g += `<path class="rk-cord" d="M${X0 + BWr} ${cy} H${xx} V${wallY - 8}"/>`; }
@@ -1143,14 +1255,14 @@
       const ya = yOf(l.a.dev.u) + (NL.ruOf(l.a.dev) * uh) / 2, yb = yOf(l.b.dev.u) + (NL.ruOf(l.b.dev) * uh) / 2, bx = X0 - 30 - (k++ % 5) * 9;
       g += `<path class="rk-lan ${NL.linkUp(l) ? 'up' : ''}" d="M${X0 + 2} ${ya} H${bx + 6} Q${bx} ${ya} ${bx} ${(ya + yb) / 2} Q${bx} ${yb} ${bx + 6} ${yb} H${X0 + 2}"/>`;
     });
-    return `<svg class="rackfig" viewBox="0 0 320 ${wallY + 14}" width="100%" style="max-width:360px">${g}</svg>`;
+    return `<svg class="rackfig" data-rack="${r.id}" data-u="${U}" data-uh="${uh}" data-top="${top}" viewBox="0 0 320 ${wallY + 14}" width="100%" style="max-width:360px">${g}<rect id="rkGhost" x="${X0 + 1}" width="${BWr - 2}" rx="3" visibility="hidden"/></svg>`;
   }
   function rackTable(r) {
     const ds = NL.rackDevs(r);
     if (!ds.length) return '<p class="dimt">まだ何も載せていません。</p>';
     const pw = (d) => { const i = NL.powerInfo(d); return !d.acSrc && d.power === 'ac' ? '<span class="err">🔌 未接続</span>' : d.acSrc === 'wall' ? (i.on ? '壁のコンセント' : `<span class="err">${esc(i.why)}</span>`) : d.acSrc ? (i.on ? esc((NL.byId(d.acSrc) || {}).name || '') : `<span class="err">${esc(i.why)}</span>`) : esc(i.src || ''); };
     const lan = (d) => d.ports.map((p, i) => (p.link ? { p, l: p.link, o: p.link.a.dev === d && p.link.a.port === i ? p.link.b : p.link.a } : null)).filter(Boolean).map((x) => `<span class="${NL.linkUp(x.l) ? 'ok' : 'err'}">${esc(x.p.name)} → ${esc(x.o.dev.name)} ${esc(x.o.dev.ports[x.o.port].name)}</span>`).join('<br>') || '<span class="dimt">—</span>';
-    return `<table class="tbl rk-tbl"><tr><th>位置</th><th>機器</th><th>電源</th><th>配線</th></tr>${ds.map((d) => `<tr><td>${NL.ruOf(d) ? d.u + 'U' + (NL.ruOf(d) > 1 ? '〜' + (d.u - NL.ruOf(d) + 1) + 'U' : '') : '背面'}</td><td><a class="lnk" data-seldev="${d.id}">${esc(d.name)}</a></td><td>${pw(d)}</td><td class="mono ts">${lan(d)}</td></tr>`).join('')}</table>`;
+    return `<table class="tbl rk-tbl"><tr><th>位置</th><th>機器</th><th>電源</th><th>配線</th></tr>${ds.map((d) => `<tr><td class="nw">${NL.ruOf(d) ? d.u + 'U' + (NL.ruOf(d) > 1 ? '〜' + (d.u - NL.ruOf(d) + 1) + 'U' : '') + `<br><button class="rkmv" data-rkmv="${d.id}|1" aria-label="1 段上へ">▲</button><button class="rkmv" data-rkmv="${d.id}|-1" aria-label="1 段下へ">▼</button>` : '背面'}</td><td><a class="lnk" data-seldev="${d.id}">${esc(d.name)}</a></td><td>${pw(d)}</td><td class="mono ts">${lan(d)}</td></tr>`).join('')}</table>`;
   }
   const TZS = [[9, '(UTC+09:00) 大阪、札幌、東京'], [0, '(UTC+00:00) 協定世界時'], [-8, '(UTC-08:00) 太平洋標準時（米国・カナダ）'], [8, '(UTC+08:00) 北京、香港、シンガポール']];
   function hostPane(d) {
@@ -1193,8 +1305,9 @@
     ${d.type === 'nvr' ? `<section><h4>録画（カメラの登録）</h4>
       <p class="note">機種：${esc(d.label)}。録画できるカメラは <b>${d.ch} 台</b>まで、HDD は <b>${d.tb} TB</b>（1 TB＝10<sup>12</sup> バイト）。登録したカメラへ [[rtsp|RTSP]]（TCP 554）で接続し、映像を受け取って録画します（このシミュレータでは接続できるかだけを確かめます）。</p>
       <label class="recl">録画するカメラの IP（1 行に 1 台。改行・カンマ・スペースのどれで区切ってもよい）<textarea id="recCams" rows="4" placeholder="x.x.x.x" inputmode="text" autocapitalize="off" autocomplete="off" spellcheck="false">${esc(d.recList().join('\n'))}</textarea></label>
-      <div class="btns"><button class="pri" data-act="recset">登録を保存</button>${unap('rec')}<button data-act="reccheck">今すぐ接続を確認</button><button data-act="hddcalc">💾 容量を計算</button></div>
-      <div data-dyn="rec"></div></section>` : ''}
+      <div class="btns"><button class="pri" data-act="recset">登録を保存</button>${unap('rec')}<button data-act="reccheck">今すぐ接続を確認</button></div>
+      <div data-dyn="rec"></div></section>
+      <section id="recqSec">${recqHtml(d)}</section>` : ''}
     ${d.type === 'dns' ? `<section><h4>名前の対応表（[[a-record|A レコード]]）</h4>
       <p class="note">1 行に「名前 IP アドレス」を書きます（例：nvr.site.example 192.168.10.200）。名前の問い合わせ（[[udp|UDP]] 53）に、この表で答えます。表にない名前には「その名前はない（NXDOMAIN）」と答えます。</p>
       <textarea id="dnsRec" rows="5" autocapitalize="off" autocomplete="off" spellcheck="false" placeholder="nvr.site.example 192.168.10.200">${esc(c.records || '')}</textarea>
@@ -1305,7 +1418,7 @@
     setDyn('power', `<p class="${pw.on ? 'ok' : 'err'}">${pw.on ? '⚡ 通電中：' + esc(pw.src) : (pw.unplugged ? '🔌 ' : '⚡ 電源なし：') + esc(pw.why)}</p>`);
     setDyn('acctl', acCtl(d));
     setDyn('rackctl', rackCtl(d));
-    if (d.type === 'rack') { setDyn('rackfig', rackFig(d)); setDyn('racktbl', rackTable(d)); }
+    if (d.type === 'rack') { if (!UI.rkDrag) setDyn('rackfig', rackFig(d)); setDyn('racktbl', rackTable(d)); }
     if (d.type === 'pdu') { const L = S.devs.filter((x) => x.acSrc === d.id); setDyn('pduout', L.length ? `<ul class="plain">${L.map((x) => `<li><a class="lnk" data-seldev="${x.id}">${esc(x.name)}</a>${NL.powerInfo(x).on ? '' : ' <span class="err">（電源なし）</span>'}</li>`).join('')}</ul>` : '<p class="dimt">まだ何も挿していません。</p>'); }
     if (d.type === 'monitor') { const src = NL.monitorSrc(d); setDyn('mon', src ? `<div class="monscr on"><b>${esc(src.name)}</b> の画面${src.type === 'nvr' ? `<br>ライブ映像：録画を登録したカメラ ${src.recList().length} 台（${Object.values(src.rec || {}).filter((x) => x.st === 'ok').length} 台は接続を確認済み）` : `<br>アナログカメラ ${NL.dvrFeeds(src).filter((x) => x.cam).length} 台の映像`}</div>` : `<div class="monscr">信号なし</div><p class="dimt">${pw.on ? 'HDMI ケーブルで、電源の入った録画機につないでください。' : ''}</p>`); }
     if (k === 'host') {
@@ -1403,6 +1516,49 @@
   pd.addEventListener('input', (e) => noteDraft(e.target));
   // 開いたドロップダウン（現在のアドレス・物理ポートの詳細）は、描き直しても開いたままにする
   pd.addEventListener('toggle', (e) => { const k = e.target.dataset && e.target.dataset.keep; if (k) UI.open[k] = e.target.open; }, true);
+  pd.addEventListener('change', (e) => {
+    const t = e.target; if (!t.dataset || !t.dataset.rqk) return;
+    const d = UI.sel; if (!d || d.type !== 'nvr') return;
+    beginAction(`${d.name}：録画設定`);
+    d.cfg.rq = d.cfg.rq || {};
+    const o = rqOf(d, t.dataset.rq); o[t.dataset.rqk] = t.dataset.rqk === 'fps' || t.dataset.rqk === 'motion' ? +t.value : t.value.trim();
+    d.cfg.rq[t.dataset.rq] = o;
+    const sec = pd.querySelector('#recqSec'); if (sec) { const y = pd.scrollTop; sec.innerHTML = recqHtml(d); pd.scrollTop = y; }
+  });
+  // ラック図の機器を上下にドラッグして段を変える（v7.15）
+  let rkd = null;
+  const rkU = (svgEl, cy) => { const m = svgEl.getScreenCTM(); if (!m) return null; const y = (cy - m.f) / m.d; return { y, row: Math.floor((y - +svgEl.dataset.top) / +svgEl.dataset.uh) }; };
+  pd.addEventListener('pointerdown', (e) => {
+    const g = e.target.closest('[data-rkd]'); if (!g || e.button > 0) return;
+    const svgEl = g.closest('svg.rackfig'), d = NL.byId(g.dataset.rkd), r = svgEl && NL.byId(svgEl.dataset.rack);
+    if (!d || !r) return;
+    const p = rkU(svgEl, e.clientY); if (!p) return;
+    const U = +svgEl.dataset.u;
+    rkd = { d, r, svgEl, U, sy: e.clientY, off: p.row - (U - d.u), moved: false, top: d.u, pid: e.pointerId };
+  });
+  pd.addEventListener('pointermove', (e) => {
+    if (!rkd) return;
+    if (!rkd.moved && Math.abs(e.clientY - rkd.sy) < 6) return;
+    if (!rkd.moved) { try { rkd.svgEl.setPointerCapture(rkd.pid); } catch (er) { /* 無視 */ } } // 動かし始めてから捕まえる（タップは機器の選択のまま）
+    rkd.moved = true; UI.rkDrag = true;
+    const p = rkU(rkd.svgEl, e.clientY); if (!p) return;
+    const ru = NL.ruOf(rkd.d), uh = +rkd.svgEl.dataset.uh;
+    const top = Math.max(ru, Math.min(rkd.U, rkd.U - (p.row - rkd.off)));
+    rkd.top = top;
+    const gh = rkd.svgEl.querySelector('#rkGhost');
+    gh.setAttribute('y', +rkd.svgEl.dataset.top + (rkd.U - top) * uh + 1); gh.setAttribute('height', ru * uh - 2);
+    gh.setAttribute('class', NL.rackFits(rkd.r, ru, top, rkd.d) ? 'ok' : 'ng'); gh.setAttribute('visibility', 'visible');
+  });
+  const rkEnd = () => {
+    if (!rkd) return;
+    const st = rkd; rkd = null; UI.rkDrag = false;
+    if (!st.moved) return;
+    UI.rkJustDragged = true; setTimeout(() => { UI.rkJustDragged = false; }, 0);
+    if (st.top !== st.d.u) { beginAction(`${st.d.name}：ラックの段を移す`); const r = NL.setU(st.d, st.top); if (r.err) toast(r.err); }
+    paneDev(); UI.dirty = true;
+  };
+  pd.addEventListener('pointerup', rkEnd);
+  pd.addEventListener('pointercancel', rkEnd);
   pd.addEventListener('click', (e) => {
     const q = e.target.closest('[data-qm]');
     if (q) { const n = q.closest('section').querySelector('.qmn'); if (n) n.hidden = !n.hidden; return; }
@@ -1417,13 +1573,23 @@
     }
   });
   pd.addEventListener('click', (e) => {
+    if (UI.rkJustDragged) return;
+    const mv = e.target.closest('[data-rkmv]');
+    if (mv) {
+      const [id, dir] = mv.dataset.rkmv.split('|'); const x = NL.byId(id), r = x && NL.rackOf(x);
+      if (!x || !r) return;
+      const U = (NL.ITEMS[r.item] || NL.ITEMS.rack).u, ru = NL.ruOf(x); let t = 0;
+      for (let k = x.u + +dir; k >= ru && k <= U; k += +dir) if (NL.rackFits(r, ru, k, x)) { t = k; break; }
+      if (!t) { toast(+dir > 0 ? 'これより上には動かせません' : 'これより下には動かせません'); return; }
+      beginAction(`${x.name}：ラックの段を移す`); NL.setU(x, t); paneDev(); UI.dirty = true; return;
+    }
     const sdv = e.target.closest('[data-seldev]');
     if (sdv) { const x = NL.byId(sdv.dataset.seldev); if (x) UI.select(x); return; }
     const b = e.target.closest('[data-act]');
     if (!b || b.tagName === 'SELECT' || b.type === 'checkbox') return;
     const a = b.dataset.act, d = UI.sel, l = UI.selLink;
     // 元に戻せる操作として記録する（Ping・ポート疎通・定期通信の送信は、構成も時計も変えないので記録しない）
-    const ACT_LABEL = { acplug: '電源プラグを挿す', acunplug: '電源プラグを抜く', rackup: 'ラックに載せる', rackdown: 'ラックから降ろす', pcsync: '管理PCの時刻に合わせる', recset: '録画するカメラの登録', dnsset: 'DNS の対応表の保存', unplug: 'ケーブルを抜く', plug: 'ケーブルを挿す', ldel: 'ケーブルを取り外す', devdel: '機器を取り外す', apply: 'IP アドレスの設定', renew: 'DHCP の再取得', sync: 'SNTP の設定', punplug: 'ケーブルを抜く', pplug: 'ケーブルを挿す', padmin: 'ポートの有効／無効', ifapply: 'インターフェースの設定', radd: '経路の追加', rdel: '経路の削除', fwadd: 'ファイアウォールのルール追加', fwdel: 'ファイアウォールのルール削除', mtclear: 'MAC アドレステーブルのクリア' };
+    const ACT_LABEL = { actoggle: '電源プラグを挿す／抜く', rqset: '録画設定', rackup: 'ラックに載せる', rackdown: 'ラックから降ろす', pcsync: '管理PCの時刻に合わせる', recset: '録画するカメラの登録', dnsset: 'DNS の対応表の保存', unplug: 'ケーブルを抜く', plug: 'ケーブルを挿す', ldel: 'ケーブルを取り外す', devdel: '機器を取り外す', apply: 'IP アドレスの設定', renew: 'DHCP の再取得', sync: 'SNTP の設定', punplug: 'ケーブルを抜く', pplug: 'ケーブルを挿す', padmin: 'ポートの有効／無効', ifapply: 'インターフェースの設定', radd: '経路の追加', rdel: '経路の削除', fwadd: 'ファイアウォールのルール追加', fwdel: 'ファイアウォールのルール削除', mtclear: 'MAC アドレステーブルのクリア' };
     if (ACT_LABEL[a]) beginAction((d && !l ? d.name + '：' : '') + ACT_LABEL[a], { force: ['renew', 'sync', 'mtclear', 'pcsync'].includes(a) });
     if (l) {
       if (a === 'unplug') NL.setPlug(l, false);
@@ -1435,8 +1601,7 @@
     if (!d) return;
     const val = (sel) => { const el = pd.querySelector(sel); return el ? el.value.trim() : ''; };
     switch (a) {
-      case 'acplug': { const r = NL.setAc(d, val('#acSel') || 'wall'); if (r.err) toast(r.err); paneDev(); break; }
-      case 'acunplug': NL.setAc(d, null); paneDev(); break;
+      case 'actoggle': { const r = NL.toggleAc(d); if (r.err) toast(r.err); paneDev(); UI.dirty = true; break; }
       case 'rackup': { const r = NL.mount(d, NL.byId(val('#rackSel'))); if (r.err) toast(r.err); paneDev(); break; }
       case 'rackdown': NL.unmount(d); paneDev(); break;
       case 'devdel':
@@ -1468,11 +1633,12 @@
       }
       case 'hddcalc': {
         // 登録したカメラのビットレート（シミュレータの部材の値）から、容量の計算ツールに入れる
-        const by = {};
-        d.recList().forEach((ip) => { const c = NL.S.devs.find((x) => x.ip && NL.u.n2ip(x.ip) === ip || (x.cfg && x.cfg.ip === ip)); const it = c && c.item && NL.ITEMS[c.item]; const br = (it && it.br) || 4; by[br] = (by[br] || 0) + 1; });
-        const gs = Object.entries(by).map(([br, n], i) => NLTOOL.newGroup({ name: `登録したカメラ（${br} Mbps）`, n, res: '', br: String(br), mode: 'cont' }));
-        NLL.openTool({ groups: gs.length ? gs : [NLTOOL.newGroup({ name: 'カメラ', n: d.ch || 4, res: '' })],
-          from: `${d.name}（${d.ch} 台まで・HDD ${d.tb} TB）${gs.length ? `に登録したカメラ ${d.recList().length} 台を入れました。ビットレートはシミュレータの部材の例の値です。` : 'から開きました。カメラを登録すると、その台数とビットレートが入ります。'}` });
+        // 録画の設定（v7.15）が同じカメラを 1 グループにまとめて、容量の計算ツールに入れる
+        const by = new Map();
+        d.recList().forEach((ip) => { const o = rqOf(d, ip); const k = [o.res, o.fps, o.codec, o.q, o.br, o.motion].join('|'); const x = by.get(k) || { o, n: 0, names: [] }; x.n++; const c = camByIp(ip); x.names.push(c ? c.name : ip); by.set(k, x); });
+        const gs = [...by.values()].map((x) => NLTOOL.newGroup({ name: x.names.slice(0, 3).join('・') + (x.names.length > 3 ? ' ほか' : ''), n: x.n, res: x.o.res, fps: x.o.fps, codec: x.o.codec, q: x.o.q, motion: x.o.motion, br: x.o.br === '' ? '' : String(x.o.br), mode: 'cont', open: false }));
+        NLL.openTool({ groups: gs.length ? gs : [NLTOOL.newGroup({ name: 'カメラ', n: d.ch || 4, res: '' })], hdd: d.tb,
+          from: `${d.name}（${d.ch} 台まで・HDD ${d.tb} TB）${gs.length ? `の録画の設定（カメラ ${d.recList().length} 台）を入れました。` : 'から開きました。カメラを登録すると、その録画の設定が入ります。'}` });
         break;
       }
       case 'pcsync': d.cfg.tpc = ipOnly(val('[data-c=tpc]')); dropDraft(d, 'sntp'); updUnap(d); watchTest(d, NL.u.ip2n(d.cfg.tpc), /時刻設定/); d.pcSync(d.cfg.tpc); break;

@@ -4,15 +4,50 @@
    単位は 10 進（1 MB＝10^6 バイト、1 GB＝10^9、1 TB＝10^12）。ビットレートは Mbps（1 秒あたり 10^6 ビット）。 */
 (function () {
   const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
-  const RES = [['', '指定なし'], ['mp', '画素数（MP）で入れる'], ['1920x1080', '1920×1080（2MP）'], ['2560x1440', '2560×1440（4MP）'], ['2688x1520', '2688×1520（4MP）'], ['2592x1944', '2592×1944（5MP）'], ['3840x2160', '3840×2160（8MP・4K）']];
-  const FPS = [30, 25, 20, 15, 12.5, 10, 5, 1];
+  const RES = [['', '指定なし'], ['mp', '画素数（MP）で入れる'], ['640x480', '640×480（VGA）'], ['704x480', '704×480（4CIF）'], ['800x600', '800×600（SVGA）'], ['1024x768', '1024×768（XGA）'], ['1280x720', '1280×720（1MP・720p）'], ['1280x960', '1280×960（1.3MP）'], ['1600x912', '1600×912（1.3MP）'], ['1600x1200', '1600×1200（2MP・UXGA）'], ['1920x1080', '1920×1080（2MP・1080p）'], ['2048x1536', '2048×1536（3MP）'], ['2560x1440', '2560×1440（4MP）'], ['2688x1520', '2688×1520（4MP）'], ['2560x1920', '2560×1920（5MP）'], ['2592x1944', '2592×1944（5MP）'], ['3840x2160', '3840×2160（8MP・4K）']];
+  const FPS = [30, 25, 20, 15, 12.5, 10, 8, 5, 1];
   const HDD = [2, 4, 6, 8, 10, 12, 14, 16, 18, 20];
-  // ビットレートの目安の表（メーカーの公開資料の推奨値）。一次資料を確認できたものだけを入れる。
-  // 形式：{ codec: { 'WxH': { fps: kbps } } }。未確認のあいだは空（目安は出さず、入力してもらう）。
-  const BRT = { src: '', table: {} };
-  const brHint = (g) => { const t = BRT.table[g.codec]; const r = t && t[g.res]; const v = r && r[g.fps]; return v ? v / 1000 : null; };
+  // ビットレートの目安（v7.15・SPEC §4.7）。
+  // ① メーカーの推奨値の表：Hikvision「Recommended Bitrate in Kbps」（2012 年の技術資料。NVR・ハイブリッド DVR 向け）。
+  //    画質 Best／Better／Good（元の 6 段階 Highest・High・Medium…の上位 3 つ）× 解像度 × 30・15・8 fps。
+  //    資料に圧縮方式の記載はない（H.265 が普及する前の資料）ため、H.264 のときだけ使う。値は資料の Kbps を 1,000 で割って Mbps にする。
+  // ② 表にない H.264 の組み合わせ：経験則（Kush gauge：幅×高さ×fps×動きの係数 1・2・4×0.07 ビット／秒）。「目安（経験則）」と表示する。
+  // ③ H.265 で表にないもの：一次資料で確かめた換算がないため推定しない（入力してもらう）。
+  const BRT = {
+    src: 'Hikvision の推奨ビットレート表（2012 年の技術資料）',
+    q: { best: '最高（Best）', better: '高（Better）', good: '中（Good）' },
+    table: {
+      '2560x1920': { 30: [16384, 16062, 12047], 15: [10039, 8031, 6023], 8: [5701, 4560, 3420] },
+      '2048x1536': { 30: [15360, 10240, 8192], 15: [7680, 5120, 4096], 8: [4361, 2907, 2326] },
+      '1920x1080': { 30: [10240, 7168, 5120], 15: [5120, 3584, 2560], 8: [2907, 2035, 1453] },
+      '1600x1200': { 30: [9481, 6637, 4740], 15: [4740, 3318, 2370], 8: [2692, 1884, 1345] },
+      '1600x912': { 30: [9728, 6485, 4864], 15: [4864, 3242, 2432], 8: [2725, 1817, 1362] },
+      '1280x960': { 30: [8192, 5461, 4096], 15: [4096, 2730, 2048], 8: [2326, 1550, 1163] },
+      '1280x720': { 30: [6144, 4096, 3072], 15: [3072, 2048, 1536], 8: [1744, 1163, 872] },
+      '1024x768': { 30: [5242, 3495, 2621], 15: [2621, 1747, 1310], 8: [1488, 992, 744] },
+      '800x600': { 30: [4363, 2909, 2181], 15: [2181, 1454, 1090], 8: [1238, 826, 619] },
+      '704x480': { 30: [3072, 2048, 1536], 15: [1536, 1024, 768], 8: [872, 581, 436] },
+      '640x480': { 30: [2048, 1536, 1280], 15: [1024, 768, 640], 8: [581, 436, 363] },
+    },
+  };
+  const QI = { best: 0, better: 1, good: 2 };
+  const MOTION = { 1: '少ない（係数 1）', 2: '普通（係数 2）', 4: '多い（係数 4）' };
+  // 目安のビットレート（Mbps）。how：'table'（メーカー表）／'kush'（経験則）／null（出せない）
+  function estimate(o) {
+    const q = o.q || 'better';
+    const row = BRT.table[o.res], v = row && row[+o.fps];
+    if (o.codec === 'H.264' && v) return { mbps: v[QI[q]] / 1000, how: 'table', note: `${BRT.src}・画質 ${BRT.q[q]}・${o.res.replace('x', '×')}・${o.fps} fps` };
+    const px = o.res === 'mp' ? (+o.mp || 0) * 1e6 : /^\d+x\d+$/.test(o.res || '') ? o.res.split('x').reduce((a, b) => a * b, 1) : 0;
+    if (o.codec === 'H.264' && px > 0 && +o.fps > 0) {
+      const m = +o.motion || 2;
+      return { mbps: Math.round((px * +o.fps * m * 0.07) / 1e4) / 100, how: 'kush', note: `経験則（Kush gauge）：${o.res === 'mp' ? o.mp + 'MP' : o.res.replace('x', '×')} × ${o.fps} fps × 動き ${m} × 0.07。メーカー表にない組み合わせのための目安で、画質の設定は反映しません` };
+    }
+    if (o.codec === 'H.265') return { mbps: null, how: null, note: 'H.265 の目安の表は一次資料で確認できていないため、ビットレートを入れてください（カメラの設定画面や仕様書の値）。' };
+    return { mbps: null, how: null, note: '解像度とフレームレートを選ぶと、目安を出せることがあります。' };
+  }
+  const brHint = (g) => estimate(g).mbps;
 
-  const newGroup = (o) => Object.assign({ name: '', n: '', res: '1920x1080', mp: '', open: true, fps: 15, codec: 'H.265', br: '', mode: 'cont', cont: 24, ev: 0, rate: 10 }, o || {});
+  const newGroup = (o) => Object.assign({ name: '', n: '', res: '1920x1080', mp: '', open: true, fps: 15, codec: 'H.265', q: 'better', motion: 2, br: '', sub: '', mode: 'cont', cont: 24, ev: 0, rate: 10 }, o || {});
   const T = (window.NLTOOL_STATE = { groups: [newGroup({ name: 'カメラ' })], days: 30, margin: 20, raid: 'none', hdd: 8, from: '', R: null, dirty: false });
   const MODES = { cont: 'ベタ録り（24 時間ずっと）', time: '時間指定（決めた時間だけ録画）', ev: 'モーション検知・イベント（動きがあったときだけ）', mix: '組み合わせ（時間指定＋それ以外はイベント）' };
 
@@ -24,7 +59,8 @@
   }
   function calc() {
     const rows = T.groups.map((g) => {
-      const br = g.br !== '' ? +g.br : brHint(g);
+      const main = g.br !== '' && g.br != null ? +g.br : brHint(g);
+      const br = main == null ? null : main + (+g.sub || 0); // サブストリームも録画するときは足す
       const r = recSec(g);
       const perCamDay = br != null && !isNaN(br) ? br * 1e6 / 8 * r.sec : null; // バイト
       return { g, br, r, perCamDay, day: perCamDay == null ? null : perCamDay * (+g.n || 0) };
@@ -46,7 +82,7 @@
   const MODE_S = { cont: 'ベタ録り', time: '時間指定', ev: 'イベント', mix: '時間指定＋イベント' };
   const resTxt = (g) => (g.res === 'mp' ? (g.mp ? `${g.mp}MP` : '画素数？') : g.res ? g.res.replace('x', '×') : '解像度の指定なし');
   function groupHtml(g, i) {
-    const h = brHint(g);
+    const es = estimate(g), h = es.mbps;
     const r = recSec(g);
     const br = g.br !== '' ? g.br : h;
     return `<details class="tgrp" data-g="${i}" ${g.open ? 'open' : ''}>
@@ -58,9 +94,12 @@
         ${g.res === 'mp' ? `<label>画素数<span class="pair"><input type="number" min="0" step="any" inputmode="decimal" data-k="mp" value="${esc(g.mp)}" placeholder="例：4"> MP</span></label>` : ''}
         <label>フレームレート<select data-k="fps">${FPS.map((v) => `<option value="${v}" ${+g.fps === v ? 'selected' : ''}>${v} fps</option>`).join('')}</select></label>
         <label>圧縮方式<select data-k="codec">${['H.265', 'H.264'].map((v) => `<option ${g.codec === v ? 'selected' : ''}>${v}</option>`).join('')}</select></label>
+        <label>画質<select data-k="q">${Object.entries(BRT.q).map(([k, t]) => `<option value="${k}" ${g.q === k ? 'selected' : ''}>${t}</option>`).join('')}</select></label>
+        ${es.how === 'kush' ? `<label>映るものの動き<select data-k="motion">${Object.entries(MOTION).map(([k, t]) => `<option value="${k}" ${+g.motion === +k ? 'selected' : ''}>${t}</option>`).join('')}</select></label>` : ''}
         <label class="wide">ビットレート（1 台・Mbps）<input type="number" min="0" step="any" inputmode="decimal" data-k="br" value="${esc(g.br)}" placeholder="${h != null ? '目安 ' + h + '（空欄なら目安を使う）' : '例：4'}"></label>
+        <label class="wide">サブストリームも録画する（1 台・Mbps）<input type="number" min="0" step="any" inputmode="decimal" data-k="sub" value="${esc(g.sub)}" placeholder="録画しないなら空欄"></label>
       </div>
-      <p class="dimt tbrn">${h != null ? `目安：${h} Mbps（${esc(BRT.src)}）。映るものの動きや明るさで増減します。` : 'ビットレートは、カメラの設定画面か仕様書の値を入れてください（解像度・フレームレートから出す目安の表は、メーカーの公開資料を確認してから載せます）。'}</p>
+      <p class="dimt tbrn">${h != null ? `目安：<b>${h} Mbps</b>（${esc(es.note)}）${es.how === 'kush' ? '<span class="catw">目安（経験則）</span>' : ''}。映るものの動きや明るさ・夜のざらつきで増減します。可変ビットレート（VBR）のカメラは、最大ビットレートを入れると多めの見積もりになります。` : esc(es.note)}</p>
       <label class="one">録画の方式<select data-k="mode">${Object.entries(MODES).map(([k, t]) => `<option value="${k}" ${g.mode === k ? 'selected' : ''}>${t}</option>`).join('')}</select></label>
       <div class="tgrid">
         ${g.mode === 'time' || g.mode === 'mix' ? `<label>${g.mode === 'mix' ? '時間指定でずっと録画する時間' : '録画する時間'}（1 日）<span class="pair"><input type="number" min="0" max="24" step="0.5" inputmode="decimal" data-k="cont" value="${esc(g.cont)}"> 時間</span></label>` : ''}
@@ -95,7 +134,7 @@
     if (!x || x.br == null || isNaN(x.br)) return '<p>ビットレートを入れると、ここに計算の流れが数字つきで出ます。</p>';
     const g = x.g, mbs = x.br / 8, sec = x.r.sec;
     return `<ol class="texp">
-      <li><b>ビットレート</b>は、カメラが 1 秒間に送るデータの量です。「${f1(x.br, 2)} Mbps」は、1 秒に ${f1(x.br, 2)} メガ（100 万）ビットという意味です。決める要素は、解像度（画素の数）・フレームレート（1 秒のコマ数）・圧縮方式（H.265 は H.264 より少なく済む）・画質の設定・映るものの動きと細かさ（人通り、木の揺れ、夜のざらつき）です。</li>
+      <li><b>ビットレート</b>は、カメラが 1 秒間に送るデータの量です${+g.sub ? `（このグループはメイン ${f1(x.br - g.sub, 2)} ＋ サブストリーム ${f1(+g.sub, 2)} Mbps を録画）` : ''}。「${f1(x.br, 2)} Mbps」は、1 秒に ${f1(x.br, 2)} メガ（100 万）ビットという意味です。決める要素は、解像度（画素の数）・フレームレート（1 秒のコマ数）・圧縮方式（H.265 は H.264 より少なく済む）・画質の設定・映るものの動きと細かさ（人通り、木の揺れ、夜のざらつき）です。</li>
       <li><b>8 で割る</b>：通信の速さは「ビット」、HDD の容量は「バイト」で数えます。1 バイト＝8 ビットなので、${f1(x.br, 2)} ÷ 8 ＝ <b>${f1(mbs, 3)} MB／秒</b>（メガバイト）。</li>
       <li><b>1 日に録画する秒数</b>：${f1(sec / 3600, 2)} 時間 × 3,600 秒 ＝ ${f1(sec, 0)} 秒。</li>
       <li><b>1 台の 1 日分</b>：${f1(mbs, 3)} MB × ${f1(sec, 0)} 秒 ＝ ${f1(mbs * sec, 0)} MB ＝ <b>${f1(mbs * sec / 1000, 1)} GB</b>（1 GB＝1,000 MB）。</li>
@@ -104,7 +143,8 @@
       <li><b>余裕</b>：映像の中身によってビットレートは目安より増えることがあるので、${f1(R.margin, 0)}％ を足して <b>${f1(R.tb, 2)} TB</b>。</li>
       <li><b>HDD の台数</b>：${f1(R.tb, 2)} TB ÷ ${R.hdd} TB ＝ ${f1(R.tb / R.hdd, 2)} → 切り上げて ${R.data} 台分。${R.raid === 'none' ? '' : R.raid === 'raid1' ? 'RAID 1 は同じ内容を 2 台に書くので × 2。' : R.raid === 'raid5' ? 'RAID 5 は 1 台分を復旧用の情報に使うので ＋1（3 台以上）。' : 'RAID 6 は 2 台分を復旧用の情報に使うので ＋2（4 台以上）。'}→ <b>${R.disks} 台</b>。</li>
     </ol>
-    <p class="note">ここでは 10 進の単位（1 TB＝10<sup>12</sup> バイト。HDD の表示と同じ）で計算しています。パソコンは 2 進数で数えるため、1 TB の HDD が約 0.91 TB と表示されることがあります。録画の前後を少し長く残す設定（プリ・ポスト録画）や、音声の分は含めていません。</p>`;
+    <p class="note">ここでは 10 進の単位（1 TB＝10<sup>12</sup> バイト。HDD の表示と同じ）で計算しています。録画機のマニュアルには 1,024 で割る（2 進の）式もあり、その場合は約 1 割大きな数字になります。フォーマットで使える容量も 1 割ほど減ることがあるので、「余裕」で吸収します。録画の前後を少し長く残す設定（プリ・ポスト録画）や、音声の分は含めていません。</p>
+    <p class="note">ビットレートの目安は「設計の目安」です。同じ設定でも、映るもの（人や車の動き、木の揺れ、夜のざらつき）で実際の値は大きく変わります。可変ビットレート（VBR）なら最大ビットレートで見積もると多めになり、安全側です。</p>`;
   }
   function render(root, opts) {
     opts = opts || {};
@@ -145,7 +185,7 @@
       else return;
       markDirty();
       // 入る欄が変わるもの（解像度・録画の方式）だけ描き直す。計算は「計算」を押したときだけ
-      if (t.dataset.k === 'res' || t.dataset.k === 'mode') { if (T.R) T.dirty = true; re(); }
+      if (['res', 'mode', 'codec', 'fps', 'q', 'motion', 'mp'].includes(t.dataset.k)) { if (T.R) T.dirty = true; re(); }
     };
     root.onclick = (e) => {
       if (e.target.closest('[data-calc]')) {
@@ -187,5 +227,5 @@
     T.groups.forEach((g, i) => { if (i < gi || i > gi + extra.length) g.open = false; });
     if (T.R) T.dirty = true;
   }
-  window.NLTOOL = { render, calc, state: T, newGroup, BRT, applyPick };
+  window.NLTOOL = { render, calc, state: T, newGroup, BRT, applyPick, estimate, RES, FPS, MOTION };
 })();

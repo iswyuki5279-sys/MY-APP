@@ -826,3 +826,22 @@ button.big { width: 100%; padding: 14px; font-size: 15px; border-radius: 14px; t
 .monscr { background: #1f2a37; color: #9ab; border-radius: 8px; padding: 14px; text-align: center; font-size: 13px; margin: 4px 0 6px; }
 .monscr.on { background: #0f2a4a; color: #e8f0fe; }
 ul.plain { margin: 4px 0; padding-left: 1.2em; }
+/* v7.15：電源ボタン・ドラッグ・ラック図の段の移動・録画の設定 */
+.plugbtn { font-size: 18px; width: 40px; height: 40px; border-radius: 50%; padding: 0; border: 2px solid #9aa8ba; background: #e6eaf0; filter: grayscale(1); }
+.plugbtn.on { background: #e6f4ea; border-color: #34a853; filter: none; }
+.plugbtn.ng { background: #fce8e6; border-color: #d93025; filter: none; }
+.plugb { cursor: pointer; } .plugb circle { fill: #e6eaf0; stroke: #9aa8ba; stroke-width: 1.5; } .plugb text { font-size: 11px; filter: grayscale(1); }
+.plugb.on circle { fill: #e6f4ea; stroke: #34a853; } .plugb.on text { filter: none; }
+.plugb.ng circle { fill: #fce8e6; stroke: #d93025; } .plugb.ng text { filter: none; }
+#invGhost { position: fixed; z-index: 9999; pointer-events: none; transform: translate(-50%, -120%); background: #1a73e8; color: #fff; padding: 6px 10px; border-radius: 8px; font-size: 13px; box-shadow: 0 4px 12px rgba(0,0,0,.25); white-space: nowrap; }
+#inv .invarm { outline: 3px solid #1a73e8; }
+#invWrap.droptrash { outline: 3px dashed #d93025; background: #fce8e6; }
+#invWrap.droptrash .invh::after { content: 'ここで離すとインベントリに戻します'; color: #d93025; font-weight: 700; font-size: 12px; margin-left: 8px; }
+.rackfig .rk-dev[data-rkd] { touch-action: none; cursor: grab; }
+#rkGhost { fill: rgba(26,115,232,.25); stroke: #1a73e8; stroke-width: 2; stroke-dasharray: 4 3; pointer-events: none; }
+#rkGhost.ng { fill: rgba(217,48,37,.25); stroke: #d93025; }
+.rkmv { padding: 0 6px; min-width: 0; font-size: 11px; margin: 2px 2px 0 0; }
+td.nw { white-space: nowrap; }
+.rqc { border: 1px solid #dde3ea; border-radius: 8px; padding: 8px; margin: 6px 0; }
+.rqh { margin-bottom: 4px; }
+.rqsum { background: #e8f0fe; border-radius: 8px; padding: 8px; margin: 8px 0; font-size: 13px; }

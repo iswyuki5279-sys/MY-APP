@@ -220,13 +220,13 @@
   const SF = (n) => ({ name: n, kind: 'sfp' });
   NL.ITEMS = {
     laptop: { type: 'laptop', cat: 'dev', label: 'キッティング用ノートPC', short: 'ノートPC', power: 'battery', spec: 'RJ45×1 ／ バッテリー駆動 ／ 初期設定は DHCP' },
-    camera: { type: 'camera', cat: 'dev', label: '固定ネットワークカメラ', short: '固定カメラ', power: 'poe', pd: 'af', br: 4, spec: '録画時の平均ビットレート 4 Mbps（例）／ RJ45×1 ／ PoE 受電専用 IEEE 802.3af（12.95 W 以下）' },
-    camll: { type: 'camera', cat: 'dev', label: 'ネットワークカメラ（リンクローカル動作）', short: 'LLカメラ', power: 'poe', pd: 'af', br: 4, llOnly: true, art: 'camera', use: 'アドレスの設定を持たず、169.254 で自分で名乗るカメラ', spec: '録画時の平均ビットレート 4 Mbps（例）／ RJ45×1 ／ PoE 受電専用 IEEE 802.3af ／ IP アドレスはリンクローカル（169.254.0.0/16。RFC 3927）だけ。固定 IP・DHCP の設定はない ／ 映像を RTSP（TCP 554）で配信' },
-    ptz: { type: 'ptz', cat: 'dev', label: 'PTZネットワークカメラ', short: 'PTZカメラ', power: 'poe', br: 6, pd: 'at', spec: '録画時の平均ビットレート 6 Mbps（例）／ RJ45×1 ／ PoE 受電専用 IEEE 802.3at（25.5 W 以下）。旋回・ズームのモーターがあるため 802.3af では電力が足りない' },
+    camera: { type: 'camera', cat: 'dev', label: '固定ネットワークカメラ', short: '固定カメラ', power: 'poe', pd: 'af', res: '1920x1080', br: 4, spec: '最大解像度 1920×1080（架空）／ 録画時の平均ビットレート 4 Mbps（例）／ RJ45×1 ／ PoE 受電専用 IEEE 802.3af（12.95 W 以下）' },
+    camll: { type: 'camera', cat: 'dev', label: 'ネットワークカメラ（リンクローカル動作）', short: 'LLカメラ', power: 'poe', pd: 'af', res: '1920x1080', br: 4, llOnly: true, art: 'camera', use: 'アドレスの設定を持たず、169.254 で自分で名乗るカメラ', spec: '最大解像度 1920×1080（架空）／ 録画時の平均ビットレート 4 Mbps（例）／ RJ45×1 ／ PoE 受電専用 IEEE 802.3af ／ IP アドレスはリンクローカル（169.254.0.0/16。RFC 3927）だけ。固定 IP・DHCP の設定はない ／ 映像を RTSP（TCP 554）で配信' },
+    ptz: { type: 'ptz', cat: 'dev', label: 'PTZネットワークカメラ', short: 'PTZカメラ', power: 'poe', res: '1920x1080', br: 6, pd: 'at', spec: '最大解像度 1920×1080（架空）／ 録画時の平均ビットレート 6 Mbps（例）／ RJ45×1 ／ PoE 受電専用 IEEE 802.3at（25.5 W 以下）。旋回・ズームのモーターがあるため 802.3af では電力が足りない' },
     // ネットワークカメラの形（ビットレート・PoE の規格は例。SPEC §1.1）
-    dome: { type: 'camera', cat: 'dev', label: 'ドーム型ネットワークカメラ', short: 'ドームカメラ', art: 'dome', power: 'poe', pd: 'af', br: 4, use: '屋内の天井に付ける。目立ちにくく、向きがわかりにくい', spec: '屋内・天井用 ／ 録画時の平均ビットレート 4 Mbps（例）／ RJ45×1 ／ PoE 受電 IEEE 802.3af' },
-    bullet: { type: 'camera', cat: 'dev', label: 'バレット型ネットワークカメラ（赤外線付き）', short: 'バレットカメラ', art: 'bullet', power: 'poe', pd: 'at', br: 5, use: '屋外の壁やポールに付ける。赤外線で夜も撮れる（防水）', spec: '屋外用・赤外線照明付き ／ 録画時の平均ビットレート 5 Mbps（例）／ RJ45×1 ／ PoE 受電 IEEE 802.3at（PoE+。赤外線とヒーターのため）' },
-    fisheye: { type: 'camera', cat: 'dev', label: '全方位（魚眼）ネットワークカメラ', short: '全方位カメラ', art: 'fisheye', power: 'poe', pd: 'af', br: 8, use: '屋内の天井から、部屋全体を 1 台で見渡す', spec: '屋内・天井用・360 度 ／ 録画時の平均ビットレート 8 Mbps（例。高画素のため多い）／ RJ45×1 ／ PoE 受電 IEEE 802.3af' },
+    dome: { type: 'camera', cat: 'dev', label: 'ドーム型ネットワークカメラ', short: 'ドームカメラ', art: 'dome', power: 'poe', pd: 'af', res: '1920x1080', br: 4, use: '屋内の天井に付ける。目立ちにくく、向きがわかりにくい', spec: '最大解像度 1920×1080（架空）／ 屋内・天井用 ／ 録画時の平均ビットレート 4 Mbps（例）／ RJ45×1 ／ PoE 受電 IEEE 802.3af' },
+    bullet: { type: 'camera', cat: 'dev', label: 'バレット型ネットワークカメラ（赤外線付き）', short: 'バレットカメラ', art: 'bullet', power: 'poe', pd: 'at', res: '2560x1920', br: 5, use: '屋外の壁やポールに付ける。赤外線で夜も撮れる（防水）', spec: '最大解像度 2560×1920（架空）／ 屋外用・赤外線照明付き ／ 録画時の平均ビットレート 5 Mbps（例）／ RJ45×1 ／ PoE 受電 IEEE 802.3at（PoE+。赤外線とヒーターのため）' },
+    fisheye: { type: 'camera', cat: 'dev', label: '全方位（魚眼）ネットワークカメラ', short: '全方位カメラ', art: 'fisheye', power: 'poe', pd: 'af', res: '2560x1920', br: 8, use: '屋内の天井から、部屋全体を 1 台で見渡す', spec: '最大解像度 2560×1920（架空）／ 屋内・天井用・360 度 ／ 録画時の平均ビットレート 8 Mbps（例。高画素のため多い）／ RJ45×1 ／ PoE 受電 IEEE 802.3af' },
     acam: { type: 'acam', cat: 'dev', label: 'アナログカメラ（DC 12 V 別配線・架空）', short: 'アナログ(DC)', art: 'acam', power: 'dc', ports: [{ name: 'VIDEO', kind: 'bnc' }, { name: 'DC IN', kind: 'dc' }], use: '既設の古い方式。映像は同軸、電源は別の DC 電源ケーブル', spec: '映像出力 BNC×1（同軸ケーブル）／ 電源 DC 12 V（DC 電源ユニットから電源ケーブルで別に引く）／ HD-A 方式は架空の規格 ／ ネットワークにはつながらない（IP アドレスがない）' },
     acamp: { type: 'acam', cat: 'dev', label: 'アナログカメラ（同軸給電 PoC・架空）', short: 'アナログ(PoC)', art: 'acam', power: 'poc', ports: [{ name: 'VIDEO', kind: 'bnc' }], use: '既設の古い方式。同軸ケーブル 1 本で映像と電源を送る（PoC）', spec: '映像出力 BNC×1（同軸ケーブル）／ 電源は同軸ケーブルで受け取る（PoC：Power over Coax。同軸 300 m まで・架空）／ PoC で給電できる録画機・変換器につなぐ ／ ネットワークにはつながらない' },
     psu: { type: 'psu', cat: 'dev', ru: 1, label: 'DC 電源ユニット（12 V・4 回路・架空）', short: 'DC電源', art: 'psu', power: 'ac', ports: [1, 2, 3, 4].map((k) => ({ name: 'DC' + k, kind: 'dc' })), spec: 'AC 電源 → DC 12 V 出力×4 ／ アナログカメラ（別配線）に DC 電源ケーブルで給電する（100 m まで・架空）' },
@@ -251,7 +251,7 @@
     // v7.14：ラック・電源タップ・モニタ（SPEC §3.11）
     rack: { type: 'rack', cat: 'dev', label: '19 インチラック（12U）', short: 'ラック', power: 'none', ports: [], u: 12, spec: '19 インチ幅（EIA-310）／ 高さ 12U（1U＝44.45 mm）／ スイッチ・録画機などを上から順に載せる ／ 電源は不要' },
     pdu: { type: 'pdu', cat: 'dev', label: '電源タップ（PDU・ラック用・8 口）', short: '電源タップ', power: 'ac', ports: [], outlets: 8, ru: 0, spec: 'AC 100 V のコンセント×8 口（架空）／ 自分のプラグを壁のコンセントに挿して使う ／ ラックの背面に縦に付ける（0U）。同じ場所の機器の電源プラグを挿せる' },
-    monitor: { type: 'monitor', cat: 'dev', label: 'モニタ（HDMI 入力）', short: 'モニタ', power: 'ac', ports: [{ name: 'HDMI', kind: 'hdmi' }], spec: 'HDMI 入力×1 ／ AC 電源 ／ 録画機の HDMI 出力につなぎ、ライブ映像や録画の画面を映す' },
+    monitor: { type: 'monitor', cat: 'dev', label: 'モニタ（HDMI 入力）', short: 'モニタ', power: 'none', ports: [{ name: 'HDMI', kind: 'hdmi' }], spec: 'HDMI 入力×1 ／ 録画機の HDMI 出力につなぐと、録画機の画面が映る（このシミュレータでは電源・出力の設定は扱わない）' },
     hdmi: { cat: 'cable', label: 'HDMI ケーブル', short: 'HDMIケーブル', spec: 'HDMI ⇔ HDMI ／ 録画機とモニタをつなぐ（映像・音声）／ このシミュレータでは 15 m まで（架空。HDMI 規格は長さの上限を決めていない）／ ネットワーク（LAN）にはつなげない' },
     'sfp-sx': { cat: 'mod', mod: 'sx', label: 'SFPモジュール 1000BASE-SX', short: 'SFP-SX', spec: '波長 850 nm ／ マルチモード光ファイバー用（最大 550 m）' },
     'sfp-lx': { cat: 'mod', mod: 'lx', label: 'SFPモジュール 1000BASE-LX', short: 'SFP-LX', spec: '波長 1310 nm ／ シングルモード光ファイバー用（最大 5 km）' },
@@ -376,6 +376,13 @@
     const pl = NL.placeOf(d);
     return S.devs.filter((t) => t.type === 'pdu' && t !== d && NL.placeOf(t) === pl).map((t) => ({ dev: t, free: (NL.ITEMS[t.item] || NL.ITEMS.pdu).outlets - S.devs.filter((x) => x.acSrc === t.id && x !== d).length }));
   };
+  // 電源ボタン（v7.15）：挿し先は自動。同じラックに口の空いた電源タップがあればそこ、なければ壁のコンセント
+  NL.autoAcTarget = function (d) {
+    const r = NL.rackOf(d);
+    const t = r && NL.acTargets(d).find((x) => NL.rackOf(x.dev) === r && x.free > 0);
+    return t ? t.dev.id : 'wall';
+  };
+  NL.toggleAc = (d) => NL.setAc(d, d.acSrc ? null : NL.autoAcTarget(d));
   NL.setAc = function (d, src) {
     if (d.power !== 'ac') return { err: 'この機器は AC 電源ではありません' };
     if (src && src !== 'wall') {
@@ -406,19 +413,38 @@
   // ラック（v7.14）：高さ ru（U）の機器を、上の空きから順に載せる。電源タップ（0U）は背面に付ける
   NL.rackOf = (d) => (d.rack ? S.devs.find((x) => x.id === d.rack) || null : null);
   NL.rackDevs = (r) => S.devs.filter((x) => x.rack === r.id).sort((a, b) => b.u - a.u);
-  NL.rackFree = function (r, ru, skip) {
+  NL.rackFits = function (r, ru, top, skip) {
     const U = (NL.ITEMS[r.item] || NL.ITEMS.rack).u;
-    const used = new Set();
-    NL.rackDevs(r).forEach((x) => { if (x === skip) return; const h = NL.ruOf(x); for (let k = 0; k < h; k++) used.add(x.u - k); });
-    for (let top = U; top - ru + 1 >= 1; top--) { let ok = true; for (let k = 0; k < ru; k++) if (used.has(top - k)) ok = false; if (ok) return top; }
-    return 0;
+    if (top > U || top - ru + 1 < 1) return false;
+    for (const x of NL.rackDevs(r)) { if (x === skip) continue; const h = NL.ruOf(x); if (h <= 0) continue; for (let k = 0; k < h; k++) for (let j = 0; j < ru; j++) if (x.u - k === top - j) return false; }
+    return true;
+  };
+  // 空きの段（上端）。pref があれば、それにいちばん近い空き
+  NL.rackFree = function (r, ru, skip, pref) {
+    const U = (NL.ITEMS[r.item] || NL.ITEMS.rack).u;
+    const c = [];
+    for (let top = U; top - ru + 1 >= 1; top--) if (NL.rackFits(r, ru, top, skip)) c.push(top);
+    if (!c.length) return 0;
+    if (pref == null) return c[0];
+    return c.sort((a, b) => Math.abs(a - pref) - Math.abs(b - pref) || b - a)[0];
+  };
+  // ラック図で段を変える（v7.15）
+  NL.setU = function (d, top) {
+    const r = NL.rackOf(d), ru = NL.ruOf(d);
+    if (!r || ru <= 0) return { err: 'ラックに載せた機器だけ動かせます' };
+    if (top === d.u) return {};
+    if (!NL.rackFits(r, ru, top, d)) return { err: `${top}U${ru > 1 ? '〜' + (top - ru + 1) + 'U' : ''} には、ほかの機器があるか、ラックからはみ出します` };
+    const from = d.u; d.u = top;
+    NL.log(d, 'info', `ラック ${r.name} の ${from}U から ${top}U へ移しました`);
+    S.ver++;
+    return {};
   };
   NL.ruOf = (d) => { const it = d.item && NL.ITEMS[d.item]; return it && it.ru != null ? it.ru : -1; };
-  NL.mount = function (d, r) {
+  NL.mount = function (d, r, pref) {
     const ru = NL.ruOf(d);
     if (ru < 0) return { err: 'この機器はラックに載せられません' };
     if (!r || r.type !== 'rack') return { err: 'ラックを選んでください' };
-    const top = ru === 0 ? 0 : NL.rackFree(r, ru, d);
+    const top = ru === 0 ? 0 : NL.rackFree(r, ru, d, pref);
     if (ru > 0 && !top) return { err: `ラック ${r.name} に ${ru}U の空きがありません` };
     if (ru === 0 && NL.rackDevs(r).some((x) => x !== d && NL.ruOf(x) === 0)) return { err: `ラック ${r.name} には、もう電源タップが付いています` };
     d.rack = r.id; d.u = top;
@@ -426,10 +452,11 @@
     NL.powerSync();
     return {};
   };
-  NL.unmount = function (d) {
+  NL.unmount = function (d, keepPos) {
     const r = NL.rackOf(d);
     if (!r) return {};
-    d.rack = null; d.u = 0; d.x = r.x + 190; d.y = r.y;
+    d.rack = null; d.u = 0;
+    if (!keepPos) { d.x = r.x + 190; d.y = r.y; }
     NL.log(d, 'info', `ラック ${r.name} から降ろしました`);
     NL.powerSync();
     return {};
