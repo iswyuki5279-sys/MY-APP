@@ -97,17 +97,19 @@
   // ---------- モード切り替え ----------
   let mode = 'sim';
   const learn = $('#learn');
-  const MODE_NAME = { home: 'ホーム', sim: 'シミュレータ', drill: 'レッスン', practice: '練習問題', dict: '用語辞典', report: '教材レビューレポート' };
+  const MODE_NAME = { sim: 'シミュレータ', drill: '学習', practice: '学習（練習問題）', dict: '用語辞典', report: '教材レビューレポート', catalog: '実機の仕様（カタログ）' };
   function setMode(m) {
+    if (m === 'home') m = 'sim'; // v7.8：ホームは廃止（続きからは学習の先頭）
+    if (m === 'practice' && !PR) m = 'drill'; // v7.8：練習のテーマ一覧は学習に統合
     mode = m;
     if (P && P.scene) P.scene.stop();
-    document.querySelectorAll('#dock [data-m]').forEach((b) => b.classList.toggle('on', b.dataset.m === m || (m === 'report' && b.dataset.m === 'drill')));
+    document.querySelectorAll('#dock [data-m]').forEach((b) => b.classList.toggle('on', b.dataset.m === m || (['report', 'practice'].includes(m) && b.dataset.m === 'drill')));
     const mn = $('#modeName'); if (mn) mn.textContent = MODE_NAME[m] || '';
     document.body.dataset.mode = m;
     $('#main').hidden = m !== 'sim';
     document.querySelectorAll('.simonly').forEach((x) => { x.hidden = m !== 'sim'; });
     learn.hidden = m === 'sim';
-    if (m === 'home' && NLL.renderHome) NLL.renderHome(learn);
+    if (m === 'catalog' && NLL.renderCatalog) NLL.renderCatalog(learn);
     if (m === 'dict') renderDict();
     if (m === 'drill') renderDrill();
     if (m === 'practice') renderPractice();
@@ -191,9 +193,10 @@
   function renderDrill() {
     const wrongN = Object.keys(store.wrong).filter((k) => findQ(k)).length;
     const done = L.filter((l) => store.les3[l.id]).length;
-    learn.innerHTML = `<div class="lwrap"><h2>レッスン（カリキュラム）</h2>
-      <p class="dimt">ネットワークを知らなくても大丈夫です。各レッスンは「図を見て操作 → 操作課題 → 確認問題」の順に進みます。前のレッスンを終えると次が開きます。進み具合 ${done} ／ ${L.length}</p>
-      <div class="btns"><button id="review" ${wrongN ? '' : 'disabled'}>復習（間違えた問題 ${wrongN} 問）</button><button data-go="practice">練習問題へ</button><button data-go="report">📝 教材レビューレポート（${window.NLREV ? NLREV.count() : 0} 件）</button></div>
+    learn.innerHTML = `<div class="lwrap"><h2>学習（レッスンと練習）</h2>
+      ${NLL.contCard ? NLL.contCard() : ''}
+      <p class="dimt">ネットワークを知らなくても大丈夫です。各レッスンは「図を見て操作 → 操作課題 → 確認問題」の順に進みます。前のレッスンを終えると次が開きます。各章の「練習」は、同じテーマの問題を解き続けるモードです（連続 10 問正解で習熟）。進み具合 ${done} ／ ${L.length}</p>
+      <div class="btns"><button id="review" ${wrongN ? '' : 'disabled'}>復習（間違えた問題 ${wrongN} 問）</button><button data-go="report">📝 教材レビューレポート（${window.NLREV ? NLREV.count() : 0} 件）</button><button data-h="case">📚 事例を追加</button></div>
       <div class="curr">${CH.map((c) => {
         const ids = c.ids.map(LI);
         const ths = TH.filter((t) => c.ids.includes(t.lesson));
@@ -203,7 +206,7 @@
             const l = L[i], open = isOpen(i), s = store.les3[l.id] || 0;
             return `<button class="lcard${open ? '' : ' lock'}${s ? ' done' : ''}" data-les="${i}" ${open ? '' : 'disabled'}><span class="ln">レッスン ${i}</span><b>${esc(l.title)}</b><span class="lgo">${esc(l.goal)}</span><span class="lst">${open ? stars(s) : '🔒 前のレッスンを終えると開きます'}</span></button>`;
           }).join('')}</div>
-          <div class="prow">${ths.length ? '練習：' + ths.map((t) => `<span class="ptag${mastered(t.id) ? ' mast' : ''}" data-th="${t.id}">${thOpen(t) ? '' : '🔒'}${esc(t.t)}${mastered(t.id) ? ' ✓習熟' : ''}</span>`).join('') : ''}
+          <div class="prow">${ths.length ? '練習：' + ths.map((t) => { const q = pr(t.id); return `<span class="ptag${mastered(t.id) ? ' mast' : ''}" data-th="${t.id}">${thOpen(t) ? '' : '🔒'}${esc(t.t)}${mastered(t.id) ? ' ✓習熟' : q.n ? ` <small>${q.ok}/${q.n}</small>` : ''}</span>`; }).join('') : ''}
             <span class="dimt">シミュレータ：</span>${steps.map((st) => `<span class="stag" data-sim="${st}">${st.replace('s', 'Step ')}</span>`).join('')}</div></div>`;
       }).join('')}</div></div>`;
     learn.querySelectorAll('[data-les]').forEach((b) => b.addEventListener('click', () => play(+b.dataset.les)));
@@ -419,7 +422,7 @@
   }
   function renderPQ() {
     const { th, q } = PR, s = pr(th.id);
-    learn.innerHTML = `<div class="lwrap"><div class="lhead"><button data-pp="list">← テーマ一覧</button><b>練習：${esc(th.t)}</b>${mastered(th.id) ? '<span class="mast">✓ 習熟</span>' : ''}</div>
+    learn.innerHTML = `<div class="lwrap"><div class="lhead"><button data-pp="list">← 学習へ</button><b>練習：${esc(th.t)}</b>${mastered(th.id) ? '<span class="mast">✓ 習熟</span>' : ''}</div>
       <div class="pstat"><span>今回 <b>${PR.sessOk}</b> ／ ${PR.sess} 問</span><span>連続正解 <b>${s.streak}</b></span><span>最高連続 <b>${s.best}</b></span><span>通算 ${s.ok} ／ ${s.n}</span></div>
       <div class="card"><div class="qbig">${q.q}</div>
       <div class="qopts" style="margin-top:10px">${q.opts.map((o, k) => { let c = ''; if (PR.answered) { if (k === q.ans) c = 'right'; else if (k === PR.pick) c = 'wrong'; } return `<button data-pa="${k}" class="${c}" ${PR.answered ? 'disabled' : ''}>${esc(o)}</button>`; }).join('')}</div>
@@ -443,7 +446,7 @@
       save(); renderPQ(); return;
     }
     if (b.dataset.pp) {
-      if (b.dataset.pp === 'list') { PR = null; renderPractice(); }
+      if (b.dataset.pp === 'list') { PR = null; setMode('drill'); }
       else if (b.dataset.pp === 'next') { PR.q = PR.th.gen(); PR.answered = false; PR.pick = null; renderPQ(); }
       else if (b.dataset.pp === 'lesson') { const i = LI(PR.th.lesson); PR = null; setMode('drill'); play(i); }
       return;
@@ -470,15 +473,15 @@
   });
 
   NLL.play = (i) => { PR = null; setMode('drill'); play(i); };
-  NLL.startPractice = (id) => startPractice(id);
+  NLL.startPractice = (id, force) => startPractice(id, force);
   NLL.isOpen = isOpen; NLL.mastered = mastered; NLL.thOpen = thOpen;
 
   // 起動時のモード（?mode= ／ ?lesson=番号かID ／ ?practice=テーマID）
   try {
     const sp = new URLSearchParams(location.search);
     const m = sp.get('mode');
-    if (['home', 'sim', 'drill', 'dict', 'practice', 'report'].includes(m)) setMode(m);
-    else if (!sp.get('step') && sp.get('lesson') == null && !sp.get('practice')) setMode('home');
+    if (['home', 'sim', 'drill', 'dict', 'practice', 'report', 'catalog'].includes(m)) setMode(m);
+    else if (!sp.get('step') && sp.get('lesson') == null && !sp.get('practice')) setMode('sim');
     else setMode('sim');
     const ls = sp.get('lesson');
     if (ls != null) { const i = isNaN(+ls) ? LI(ls) : +ls; if (L[i]) { setMode('drill'); play(i); } }

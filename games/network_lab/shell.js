@@ -1,5 +1,5 @@
 'use strict';
-/* 画面の外枠：下部メニュー・ホーム画面・☰メニュー（教材レビュー・学習記録・設定・使い方・この教材について）（SPEC §2） */
+/* 画面の外枠：下部メニュー・続きから・実機の仕様（カタログ）・☰メニュー（教材レビュー・学習記録・設定・使い方・この教材について）（SPEC §2） */
 (function () {
   const $ = (s, r = document) => r.querySelector(s);
   const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
@@ -17,6 +17,8 @@
     lesson: '<path d="M12 6.5C10 5 7 4.5 3.5 5v13c3.5-.5 6.5 0 8.5 1.5 2-1.5 5-2 8.5-1.5V5C17 4.5 14 5 12 6.5Z"/><path d="M12 6.5v13"/>',
     practice: '<path d="M4 20h4L19 9a2.1 2.1 0 0 0-3-3L5 17v3Z"/><path d="m14.5 7.5 3 3"/>',
     dict: '<path d="M5 4.5A1.5 1.5 0 0 1 6.5 3H19v15H6.5A1.5 1.5 0 0 0 5 19.5Z"/><path d="M5 19.5A1.5 1.5 0 0 0 6.5 21H19"/><path d="m9.5 13 2-6 2 6M10.2 11h2.6"/>',
+    catalog: '<rect x="3" y="7" width="13" height="10" rx="2"/><path d="m16 10.5 5-2.5v8l-5-2.5"/><circle cx="9.5" cy="12" r="2.2"/>',
+    tool: '<path d="M14.5 6.5a3.5 3.5 0 0 0 4.6 4.6L21 13l-8 8-3-3 8-8"/><path d="M4 4l5 5M3 9l6-6"/>',
     menu: '<path d="M4 7h16M4 12h16M4 17h16"/>',
     review: '<path d="M14 3H6.5A1.5 1.5 0 0 0 5 4.5v15A1.5 1.5 0 0 0 6.5 21h11a1.5 1.5 0 0 0 1.5-1.5V8Z"/><path d="M14 3v5h5M8.5 13h7M8.5 17h4.5"/>',
     backup: '<rect x="3" y="4" width="18" height="5" rx="1.2"/><path d="M5 9v10.5A1.5 1.5 0 0 0 6.5 21h11a1.5 1.5 0 0 0 1.5-1.5V9M10 13h4"/>',
@@ -38,51 +40,30 @@
   }
   applySet();
 
-  // ---------- ホーム ----------
-  function renderHome(el) {
+  // ---------- 続きから（v7.8：ホームを廃止し、学習の画面の先頭に出す）----------
+  function contCard() {
     const st = NLL.store;
-    const done = L.filter((l) => st.les3[l.id]).length;
     const sc = (window.NL && NL.SCENARIOS || []).filter((s) => !s.endless && s.goals().length);
-    const simN = sc.filter((s) => st.sim && st.sim[s.id]).length;
-    const mast = TH.filter((t) => NLL.mastered(t.id)).length;
-    const terms = G.list.filter((g) => st.terms[g.id] && st.terms[g.id].got).length;
     const next = L.findIndex((l, i) => NLL.isOpen(i) && !st.les3[l.id]);
     const today = TH.filter((t) => NLL.thOpen(t) && !NLL.mastered(t.id)).slice(0, 3);
     const last = st.last;
     let cont = '';
-    if (last && last.k === 'lesson' && L[last.i]) cont = `<button class="pri big" data-h="les:${last.i}">▶ レッスン ${last.i}「${esc(L[last.i].title)}」を続ける</button>`;
-    else if (last && last.k === 'prac' && TH.find((t) => t.id === last.id)) cont = `<button class="pri big" data-h="prac:${last.id}">▶ 練習「${esc(TH.find((t) => t.id === last.id).t)}」を続ける</button>`;
-    else if (last && last.k === 'sim') { const s = sc.concat(NL.SCENARIOS).find((x) => x.id === last.id); if (s) cont = `<button class="pri big" data-h="sim:${s.id}">▶ ${esc(s.title.split('：')[0])} を続ける</button>`; }
-    if (!cont) cont = `<button class="pri big" data-h="les:0">▶ レッスン 0 からはじめる</button>`;
-    el.innerHTML = `<div class="lwrap home">
-      <div class="hhero">${window.NLART ? NLART.icon('router', 64) : ''}<div><h2>NETWORK LAB</h2><p class="dimt">ケーブル 1 本の接続から、IP アドレス・ゲートウェイ・NAT・ポート番号・時刻同期までを、手を動かして学ぶ教材です。</p></div></div>
-      <div class="card hcont"><h3>続きから</h3>${cont}</div>
-      <div class="hstat">
-        <button data-h="go:drill"><span>レッスン</span><b>${done}<small> ／ ${L.length}</small></b></button>
-        <button data-h="go:sim"><span>シミュレータ</span><b>${simN}<small> ／ ${sc.length} Step</small></b></button>
-        <button data-h="go:practice"><span>練習の習熟</span><b>${mast}<small> ／ ${TH.length}</small></b></button>
-        <button data-h="go:dict"><span>集めた用語</span><b>${terms}<small> ／ ${G.list.length}</small></b></button>
-      </div>
-      <div class="card"><h3>次にやること</h3>
-        ${next >= 0 ? `<button class="hrow" data-h="les:${next}"><b>${icon('lesson', 'lic hic')}レッスン ${next}：${esc(L[next].title)}</b><span>${esc(L[next].goal)}</span></button>` : '<p>すべてのレッスンを終えました。シミュレータの Step で腕試しをしましょう。</p>'}
-        ${today.length ? `<p class="dimt" style="margin:10px 0 4px">今日の練習（まだ習熟していないテーマ）</p>${today.map((t) => `<button class="hrow" data-h="prac:${t.id}"><b>${icon('practice', 'lic hic')}${esc(t.t)}</b><span>連続 10 問正解で習熟</span></button>`).join('')}` : ''}
-      </div>
-      <div class="card hcase"><h3>📚 現場の事例を追加</h3><p>実際にあった現場の事例（構成・起きたこと・対応）を書いて送ると、次の更新でシミュレータの問題として作ります。</p><div class="btns"><button class="pri" data-h="case">事例を書く</button></div></div>
-      <div class="card"><h3>はじめての方へ</h3><p>レッスンで図を見て操作しながら基礎を学び、シミュレータで現場の機器を設置・設定して試します。わかりづらいところは、各設問の下の「📝 わかりづらい点を報告」から送れます。</p>
-        <div class="btns"><button data-h="menu:howto">使い方を見る</button><button data-h="menu:about">この教材について</button></div></div>
-    </div>`;
+    if (last && last.k === 'lesson' && L[last.i]) cont = `<button class="pri" data-h="les:${last.i}">▶ レッスン ${last.i}「${esc(L[last.i].title)}」を続ける</button>`;
+    else if (last && last.k === 'prac' && TH.find((t) => t.id === last.id)) cont = `<button class="pri" data-h="prac:${last.id}">▶ 練習「${esc(TH.find((t) => t.id === last.id).t)}」を続ける</button>`;
+    else if (last && last.k === 'sim') { const s = sc.concat(NL.SCENARIOS).find((x) => x.id === last.id); if (s) cont = `<button class="pri" data-h="sim:${s.id}">▶ ${esc(s.title.split('：')[0])} を続ける</button>`; }
+    if (!cont) cont = '<button class="pri" data-h="les:0">▶ レッスン 0 からはじめる</button>';
+    return `<div class="card hcont"><h3>続きから</h3><div class="btns">${cont}${next >= 0 && !(last && last.k === 'lesson' && last.i === next) ? `<button data-h="les:${next}">次のレッスン ${next}：${esc(L[next].title)}</button>` : ''}</div>
+      ${today.length ? `<p class="dimt" style="margin:8px 0 4px">まだ習熟していない練習</p><div class="btns">${today.map((t) => `<button data-h="prac:${t.id}">${esc(t.t)}</button>`).join('')}</div>` : ''}</div>`;
   }
-  NLL.renderHome = renderHome;
+  NLL.contCard = contCard;
   $('#learn').addEventListener('click', (e) => {
     const b = e.target.closest('[data-h]');
-    if (!b || NLL.mode() !== 'home') return;
+    if (!b || NLL.mode() !== 'drill') return;
     const [k, v] = b.dataset.h.split(':');
     if (k === 'case') { if (window.NLREV) NLREV.caseDialog(); return; }
     if (k === 'les') NLL.play(+v);
     else if (k === 'prac') NLL.startPractice(v);
     else if (k === 'sim') NLL.goSim(v);
-    else if (k === 'go') NLL.setMode(v);
-    else if (k === 'menu') openMenu(v);
   });
 
   // ---------- ☰ メニュー ----------
@@ -108,8 +89,8 @@
     const sc = document.createElement('script');
     const v = (/[?&]v=([\d.]+)/.exec((document.querySelector('script[src*="shell.js"]') || {}).src || '') || [])[1] || '';
     sc.id = 'catJs'; sc.src = 'catalog/catalog_data.js' + (v ? '?v=' + v : '');
-    sc.onload = () => { if (view === 'catalog' && !menu.hidden) renderMenu(); };
-    sc.onerror = () => { const b = menu.querySelector('#catList'); if (b) b.innerHTML = '<p class="note">データを読み込めませんでした。通信状態を確かめて、開き直してください。</p>'; };
+    sc.onload = () => { if (NLL.mode() === 'catalog') renderCatalog($('#learn')); };
+    sc.onerror = () => { const b = document.querySelector('#catList'); if (b) b.innerHTML = '<p class="note">データを読み込めませんでした。通信状態を確かめて、開き直してください。</p>'; };
     document.head.appendChild(sc);
   }
   const catSet = () => { const C = window.NLCATALOG; if (!C) return []; return CAT.tab === 'rec' ? (C.recorders || []) : CAT.tab === 'per' ? (C.peripherals || []) : C.items; };
@@ -208,6 +189,17 @@
       ${C ? `<h4>出典</h4><ul class="howl">${C.sources.map((s) => `<li>${esc(s.maker)}：<a href="${esc(s.url)}" target="_blank" rel="noopener">${esc(s.t)}</a>（確認日 ${esc(s.checked)}）</li>`).join('')}</ul><ul class="howl">${C.notes.map((n) => `<li>${esc(n)}</li>`).join('')}</ul>
       <p class="note">PoE の「受電側 最大」は、IEEE 802.3 が Class ごとに決めている、受電する機器が使える電力の上限です。AXIS は Axis AB の商標です。各社の製品名は各社の商標または登録商標です。この表は各社の公式資料ではありません。</p>` : ''}`;
   }
+  function renderCatalog(el) {
+    el.innerHTML = `<div class="lwrap catwrap"><h2>実機の仕様（参考）</h2>${catalogBody()}</div>`;
+    const q = el.querySelector('#catQ');
+    if (q) q.oninput = () => { CAT.q = q.value; const box = el.querySelector('#catList'); if (box) box.innerHTML = catalogList(); };
+  }
+  NLL.renderCatalog = renderCatalog;
+  $('#learn').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-mn^="cat:"]');
+    if (!b || NLL.mode() !== 'catalog') return;
+    const [, k, v] = b.dataset.mn.split(':'); CAT[k] = v; renderCatalog($('#learn'));
+  });
   function renderMenu() {
     const nrev = window.NLREV ? NLREV.count() : 0;
     if (view === 'top') {
@@ -220,7 +212,7 @@
         <div class="mlist"><button data-mn="bk:save">バックアップを保存</button><button data-mn="bk:load">バックアップから復元</button><button data-mn="bk:reset" class="${clearSure ? 'danger' : ''}">${clearSure ? '本当にリセットする（もう一度押す）' : '学習記録をリセット'}</button></div>
         <p class="note">記録はこの端末のこのブラウザだけに保存されています。端末を替えるときは、バックアップを保存して新しい端末で復元してください。リセットしても教材レビューは消えません。</p>
         <h4 class="mh">${icon('settings')}その他</h4>
-        <div class="mlist"><button data-mn="settings">設定</button><button data-mn="howto">使い方</button><button data-mn="about">この教材について</button><button data-mn="catalog">📷 実機の仕様（カメラ・録画機・周辺機器）（参考）</button><a class="mlink" href="../../index.html">← アプリ集のメニューへ戻る</a></div>`);
+        <div class="mlist"><button data-mn="settings">設定</button><button data-mn="howto">使い方</button><button data-mn="about">この教材について</button><a class="mlink" href="../../index.html">← アプリ集のメニューへ戻る</a></div>`);
     } else if (view === 'settings') {
       const opt = (k, v, t) => `<button data-set="${k}:${v}" class="${String(SET[k]) === String(v) ? 'on' : ''}">${t}</button>`;
       menu.innerHTML = sheet('設定', `
@@ -230,18 +222,14 @@
     } else if (view === 'howto') {
       menu.innerHTML = sheet('使い方', `
         <ol class="howl">
-          <li><b>🏠 ホーム</b>：続きから再開できます。進み具合と、次にやることが表示されます。</li>
-          <li><b>📘 レッスン</b>：図を見て操作 → 操作課題 → 確認問題の順に進みます。前のレッスンを終えると次が開きます。操作課題で困ったら「ヒント」を押します（使った数は結果に表示されます）。</li>
+          <li><b>下のメニュー</b>：シミュレータ・学習（レッスンと練習）・カタログ（実機の仕様）・辞典を切り替えます。最初はシミュレータが開きます。学習の画面の先頭の「続きから」で、前回の続きを再開できます。</li>
+          <li><b>📘 学習（レッスン）</b>：図を見て操作 → 操作課題 → 確認問題の順に進みます。前のレッスンを終えると次が開きます。操作課題で困ったら「ヒント」を押します（使った数は結果に表示されます）。</li>
           <li><b>🖧 シミュレータ</b>：上の選択欄で Step を選びます。右（スマホでは下）の「シナリオ」に、状況・条件・手元の資料・完了条件が書いてあります。
             <ul><li>インベントリの機器カードを押してから設置場所を押すと置けます。</li><li>置いた機器はドラッグで動かせます（スマホは、タップして選んだ機器を指でなぞる）。タップすると設定と状態が開きます。</li><li>「↶ 元に戻す」「↷ やり直す」で、操作を 1 つずつ戻せます。</li><li>ケーブルのカードを押してから、つなぐ 2 台を順に押すと配線できます。</li><li>取り外すときは、機器やケーブルを選んで、設定欄の「取り外す」を押します。</li><li>「表示」で、画面に出す情報（必要な情報だけ・物理・アドレス・時刻・すべて）を切り替えられます。</li></ul></li>
-          <li><b>✏️ 練習</b>：同じテーマの問題を続けて解けます。連続 10 問正解で「習熟」です。</li>
+          <li><b>✏️ 学習（練習）</b>：各章の「練習」のテーマを押すと、同じテーマの問題を続けて解けます。連続 10 問正解で「習熟」です。</li>
           <li><b>📖 辞典</b>：点線の下線の用語を押すと登録されます。</li>
           <li><b>📝 わかりづらい点を報告</b>：各設問の下から送れます。集めた報告は ☰ メニューの「教材レビュー」から書き出せます。</li>
         </ol>`, true);
-    } else if (view === 'catalog') {
-      menu.innerHTML = sheet('実機の仕様（参考）', catalogBody(), true);
-      const q = menu.querySelector('#catQ');
-      if (q) { q.oninput = () => { CAT.q = q.value; const box = menu.querySelector('#catList'); if (box) box.innerHTML = catalogList(); }; }
     } else if (view === 'about') {
       menu.innerHTML = sheet('この教材について', `
         <p>学習教材のため、正確さを最優先しています。数値・用語・挙動は次の一次資料で確認したものを使っています。</p>
@@ -280,8 +268,7 @@
     if (a !== 'bk:reset') clearSure = false;
     if (a === 'close') return closeMenu();
     if (a === 'case') { closeMenu(); if (window.NLREV) NLREV.caseDialog(); return; }
-    if (a === 'top' || a === 'settings' || a === 'howto' || a === 'about' || a === 'catalog') { view = a; renderMenu(); return; }
-    if (a.startsWith('cat:')) { const [, k, v] = a.split(':'); CAT[k] = v; renderMenu(); return; }
+    if (a === 'top' || a === 'settings' || a === 'howto' || a === 'about') { view = a; renderMenu(); return; }
     if (a === 'rv:open') { closeMenu(); NLL.setMode('report'); return; }
     if (a === 'rv:send') NLREV.sendGitHub();
     if (a === 'rv:copy') NLREV.copyMd();
@@ -349,6 +336,6 @@
     if (inp.isConnected) inp.focus();
   }, true);
 
-  // ホームが既定の画面のときは、ここで描き直す（learn.js より後に読み込むため）
-  if (NLL.mode() === 'home') renderHome($('#learn'));
+  // 起動時に学習・カタログが開いていたら、ここで描き直す（続きから・カタログは learn.js より後で定義するため）
+  if (NLL.mode() === 'catalog' || (NLL.mode() === 'drill' && new URLSearchParams(location.search).get('lesson') == null)) NLL.setMode(NLL.mode());
 })();

@@ -672,3 +672,25 @@ button.big { width: 100%; padding: 14px; font-size: 15px; border-radius: 14px; t
 .catsrc { margin: 2px 0; color: #5f6b7a; }
 .catnt > summary { cursor: pointer; color: #5f6b7a; }
 .catnt p { margin: 4px 0; color: #5f6b7a; overflow-wrap: anywhere; }
+/* v7.8：機器の詳細欄 */
+.svct { min-width: 92px; font-weight: 600; border-radius: 999px; }
+.svct.open { background: #e6f4ea; color: #1e8e3e; border-color: #1e8e3e; }
+.svct.closed { background: #f1f3f4; color: #5f6b7a; }
+.svct.filtered { background: #fce8e6; color: #d93025; border-color: #d93025; }
+.qm { margin-left: 6px; width: 22px; height: 22px; min-height: 0; padding: 0; border-radius: 50%; font-size: 12px; line-height: 20px; vertical-align: middle; }
+.unap { align-self: center; font-size: 12px; font-weight: 600; color: #b06000; background: #fef7e0; border: 1px solid #f2c94c; border-radius: 999px; padding: 1px 8px; }
+.pmini { display: flex; flex-wrap: wrap; gap: 4px; margin: 6px 0 2px; }
+.pmini .pm { width: 58px; box-sizing: border-box; border: 2px solid #bdc3c9; border-radius: 6px; padding: 2px 3px; text-align: center; background: #fff; position: relative; }
+.pm b { display: block; font-size: 11px; }
+.pm small { display: block; font-size: 9px; color: #5f6b7a; white-space: nowrap; overflow: hidden; }
+.pmj { position: absolute; top: -2px; right: 2px; font-size: 10px; }
+.pm.up { border-color: #1e8e3e; background: #e6f4ea; }
+.pm.dn { border-color: #e8710a; background: #fef0e1; }
+.pm.un { border-color: #e8710a; border-style: dashed; }
+.pm.em { border-color: #d5dae0; background: #f7f8fa; }
+.pm.off { border-color: #d93025; background: repeating-linear-gradient(45deg, #fff, #fff 4px, #fce8e6 4px, #fce8e6 8px); }
+.pm.k-sfp { border-radius: 2px; }
+.pmk { font-size: 11px; margin: 2px 0 4px; }
+.pmk .pm { display: inline-block; width: 10px; height: 10px; border-width: 2px; border-style: solid; border-radius: 2px; vertical-align: -1px; margin: 0 2px 0 6px; padding: 0; }
+.addrd, .portd { margin: 6px 0; }
+.addrd > summary, .portd > summary { cursor: pointer; color: var(--pri); font-size: 13px; padding: 4px 0; }
