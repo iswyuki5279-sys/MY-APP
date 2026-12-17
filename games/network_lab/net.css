@@ -782,3 +782,19 @@ button.big { width: 100%; padding: 14px; font-size: 15px; border-radius: 14px; t
 .cmppk { display: block; font-weight: 600; color: #c2185b; margin-top: 4px; }
 .pkn { border-left: 4px solid #c2185b; background: #fce4ec; padding: 8px 10px; color: #1f2a37; }
 .cattabs button:disabled { opacity: 0.35; cursor: not-allowed; }
+/* v7.12：数値の欄の −／＋（ブラウザの ▲▼ は出さない） */
+.xnum { display: inline-flex; align-items: stretch; min-width: 0; width: 100%; }
+.pair .xnum { width: auto; }
+.xnum > input { flex: 1; min-width: 0; width: 100%; text-align: center; border-radius: 0 !important; -moz-appearance: textfield; appearance: textfield; }
+.pair .xnum > input { width: 4.5em; flex: 0 0 auto; }
+.xnum > input::-webkit-outer-spin-button, .xnum > input::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
+.xstep { flex: 0 0 auto; min-width: 34px; min-height: 0; padding: 0 6px; border: 1px solid var(--line); background: #f1f4f8; color: var(--pri); font-size: 16px; font-weight: 700; line-height: 1; }
+.xstep:first-child { border-radius: 6px 0 0 6px; border-right: 0; }
+.xstep:last-child { border-radius: 0 6px 6px 0; border-left: 0; }
+.catpk { padding: 4px 6px 0 0; }
+/* v7.12：机上の問題の回答欄 */
+.ansf .ansr { display: grid; grid-template-columns: minmax(9em, 42%) 1fr; gap: 6px; align-items: center; margin: 6px 0; font-size: 13px; }
+.ansf select { width: 100%; min-width: 0; font: inherit; padding: 5px 6px; border: 1px solid var(--line); border-radius: 6px; }
+.ansn { display: flex; align-items: center; gap: 6px; }
+.ansn .xnum { flex: 1; }
+.ansn small { color: #5f6b7a; white-space: nowrap; }

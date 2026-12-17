@@ -862,6 +862,7 @@
       ${sc.endless ? infHead() : ''}
       <section class="ssec sit"><h3>状況</h3><p>${rich(sc.situation)}</p></section>
       ${docs ? `<section class="ssec"><h3>手元の資料</h3>${docs}</section>` : ''}
+      ${sc.form ? ansForm(sc.form) : ''}
       ${c.goals.length ? `<details class="ssec goalsd" ${sc.endless ? '' : 'open'}><summary><h3>完了条件 <span id="goalsN" class="gn"></span></h3><span class="dimt">${sc.endless ? '（タップで開く。まずは資料と現場から考えましょう）' : ''}</span></summary><p class="note">すべて満たすとクリアです。困ったら各目標の「ヒント」を押してください（使った数はクリア時に表示されます）。</p><div id="goals"></div></details><div id="clear"></div>` : ''}
       ${sc.conditions && sc.conditions.length ? `<details class="ssec condd"><summary><h3>補足の条件 <span class="gn">${sc.conditions.length} 件</span></h3><span class="dimt">（作業の前提・表示の約束ごと。タップで開く）</span></summary><ul class="conds">${sc.conditions.map((x) => `<li>${rich(x)}</li>`).join('')}</ul></details>` : ''}
       <p class="note">画面の表示：「必要な情報だけ」では、この Step に関係する ${cats().map((k) => LAYER_T[k]).join('・')} の情報と、異常（電源なし・未接続など）を表示します。</p>
@@ -883,6 +884,14 @@
         </ul>
       </details>`;
     updGoals(true);
+  }
+  // 回答欄（v7.12・机上の問題）：入れた値は答え合わせを押すまで判定しない
+  function ansForm(f) {
+    const A = NL.endless.ans || { v: {}, checked: {} };
+    const row = (x) => `<label class="ansr"><span>${esc(x.t)}</span>${x.opts ? `<select data-ans="${x.k}">${x.opts.map(([v, t]) => `<option value="${esc(v)}" ${String(A.v[x.k] || '') === v ? 'selected' : ''}>${esc(t)}</option>`).join('')}</select>` : `<span class="ansn"><input type="number" step="any" inputmode="decimal" data-ans="${x.k}" value="${esc(A.v[x.k] == null ? '' : A.v[x.k])}"><small>${esc(x.u || '')}</small></span>`}</label>`;
+    return `<section class="ssec ansf"><h3>${esc(f.title || '回答')}</h3>${f.fields.map(row).join('')}
+      <div class="btns"><button class="pri" data-act="anscheck">答え合わせ</button><span class="unap" id="ansUn" ${Object.keys(A.v).some((k) => String(A.v[k]) !== String(A.checked[k] == null ? '' : A.checked[k])) ? '' : 'hidden'}>未判定の入力あり</span></div>
+      <p class="dimt">カタログとツールは下部メニューから開けます（開いても、この問題はそのまま残ります）。</p></section>`;
   }
   // まだ見つかっていない障害を 1 件、ヒントとして出す（並び順の早いものから）
   function revealFault(gi) {
@@ -1386,11 +1395,24 @@
       if ((c.rev[gi][si] || 0) < 2) { c.rev[gi][si] = 2; c.hint[gi] = (c.hint[gi] || 0) + 1; }
       updGoals(true); return;
     }
+    if (e.target.closest('[data-act=anscheck]')) {
+      const A = NL.endless.ans; if (!A) return;
+      A.checked = Object.assign({}, A.v); const u = $('#ansUn'); if (u) u.hidden = true;
+      UI.dirty = true; updGoals(true);
+      const g = $('#pane-scn .goalsd'); if (g) g.open = true;
+      toast('答え合わせしました。完了条件の ✓ を確かめてください'); return;
+    }
     const b = e.target.closest('[data-act=reset]');
     if (b) load(NL.cur.sc.id);
     if (e.target.closest('[data-act=nextinf]')) { NL.endless.seed = NL.endless.newSeed(); load('inf'); }
   });
+  $('#pane-scn').addEventListener('input', (e) => {
+    const k = e.target.dataset && e.target.dataset.ans; const A = NL.endless.ans;
+    if (!k || !A) return;
+    A.v[k] = e.target.value; const u = $('#ansUn'); if (u) u.hidden = false;
+  });
   $('#pane-scn').addEventListener('change', (e) => {
+    if (e.target.dataset && e.target.dataset.ans) { const A = NL.endless.ans; if (A) { A.v[e.target.dataset.ans] = e.target.value; const u = $('#ansUn'); if (u) u.hidden = false; } return; }
     if (e.target.id !== 'infType') return;
     NL.endless.pick = e.target.value;
     try { const r = JSON.parse(localStorage.getItem(INF_KEY) || '{}'); r.pick = e.target.value; localStorage.setItem(INF_KEY, JSON.stringify(r)); } catch (er) { /* 保存できない環境では無視 */ }

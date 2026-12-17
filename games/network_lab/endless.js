@@ -983,6 +983,119 @@
   }
 
 
+  // ---------- 新規構築：録画機のスペックを計算して選ぶ（机上の問題。v7.12・SPEC §3.11）----------
+  // カタログ（実機の仕様）の値を使う。カメラは要件を満たす実機を、録画機は計算したスペックを満たす実機を選ぶ
+  const SPEC_PLACES = [['出入口', true], ['駐車場', true], ['外周フェンス', true], ['搬入口', true], ['売り場', false], ['倉庫の通路', false], ['事務所', false], ['受付', false]];
+  const SPEC_MODE = { cont: 'ベタ録り（24 時間ずっと録画）', time: '営業時間（9〜21 時の 12 時間）だけ録画', ev: '動きがあったときだけ録画（モーション検知）', mix: '営業時間（12 時間）はずっと録画し、夜間（12 時間）は動きがあったときだけ録画' };
+  const specSec = (g) => (g.mode === 'cont' ? 24 : g.mode === 'time' ? 12 : g.mode === 'ev' ? 24 * g.rate / 100 : 12 + 12 * g.rate / 100) * 3600;
+  const nmx = (v) => { if (v === undefined || v === null || v === '') return undefined; const a = String(v).split(/[;\/]/).map(parseFloat).filter((n) => !isNaN(n)); return a.length ? Math.max(...a) : undefined; };
+  const nmn = (v) => { if (v === undefined || v === null || v === '') return undefined; const a = String(v).split(/[;\/]/).map(parseFloat).filter((n) => !isNaN(n)); return a.length ? Math.min(...a) : undefined; };
+  // カメラが要件を満たすか（資料に書かれていない値は「満たすか確かめられない」として×）
+  function camMeets(x, rq) {
+    const d = x.d || {}, why = [];
+    if (rq.mp && !(nmx(x.mp) >= rq.mp)) why.push(`画素数 ${rq.mp}MP 以上`);
+    if (rq.out && !x.outdoor) why.push('屋外対応');
+    if (rq.irm) { const v = nmx(d.ir_m); if (!x.ir || !(v >= rq.irm)) why.push(`赤外線 ${rq.irm}m 以上${x.ir && v === undefined ? '（距離が資料にない）' : ''}`); } else if (rq.ir && !x.ir) why.push('赤外線照明');
+    if (rq.tmin != null) { const v = nmn(d.temp_min_c); if (!(v <= rq.tmin)) why.push(`${rq.tmin}℃ でも動く${v === undefined ? '（資料にない）' : ''}`); }
+    if (rq.shape && x.shape !== rq.shape) why.push({ dome: 'ドーム型', bullet: 'バレット型', ptz: 'PTZ', box: 'ボックス型', pano: '全方位' }[rq.shape]);
+    return why;
+  }
+  const recKey = (x) => `${x.maker} ${x.model}`;
+  function recMeets(x, A, raid) {
+    const d = x.d || {}, why = [];
+    if (!(+d.max_ch >= A.ch)) why.push(`${A.ch} ch 以上`);
+    if (d.max_throughput_mbps === undefined) why.push('受信帯域が資料にない'); else if (+d.max_throughput_mbps < A.mbps) why.push(`受信帯域 ${A.mbps} Mbps 以上`);
+    if (!(+d.hdd_bays >= A.disks)) why.push(`HDD ${A.disks} 台以上`);
+    if (raid !== 'none' && !new RegExp({ raid1: 'RAID 1(?!0)', raid5: 'RAID 5', raid6: 'RAID 6' }[raid]).test(d.raid || '')) why.push(`${raid.replace('raid', 'RAID ')} 対応`);
+    if (d.rec_type === 'dvr') why.push('IP カメラを録画できない（DVR）');
+    return why;
+  }
+  function buildSpec(sc, R) {
+    E.variant = 'spec';
+    const C = window.NLCATALOG;
+    NL.places = [Object.assign({ id: 'rack', name: '机上の検討（機器は置かず、シナリオ欄の「回答」に答える）' }, { x: 120, y: 120, w: 600, h: 400 })];
+    NL.dists = {}; NL.compass = false; NL.zoneLabel = '見積もり（録画機の選定）';
+    NL.inv = [];
+    if (!C) {
+      // カタログを読み込んでから作り直す（同じ問題番号）
+      sc.situation = '実機のカタログを読み込んでいます…（読み込めたら問題が出ます）';
+      sc.docs = []; sc.conditions = []; E.goalsList = [];
+      if (window.NLL && NLL.loadCatalog) NLL.loadCatalog(() => { if (window.UI && UI.load && NL.cur && NL.cur.sc && NL.cur.sc.endless) UI.load('inf'); });
+      return;
+    }
+    const pick = (a) => a[Math.floor(R() * a.length)];
+    const camsAll = C.items;
+    const recs = C.recorders || [];
+    let Q = null;
+    for (let tries = 0; tries < 40 && !Q; tries++) {
+      const ng = 1 + Math.floor(R() * 3);
+      const pls = SPEC_PLACES.slice().sort(() => R() - 0.5).slice(0, ng);
+      const groups = pls.map(([pn, out]) => {
+        const pool = camsAll.filter((x) => (out ? x.outdoor && x.ir : !x.outdoor || R() < 0.3) && nmx(x.mp) >= 2);
+        const s0 = pick(pool.length ? pool : camsAll);
+        const mp = nmx(s0.mp) || 2;
+        const rq = { mp: [8, 5, 4, 2].find((v) => v <= mp) || 2, out };
+        const irm = nmx((s0.d || {}).ir_m);
+        if (out) { if (irm && R() < 0.7) rq.irm = [100, 50, 30, 20].find((v) => v <= irm); else rq.ir = true; }
+        const tmin = nmn((s0.d || {}).temp_min_c);
+        if (out && tmin !== undefined && tmin <= -20 && R() < 0.5) rq.tmin = -20;
+        if (!out && R() < 0.4) rq.shape = s0.shape;
+        const n = 2 + Math.floor(R() * 11);
+        const fps = pick([10, 15, 15, 30]);
+        const br = rq.mp >= 8 ? pick([6, 8]) : rq.mp >= 5 ? pick([4, 5]) : rq.mp >= 4 ? pick([3, 4]) : pick([2, 3]);
+        const mode = pick(['cont', 'cont', 'time', 'ev', 'mix']);
+        const rate = pick([5, 10, 20, 30]);
+        return { pn, out, rq, n, fps, br, mode, rate };
+      });
+      const days = pick([7, 14, 30, 31, 60, 90]), hdd = pick([4, 8, 10, 12, 16]), raid = pick(['none', 'none', 'raid5', 'raid6', 'raid1']), margin = 20;
+      const ch = groups.reduce((a, g) => a + g.n, 0);
+      const mbps = Math.round(groups.reduce((a, g) => a + g.br * g.n, 0) * 100) / 100;
+      const day = groups.reduce((a, g) => a + g.br * 1e6 / 8 * specSec(g) * g.n, 0);
+      const tb = day * days * (1 + margin / 100) / 1e12;
+      const data = Math.max(1, Math.ceil(tb / hdd - 1e-9));
+      const disks = raid === 'raid1' ? data * 2 : raid === 'raid5' ? Math.max(3, data + 1) : raid === 'raid6' ? Math.max(4, data + 2) : data;
+      const A = { ch, mbps, tb, disks, data, day };
+      const okRecs = recs.filter((x) => !recMeets(x, A, raid).length);
+      if (okRecs.length) Q = { groups, days, hdd, raid, margin, A, okRecs };
+    }
+    if (!Q) { sc.situation = 'この問題番号では条件を満たす録画機がカタログにありませんでした。「🎲 次の問題」を押してください。'; sc.docs = []; sc.conditions = []; E.goalsList = []; return; }
+    E.spec = Q;
+    const RAIDN = { none: 'RAID なし', raid1: 'RAID 1（ミラー）', raid5: 'RAID 5', raid6: 'RAID 6' };
+    const rqTxt = (rq) => [rq.out ? '屋外に付ける' : '屋内', `${rq.mp}MP 以上`, rq.irm ? `夜も撮る（赤外線 ${rq.irm}m 以上）` : rq.ir ? '夜も撮る（赤外線照明つき）' : '', rq.tmin != null ? `冬は ${rq.tmin}℃ になる` : '', rq.shape ? `${{ dome: 'ドーム型（天井に目立たなく）', bullet: 'バレット型', ptz: 'PTZ（旋回・ズーム）', box: 'ボックス型', pano: '全方位（1 台で見渡す）' }[rq.shape]}` : ''].filter(Boolean).join('・');
+    sc.situation = 'お客様から防犯カメラの見積もりを頼まれました。要件書をもとに、カメラの機種を選び、録画機に必要なスペック（台数・受信帯域・HDD の容量と台数）を計算して、条件を満たす録画機の機種を選びます。機器は置かず、シナリオ欄の「回答」に入れて「答え合わせ」を押します。下部メニューの「カタログ」と「ツール（録画容量の計算）」を使ってかまいません（開いても、この問題はそのまま残ります）。';
+    sc.conditions = ['カメラ・録画機は、カタログ（実機の仕様）にある機種から選びます。資料に値が書かれていない要件は、満たすと確かめられないので選べません。', 'ビットレートは、カメラの設定で決めた平均の値（要件書に書いたもの）を使います。', `容量は 10 進の単位（1 TB＝10^12 バイト）で、余裕 ${Q.margin}％ を足します。答えは小数第 1 位まで（±2％ まで正解）。`, 'HDD の台数は、必要な容量 ÷ HDD 1 台の容量を切り上げ、RAID の分を足します（RAID 1 は 2 倍、RAID 5 は ＋1 で 3 台以上、RAID 6 は ＋2 で 4 台以上）。'];
+    sc.docs = [
+      { t: '要件書（カメラ）', head: ['場所', '台数', 'カメラの要件', '映像の設定', '録画'], rows: Q.groups.map((g) => [g.pn, `${g.n} 台`, rqTxt(g.rq), `${g.fps} fps・H.265・平均 ${g.br} Mbps`, SPEC_MODE[g.mode] + (g.mode === 'ev' || g.mode === 'mix' ? `（動きがある時間は全体の ${g.rate}％ とみる）` : '')]) },
+      { t: '要件書（録画）', head: ['項目', '内容'], rows: [['保存', `${Q.days} 日間`], ['余裕', `計算した容量に ${Q.margin}％ を足す`], ['HDD', `1 台 ${Q.hdd} TB の HDD を使う`], ['RAID', RAIDN[Q.raid] + (Q.raid === 'none' ? '' : '（HDD が 1 台壊れても録画を守る）')]] },
+    ];
+    const camOpts = [['', '（選ぶ）']].concat(C.items.map((x) => [`${x.maker}|${x.model}`, `${x.maker} ${x.model}`]));
+    const recOpts = [['', '（選ぶ）']].concat(recs.map((x) => [`${x.maker}|${x.model}`, `${x.maker} ${x.model}`]));
+    const findCam = (k) => C.items.find((x) => `${x.maker}|${x.model}` === k);
+    const findRec = (k) => recs.find((x) => `${x.maker}|${x.model}` === k);
+    E.ans = E.ans && E.ans.seed === E.seed ? E.ans : { seed: E.seed, v: {}, checked: {} };
+    const V = (k) => (E.ans.checked[k] != null ? E.ans.checked[k] : '');
+    sc.form = { title: '回答', fields: Q.groups.map((g, i) => ({ k: 'cam' + i, t: `${g.pn}のカメラ（機種）`, opts: camOpts }))
+      .concat([{ k: 'ch', t: '録画機につなぐカメラの台数', u: 'ch' }, { k: 'mbps', t: '合計のビットレート（必要な受信帯域）', u: 'Mbps' }, { k: 'tb', t: `必要な容量（余裕 ${Q.margin}％ 込み）`, u: 'TB' }, { k: 'disks', t: `HDD（${Q.hdd} TB）の台数（${RAIDN[Q.raid]}）`, u: '台' }, { k: 'rec', t: '録画機（機種）', opts: recOpts }]) };
+    const near = (a, b, rel) => a !== '' && !isNaN(+a) && Math.abs(+a - b) <= Math.max(0.05, b * rel);
+    const camWhy = (i) => { const x = findCam(V('cam' + i)); return x ? camMeets(x, Q.groups[i].rq) : ['未回答']; };
+    const recWhy = () => { const x = findRec(V('rec')); return x ? recMeets(x, Q.A, Q.raid) : ['未回答']; };
+    const ansCalc = () => {
+      const g = Q.groups.map((x) => `${x.pn}：${x.br} Mbps × ${x.n} 台 × ${f2(specSec(x) / 3600)} 時間`).join('、');
+      return `台数 ${Q.A.ch} ch。合計ビットレート ${Q.groups.map((x) => `${x.br}×${x.n}`).join('＋')} ＝ ${Q.A.mbps} Mbps。1 日分は ${g} を ÷ 8 × 3,600 秒で合計して約 ${f2(Q.A.day / 1e9)} GB。× ${Q.days} 日 × 1.${String(Q.margin).padStart(2, '0')} ＝ 約 ${f2(Q.A.tb)} TB。HDD は ${f2(Q.A.tb)} ÷ ${Q.hdd} を切り上げて ${Q.A.data} 台${Q.raid === 'none' ? '' : `、${RAIDN[Q.raid]} の分を足して ${Q.A.disks} 台`}。`;
+    };
+    const f2 = (v) => (Math.round(v * 100) / 100).toLocaleString('ja-JP');
+    E.goalsList = [
+      { t: 'カメラを要件どおりに選ぶ', subs: Q.groups.map((g, i) => [`${g.pn}：${rqTxt(g.rq)} を満たす機種`, () => !camWhy(i).length]),
+        hints: ['カタログの「🔧 絞り込み・並べ替え」で、要件（画素数・屋外・赤外線の距離・動作温度・形）を入れると、満たす機種だけが出ます。', '見る場所：カタログの「要件を満たす機器だけ表示」。値が書かれていない機種は、要件を満たすと確かめられないので選べません。', `例：${Q.groups.map((g, i) => { const ok = C.items.filter((x) => !camMeets(x, g.rq).length).slice(0, 3); return `${g.pn}は ${ok.map((x) => x.maker + ' ' + x.model).join('・')} など`; }).join('。')}。`] },
+      { t: '録画機に必要なスペックを計算する', subs: [
+        [`台数（ch）`, () => +V('ch') === Q.A.ch], [`合計のビットレート（Mbps）`, () => near(V('mbps'), Q.A.mbps, 0.001)], [`必要な容量（TB）`, () => near(V('tb'), Q.A.tb, 0.02)], ['HDD の台数', () => +V('disks') === Q.A.disks]],
+        hints: ['台数は全グループの合計。ビットレートは「1 台の平均 × 台数」の合計です。容量は「ビットレート ÷ 8 × 1 日に録画する秒数 × 台数 × 保存日数 × 余裕」。', '見る場所：要件書の録画の方式（ずっと録画する時間と、動きがある割合）。下部メニューの「ツール」で、同じ値を入れて「計算」すると確かめられます。', ansCalc()] },
+      { t: '条件を満たす録画機を選ぶ', subs: [['台数・受信帯域・HDD の台数・RAID を満たす機種', () => !recWhy().length]],
+        hints: ['計算した台数（ch）・受信帯域・HDD の台数と、RAID に対応しているかで選びます。', '見る場所：カタログの「💽 録画機」で、要件（台数・受信帯域・HDD の台数・RAID）を入れて絞り込みます。ツールの「条件を満たす録画機」でも確かめられます。', `満たす機種：${Q.okRecs.map(recKey).join('・')}。`] },
+    ];
+    E.specWhy = { cam: camWhy, rec: recWhy };
+  }
+
   // ---------- 出題 ----------
   // インベントリには、この問題で使わない部材も含めて全部材を入れる（Issue #5：分類はインベントリのタブで切り替える。SPEC §3.1）
   // 設定済みで渡すもの（ルータ・SNTP サーバ）と通信事業者の設備（ONU）は、問題が用意したときだけ入れる
@@ -1001,15 +1114,15 @@
     const keys = Object.keys(TYPES);
     const r0 = R();
     E.type = E.pick === 'auto' ? keys[Math.floor(r0 * keys.length)] : E.pick;
-    E.goalsList = []; E.faults = []; E.track = null; E.req = null; E.variant = null;
+    E.goalsList = []; E.faults = []; E.track = null; E.req = null; E.variant = null; E.spec = null; sc.form = null;
     const STAGE = {
-      design: () => { const r = R(); return r < 0.4 ? buildDesign(sc, R) : r < 0.55 ? buildFloors(sc, R) : r < 0.7 ? buildLL(sc, R, 'design') : r < 0.85 ? buildDesign(sc, R, 'custnet') : buildCloud(sc, R, 'design'); },
+      design: () => { const r = R(); return E.forceSpec ? buildSpec(sc, R) : r < 0.32 ? buildDesign(sc, R) : r < 0.45 ? buildFloors(sc, R) : r < 0.58 ? buildLL(sc, R, 'design') : r < 0.71 ? buildDesign(sc, R, 'custnet') : r < 0.84 ? buildCloud(sc, R, 'design') : buildSpec(sc, R); },
       config: () => buildConfig(sc, R),
       replace: () => buildReplace(sc, R),
       trouble: () => { const r = R(); return E.forceLL ? buildLL(sc, R, 'trouble') : r < 0.4 || E.force ? buildTrouble(sc, R) : r < 0.6 ? buildCust(sc, R, 'route') : r < 0.8 ? buildCloud(sc, R, 'trouble') : buildLL(sc, R, 'trouble'); },
     };
     STAGE[E.type]();
-    fillInv();
+    if (E.variant !== 'spec') fillInv();
     NL.unlimited = true;
     if (E.type === 'config' || (E.type === 'replace' && E.variant !== 'cloud') || (E.type === 'trouble' && E.variant === 'route')) sc.conditions.unshift(`場所の見出しの「方角・距離」は、${RACK_N()}から見た方角と、ケーブルを引く長さです（図は縮尺どおりではありません）。`);
     sc.conditions = (sc.conditions || []).concat([`問題番号 #${E.seed}（${TYPES[E.type]}）。「この問題を最初から」で同じ問題をやり直せます。`]);

@@ -84,12 +84,15 @@
   const PCAT = { poe_switch: ['PoE スイッチ', 'poesw'], injector: ['PoE インジェクタ', 'injector'], encoder: ['エンコーダ', 'encoder'], coax_lan: ['同軸 LAN 変換', 'mc'], media_converter: ['メディアコンバータ', 'mc'], other: ['その他', 'server'] };
   // PoE の Class ごとの受電側（PD）で使える電力の上限（IEEE 802.3af/at/bt。SPEC §4.6）
   const PDW = { 0: 12.95, 1: 3.84, 2: 6.49, 3: 12.95, 4: 25.5, 5: 40, 6: 51, 7: 62, 8: 71.3 };
-  function loadCatalog() {
-    if (window.NLCATALOG || document.getElementById('catJs')) return;
+  const catWait = [];
+  function loadCatalog(cb) {
+    if (window.NLCATALOG) { if (cb) cb(); return; }
+    if (cb) catWait.push(cb);
+    if (document.getElementById('catJs')) return;
     const sc = document.createElement('script');
     const v = (/[?&]v=([\d.]+)/.exec((document.querySelector('script[src*="shell.js"]') || {}).src || '') || [])[1] || '';
     sc.id = 'catJs'; sc.src = 'catalog/catalog_data.js' + (v ? '?v=' + v : '');
-    sc.onload = () => { if (fpKind === 'catalog') renderCatalog(); };
+    sc.onload = () => { if (fpKind === 'catalog') renderCatalog(); catWait.splice(0).forEach((f) => { try { f(); } catch (e) { /* 呼び出し側の失敗は無視 */ } }); };
     sc.onerror = () => { const b = document.querySelector('#catList'); if (b) b.innerHTML = '<p class="note">データを読み込めませんでした。通信状態を確かめて、開き直してください。</p>'; };
     document.head.appendChild(sc);
   }
@@ -233,7 +236,7 @@
       const r = CAT.sort !== 'model' && reqDef(CAT.sort); const sv = r ? r.get(x) : undefined;
       const q = encodeURIComponent((x.model.startsWith(x.maker) ? '' : x.maker + ' ') + x.model + ' 仕様');
       const k = ckey(x);
-      return `<div class="catrow"><div class="catic">${window.NLART ? NLART.icon(ic, 40) : ''}</div><div class="catb"><a class="catname" href="https://www.google.com/search?q=${q}" target="_blank" rel="noopener" title="ウェブで検索">${esc(x.model)} <span>🔍</span></a> <small class="dimt">${esc(x.maker)}</small>${r ? ` <small class="catsv">${esc(r.t)}：${sv === undefined ? '-' : sv}</small>` : ''}<div class="catchips">${chips.filter(Boolean).map((c) => `<span>${esc(c)}</span>`).join('')}</div>${catDetail(x, CAT.openKey === k)}</div><label class="catck" title="比較に入れる"><input type="checkbox" data-cmp="${esc(k)}" ${CAT.cmp.includes(k) ? 'checked' : ''}>比較</label>${CAT.pick && CAT.tab === 'cam' ? `<label class="catck catpk" title="ツールに入れるカメラとして選ぶ"><input type="checkbox" data-pick="${esc(k)}" ${CAT.pickSel.includes(k) ? 'checked' : ''}>選ぶ</label>` : ''}</div>`;
+      return `<div class="catrow">${CAT.pick && CAT.tab === 'cam' ? `<label class="catck catpk" title="ツールに入れるカメラとして選ぶ"><input type="checkbox" data-pick="${esc(k)}" ${CAT.pickSel.includes(k) ? 'checked' : ''}>選ぶ</label>` : ''}<div class="catic">${window.NLART ? NLART.icon(ic, 40) : ''}</div><div class="catb"><a class="catname" href="https://www.google.com/search?q=${q}" target="_blank" rel="noopener" title="ウェブで検索">${esc(x.model)} <span>🔍</span></a> <small class="dimt">${esc(x.maker)}</small>${r ? ` <small class="catsv">${esc(r.t)}：${sv === undefined ? '-' : sv}</small>` : ''}<div class="catchips">${chips.filter(Boolean).map((c) => `<span>${esc(c)}</span>`).join('')}</div>${catDetail(x, CAT.openKey === k)}</div><label class="catck" title="比較に入れる"><input type="checkbox" data-cmp="${esc(k)}" ${CAT.cmp.includes(k) ? 'checked' : ''}>比較</label></div>`;
     }).join('');
   }
   // 絞り込み・並べ替え（一階層奥のドロップダウン）
@@ -261,7 +264,7 @@
     const kinds = [['cam', '📷 カメラ'], ['rec', '💽 録画機'], ['per', '🔌 周辺機器']].filter(([k]) => catAll(k).some((x) => CAT.mk === 'all' || x.maker === CAT.mk));
     if (C && !kinds.some(([k]) => k === CAT.tab)) CAT.tab = kinds.length ? kinds[0][0] : 'cam';
     const tb = (k, v, t, on) => `<button data-mn="cat:${k}:${v}" class="${on ? 'on' : ''}" role="tab" aria-selected="${on}" ${CAT.pick && k === 'tab' && v !== 'cam' ? 'disabled title="カメラを選んでいるあいだは開けません"' : ''}>${esc(t)}</button>`;
-    return `${CAT.pick ? '<p class="note pkn">🎯 ツールに入れるカメラを選んでいます。右端の「選ぶ」にチェックを入れて、下の「決定」を押してください（複数選ぶと、その数だけグループを作ります）。「比較」で比べることもできます。</p>' : ''}<p class="note">メーカーの公開資料から、主な仕様（数値）だけをまとめた参考の表です。特殊な用途の機種は載せていません。値は確認日の時点のもので、最新の情報は各社の公式サイトで確かめてください。機器の絵は種類の大まかな分類です。「-」は資料に書かれていない項目、「⚠ 要確認」は資料から確かめきれなかった項目です。</p>
+    return `${CAT.pick ? '<p class="note pkn">🎯 ツールに入れるカメラを選んでいます。左端の「選ぶ」にチェックを入れて、下の「決定」を押してください（複数選ぶと、その数だけグループを作ります）。「比較」で比べることもできます。</p>' : ''}<p class="note">メーカーの公開資料から、主な仕様（数値）だけをまとめた参考の表です。特殊な用途の機種は載せていません。値は確認日の時点のもので、最新の情報は各社の公式サイトで確かめてください。機器の絵は種類の大まかな分類です。「-」は資料に書かれていない項目、「⚠ 要確認」は資料から確かめきれなかった項目です。</p>
       <div class="cattabs mk" role="tablist">${tb('mk', 'all', 'すべての会社', CAT.mk === 'all')}${makers.map((m) => tb('mk', m, m, CAT.mk === m)).join('')}</div>
       <div class="cattabs kd" role="tablist">${kinds.map(([k, t]) => tb('tab', k, t, CAT.tab === k)).join('')}</div>
       ${C ? catPanel() : ''}
@@ -502,7 +505,17 @@
   // ---------- 入力欄の消去ボタン（SPEC §2：文字列をワンボタンで消す） ----------
   // 文字入力欄に ✕ を付ける。名前欄（.nmi）と短い数値欄（.pair）は除く
   const XSEL = 'input:not([type]),input[type=text],input[type=search],input[type=number],input[type=tel]';
+  // v7.12：数値の欄は ✕ ではなく −／＋ ボタン（✕ がブラウザの ▲▼ に重なって 1 より大きくできなかったため）
+  function addStep(inp) {
+    if (inp.dataset.xc) return;
+    inp.dataset.xc = '1';
+    const w = document.createElement('span'); w.className = 'xnum';
+    inp.parentNode.insertBefore(w, inp);
+    const mk = (d, t) => { const b = document.createElement('button'); b.type = 'button'; b.className = 'xstep'; b.tabIndex = -1; b.dataset.d = d; b.textContent = t; b.setAttribute('aria-label', d > 0 ? '1 つ増やす' : '1 つ減らす'); return b; };
+    w.appendChild(mk(-1, '−')); w.appendChild(inp); w.appendChild(mk(1, '＋'));
+  }
   function addClear(inp) {
+    if (inp.type === 'number') { addStep(inp); return; }
     if (inp.dataset.xc || inp.closest('.pair, .xin') || inp.classList.contains('nmi') || inp.readOnly) return;
     inp.dataset.xc = '1';
     if (!inp.getAttribute('placeholder')) inp.setAttribute('placeholder', ' ');
@@ -516,7 +529,20 @@
   scanClear(document.body);
   new MutationObserver((ms) => ms.forEach((m) => m.addedNodes.forEach((n) => { if (n.nodeType === 1) scanClear(n); }))).observe(document.body, { childList: true, subtree: true });
   // 押しても入力欄のフォーカスが外れないようにする
-  document.addEventListener('mousedown', (e) => { if (e.target.closest('.xclr')) e.preventDefault(); }, true);
+  document.addEventListener('mousedown', (e) => { if (e.target.closest('.xclr, .xstep')) e.preventDefault(); }, true);
+  document.addEventListener('click', (e) => {
+    const b = e.target.closest('.xstep'); if (!b) return;
+    e.preventDefault(); e.stopPropagation();
+    const inp = b.parentNode.querySelector('input'); if (!inp || inp.disabled) return;
+    const st = parseFloat(inp.step) > 0 ? parseFloat(inp.step) : 1;
+    const mn = inp.min !== '' ? parseFloat(inp.min) : -Infinity, mx = inp.max !== '' ? parseFloat(inp.max) : Infinity;
+    const lo = mn === -Infinity ? 0 : mn;
+    let v = inp.value === '' || isNaN(parseFloat(inp.value)) ? (+b.dataset.d > 0 ? Math.max(lo, st) : lo) : Math.round((parseFloat(inp.value) + st * +b.dataset.d) * 1000) / 1000;
+    v = Math.min(mx, Math.max(mn, v));
+    inp.value = String(v);
+    inp.dispatchEvent(new Event('input', { bubbles: true }));
+    inp.dispatchEvent(new Event('change', { bubbles: true }));
+  }, true);
   document.addEventListener('click', (e) => {
     const b = e.target.closest('.xclr'); if (!b) return;
     e.preventDefault(); e.stopPropagation();
