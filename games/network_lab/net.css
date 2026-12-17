@@ -762,12 +762,23 @@ button.big { width: 100%; padding: 14px; font-size: 15px; border-radius: 14px; t
 .cmptbl thead th button { min-height: 0; padding: 0 6px; margin-left: 4px; font-size: 11px; }
 .cmptbl tr.grp td { background: #fbfcfe; font-weight: 700; color: #34495e; }
 .cmptbl tr.diff td:not(:first-child) { background: #fff8e1; }
-.tgrp > summary { cursor: pointer; display: flex; align-items: center; gap: 6px; list-style: none; }
+.tgrp > summary { cursor: pointer; display: flex; align-items: center; gap: 6px; list-style: none; color: #34495e; font-weight: normal; }
 .tgrp > summary::-webkit-details-marker { display: none; }
 .tgrp > summary::before { content: '▸'; color: var(--pri); }
 .tgrp[open] > summary::before { content: '▾'; }
-.tgrp > summary .tsum { flex: 1; min-width: 0; font-size: 13px; }
-.tgrp > summary .tsum b { margin-right: 6px; }
+.tgrp > summary .tgsum { flex: 1; min-width: 0; font-size: 13px; line-height: 1.5; }
+.tgrp > summary .tgsum b { margin-right: 6px; color: #1f2a37; }
 .tstale { color: #b06000; font-size: 13px; }
 .tmatch li { margin: 4px 0; }
 .tmatch li button { min-height: 0; padding: 2px 8px; font-size: 12px; margin-left: 6px; }
+/* v7.11：ツールのグループはアンダーラインで区切る・カタログから選択 */
+.tool .tgrp { border: 0; border-radius: 0; background: transparent; padding: 4px 0 8px; margin: 2px 0; }
+.tool .tgrp > summary { border-bottom: 2px solid var(--pri); padding: 6px 0; }
+.tool .tgrp:not([open]) > summary { border-bottom-color: var(--line); }
+.tpick { min-height: 0; padding: 3px 8px; font-size: 12px; white-space: nowrap; color: var(--pri); border-color: var(--pri); background: #fff; }
+.catpk { color: #c2185b; font-weight: 600; }
+.catpk input { accent-color: #c2185b; }
+.catck input { accent-color: var(--pri); }
+.cmppk { display: block; font-weight: 600; color: #c2185b; margin-top: 4px; }
+.pkn { border-left: 4px solid #c2185b; background: #fce4ec; padding: 8px 10px; color: #1f2a37; }
+.cattabs button:disabled { opacity: 0.35; cursor: not-allowed; }

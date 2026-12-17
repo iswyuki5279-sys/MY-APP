@@ -12,7 +12,7 @@
   const BRT = { src: '', table: {} };
   const brHint = (g) => { const t = BRT.table[g.codec]; const r = t && t[g.res]; const v = r && r[g.fps]; return v ? v / 1000 : null; };
 
-  const newGroup = (o) => Object.assign({ name: '', n: 4, res: '1920x1080', mp: '', open: true, fps: 15, codec: 'H.265', br: '', mode: 'cont', cont: 24, ev: 0, rate: 10 }, o || {});
+  const newGroup = (o) => Object.assign({ name: '', n: '', res: '1920x1080', mp: '', open: true, fps: 15, codec: 'H.265', br: '', mode: 'cont', cont: 24, ev: 0, rate: 10 }, o || {});
   const T = (window.NLTOOL_STATE = { groups: [newGroup({ name: 'カメラ' })], days: 30, margin: 20, raid: 'none', hdd: 8, from: '', R: null, dirty: false });
   const MODES = { cont: 'ベタ録り（24 時間ずっと）', time: '時間指定（決めた時間だけ録画）', ev: 'モーション検知・イベント（動きがあったときだけ）', mix: '組み合わせ（時間指定＋それ以外はイベント）' };
 
@@ -50,7 +50,7 @@
     const r = recSec(g);
     const br = g.br !== '' ? g.br : h;
     return `<details class="tgrp" data-g="${i}" ${g.open ? 'open' : ''}>
-      <summary><span class="tsum"><b>${esc(g.name || 'カメラ ' + (i + 1))}</b>${esc(g.n)} 台・${esc(resTxt(g))}・${esc(g.fps)} fps・${br != null && br !== '' ? esc(br) + ' Mbps' : '<span class="catw">ビットレート未入力</span>'}・${MODE_S[g.mode]}</span><button data-del="${i}" ${T.groups.length > 1 ? '' : 'disabled'} title="このグループを消す">✕</button></summary>
+      <summary><span class="tgsum"><b>${esc(g.name || 'カメラ ' + (i + 1))}</b>${g.n === '' ? '<span class="catw">台数未入力</span>' : esc(g.n) + ' 台'}・${esc(resTxt(g))}・${esc(g.fps)} fps・${br != null && br !== '' ? esc(br) + ' Mbps' : '<span class="catw">ビットレート未入力</span>'}・${MODE_S[g.mode]}</span><button class="tpick" data-pick="${i}" title="カタログからカメラを選んで入れる">＞カタログから選択</button><button data-del="${i}" ${T.groups.length > 1 ? '' : 'disabled'} title="このグループを消す">✕</button></summary>
       <label class="one">グループの名前<input data-k="name" value="${esc(g.name)}" placeholder="例：出入口"></label>
       <div class="tgrid">
         <label>台数<input type="number" min="0" step="1" inputmode="numeric" data-k="n" value="${esc(g.n)}"></label>
@@ -131,7 +131,6 @@
         <label>RAID<select data-t="raid">${Object.entries(RAIDN).map(([k, t]) => `<option value="${k}" ${T.raid === k ? 'selected' : ''}>${t}</option>`).join('')}</select></label>
       </div>
       <h3>カメラ（グループごと）</h3>
-      <p class="dimt">設定が同じカメラを 1 つのグループにします。見出しを押すと、たたんだり開いたりできます。</p>
       ${T.groups.map(groupHtml).join('')}
       <div class="btns"><button data-add="1">＋ カメラのグループを足す（設定が違うカメラ）</button></div>
       <details class="texpd" ${T.explainOpen ? 'open' : ''}><summary>計算の考え方（初めての方へ）</summary>${R && R.ok ? explain(R) : '<p>「計算」を押すと、ここに計算の流れが数字つきで出ます。</p>'}</details>
@@ -157,13 +156,36 @@
       }
       const a = e.target.closest('[data-add]'); if (a) { T.groups.forEach((g) => { g.open = false; }); T.groups.push(newGroup({ name: 'カメラ ' + (T.groups.length + 1) })); markDirty(); re(); return; }
       const d = e.target.closest('[data-del]'); if (d) { e.preventDefault(); if (T.groups.length > 1) { T.groups.splice(+d.dataset.del, 1); markDirty(); re(); } return; }
+      const pk = e.target.closest('[data-pick]');
+      if (pk) { e.preventDefault(); if (window.NLL && NLL.catalogPick) NLL.catalogPick(+pk.dataset.pick); return; }
       const one = e.target.closest('[data-catone]');
-      if (one && window.NLL && NLL.catalogOpen) { const [, mk, md] = T.matchKeys[+one.dataset.catone].split('|'); NLL.catalogOpen({ mk, tab: 'rec', q: md, view: 'list', back: 'tool', openKey: T.matchKeys[+one.dataset.catone], req: {}, fl: {}, ai: [], rt: 'all' }); return; }
-      if (e.target.closest('[data-cmpall]') && window.NLL && NLL.catalogOpen) { NLL.catalogOpen({ cmp: T.matchKeys.slice(), view: 'cmp', back: 'tool' }); }
+      if (one && window.NLL && NLL.catalogOpen) { const [, mk, md] = T.matchKeys[+one.dataset.catone].split('|'); NLL.catalogOpen({ pick: null, mk, tab: 'rec', q: md, view: 'list', back: 'tool', openKey: T.matchKeys[+one.dataset.catone], req: {}, fl: {}, ai: [], rt: 'all' }); return; }
+      if (e.target.closest('[data-cmpall]') && window.NLL && NLL.catalogOpen) { NLL.catalogOpen({ pick: null, cmp: T.matchKeys.slice(), view: 'cmp', back: 'tool' }); }
     };
     root.querySelectorAll('.tgrp').forEach((el) => { el.ontoggle = () => { const g = T.groups[+el.dataset.g]; if (g) g.open = el.open; }; });
     const ex = root.querySelector('.texpd'); if (ex) ex.ontoggle = () => { T.explainOpen = ex.open; };
     if (T.R && !window.NLCATALOG && window.NLL && NLL.loadCatalog) { let n = 0; const w = () => { if (window.NLCATALOG) { if (root.isConnected && root.querySelector('.tool')) re(); } else if (++n < 20) setTimeout(w, 300); }; setTimeout(w, 300); }
   }
-  window.NLTOOL = { render, calc, state: T, newGroup, BRT };
+  // カタログで選んだカメラをグループに入れる（v7.11）。1 台目は選んだグループに、2 台目からは新しいグループを後ろに足す
+  function fromCam(g, x) {
+    const d = x.d || {};
+    g.name = (x.model.startsWith(x.maker) ? '' : x.maker + ' ') + x.model;
+    const r = (d.max_resolution || '').replace(/\s/g, '');
+    if (r && RES.some(([v]) => v === r)) { g.res = r; g.mp = x.mp || ''; } else { g.res = 'mp'; g.mp = x.mp || ''; }
+    const mf = parseFloat(d.max_fps);
+    if (!isNaN(mf)) { const f = FPS.filter((v) => v <= mf); g.fps = f.length ? f[0] : FPS[FPS.length - 1]; }
+    if (d.codec) g.codec = /H\.265/.test(d.codec) ? 'H.265' : 'H.264';
+    g.cam = `${x.maker}|${x.model}`;
+    return g;
+  }
+  function applyPick(gi, items) {
+    if (!items.length) return;
+    const base = T.groups[gi] || (T.groups.push(newGroup()), T.groups[T.groups.length - 1]);
+    fromCam(base, items[0]); base.open = true;
+    const extra = items.slice(1).map((x) => fromCam(newGroup({ open: true }), x));
+    T.groups.splice(gi + 1, 0, ...extra);
+    T.groups.forEach((g, i) => { if (i < gi || i > gi + extra.length) g.open = false; });
+    if (T.R) T.dirty = true;
+  }
+  window.NLTOOL = { render, calc, state: T, newGroup, BRT, applyPick };
 })();

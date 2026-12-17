@@ -78,7 +78,7 @@
   }
   // ---------- 実機の仕様（参考）（v7.5・v7.7 で詳細と録画機・周辺機器・SPEC §4.6）----------
   // メーカーの公開資料から数値の仕様だけを自前の表にしたもの。データ（catalog/catalog_data.js）は開いたときに読み込む
-  const CAT = { mk: 'all', tab: 'cam', shape: 'all', out: 'all', rt: 'all', pc: 'all', q: '', req: {}, fl: {}, ai: [], unk: false, sort: 'model', dir: 1, open: false, cmp: [], view: 'list', back: null, openKey: null };
+  const CAT = { mk: 'all', tab: 'cam', shape: 'all', out: 'all', rt: 'all', pc: 'all', q: '', req: {}, fl: {}, ai: [], unk: false, sort: 'model', dir: 1, open: false, cmp: [], view: 'list', back: null, openKey: null, pick: null, pickSel: [] };
   const SHAPE = { box: ['ボックス', 'camera'], bullet: ['バレット', 'bullet'], dome: ['ドーム', 'dome'], pano: ['全方位・マルチセンサー', 'fisheye'], ptz: ['PTZ', 'ptz'] };
   const RTYPE = { nvr: ['NVR（IP カメラ用）', 'nvr'], dvr: ['DVR（アナログ用）', 'dvr'], hybrid: ['ハイブリッド（両方）', 'dvr'] };
   const PCAT = { poe_switch: ['PoE スイッチ', 'poesw'], injector: ['PoE インジェクタ', 'injector'], encoder: ['エンコーダ', 'encoder'], coax_lan: ['同軸 LAN 変換', 'mc'], media_converter: ['メディアコンバータ', 'mc'], other: ['その他', 'server'] };
@@ -233,7 +233,7 @@
       const r = CAT.sort !== 'model' && reqDef(CAT.sort); const sv = r ? r.get(x) : undefined;
       const q = encodeURIComponent((x.model.startsWith(x.maker) ? '' : x.maker + ' ') + x.model + ' 仕様');
       const k = ckey(x);
-      return `<div class="catrow"><div class="catic">${window.NLART ? NLART.icon(ic, 40) : ''}</div><div class="catb"><a class="catname" href="https://www.google.com/search?q=${q}" target="_blank" rel="noopener" title="ウェブで検索">${esc(x.model)} <span>🔍</span></a> <small class="dimt">${esc(x.maker)}</small>${r ? ` <small class="catsv">${esc(r.t)}：${sv === undefined ? '-' : sv}</small>` : ''}<div class="catchips">${chips.filter(Boolean).map((c) => `<span>${esc(c)}</span>`).join('')}</div>${catDetail(x, CAT.openKey === k)}</div><label class="catck" title="比較に入れる"><input type="checkbox" data-cmp="${esc(k)}" ${CAT.cmp.includes(k) ? 'checked' : ''}>比較</label></div>`;
+      return `<div class="catrow"><div class="catic">${window.NLART ? NLART.icon(ic, 40) : ''}</div><div class="catb"><a class="catname" href="https://www.google.com/search?q=${q}" target="_blank" rel="noopener" title="ウェブで検索">${esc(x.model)} <span>🔍</span></a> <small class="dimt">${esc(x.maker)}</small>${r ? ` <small class="catsv">${esc(r.t)}：${sv === undefined ? '-' : sv}</small>` : ''}<div class="catchips">${chips.filter(Boolean).map((c) => `<span>${esc(c)}</span>`).join('')}</div>${catDetail(x, CAT.openKey === k)}</div><label class="catck" title="比較に入れる"><input type="checkbox" data-cmp="${esc(k)}" ${CAT.cmp.includes(k) ? 'checked' : ''}>比較</label>${CAT.pick && CAT.tab === 'cam' ? `<label class="catck catpk" title="ツールに入れるカメラとして選ぶ"><input type="checkbox" data-pick="${esc(k)}" ${CAT.pickSel.includes(k) ? 'checked' : ''}>選ぶ</label>` : ''}</div>`;
     }).join('');
   }
   // 絞り込み・並べ替え（一階層奥のドロップダウン）
@@ -260,8 +260,8 @@
     const makers = C ? [...new Set([].concat(C.items, C.recorders || [], C.peripherals || []).map((x) => x.maker))] : [];
     const kinds = [['cam', '📷 カメラ'], ['rec', '💽 録画機'], ['per', '🔌 周辺機器']].filter(([k]) => catAll(k).some((x) => CAT.mk === 'all' || x.maker === CAT.mk));
     if (C && !kinds.some(([k]) => k === CAT.tab)) CAT.tab = kinds.length ? kinds[0][0] : 'cam';
-    const tb = (k, v, t, on) => `<button data-mn="cat:${k}:${v}" class="${on ? 'on' : ''}" role="tab" aria-selected="${on}">${esc(t)}</button>`;
-    return `<p class="note">メーカーの公開資料から、主な仕様（数値）だけをまとめた参考の表です。特殊な用途の機種は載せていません。値は確認日の時点のもので、最新の情報は各社の公式サイトで確かめてください。機器の絵は種類の大まかな分類です。「-」は資料に書かれていない項目、「⚠ 要確認」は資料から確かめきれなかった項目です。</p>
+    const tb = (k, v, t, on) => `<button data-mn="cat:${k}:${v}" class="${on ? 'on' : ''}" role="tab" aria-selected="${on}" ${CAT.pick && k === 'tab' && v !== 'cam' ? 'disabled title="カメラを選んでいるあいだは開けません"' : ''}>${esc(t)}</button>`;
+    return `${CAT.pick ? '<p class="note pkn">🎯 ツールに入れるカメラを選んでいます。右端の「選ぶ」にチェックを入れて、下の「決定」を押してください（複数選ぶと、その数だけグループを作ります）。「比較」で比べることもできます。</p>' : ''}<p class="note">メーカーの公開資料から、主な仕様（数値）だけをまとめた参考の表です。特殊な用途の機種は載せていません。値は確認日の時点のもので、最新の情報は各社の公式サイトで確かめてください。機器の絵は種類の大まかな分類です。「-」は資料に書かれていない項目、「⚠ 要確認」は資料から確かめきれなかった項目です。</p>
       <div class="cattabs mk" role="tablist">${tb('mk', 'all', 'すべての会社', CAT.mk === 'all')}${makers.map((m) => tb('mk', m, m, CAT.mk === m)).join('')}</div>
       <div class="cattabs kd" role="tablist">${kinds.map(([k, t]) => tb('tab', k, t, CAT.tab === k)).join('')}</div>
       ${C ? catPanel() : ''}
@@ -293,7 +293,7 @@
         const diff = new Set(vals).size > 1;
         return `<tr class="${diff ? 'diff' : ''}"><td>${esc(lab)}</td>${vals.map((v) => `<td>${esc(v)}</td>`).join('')}</tr>`;
       }).join('')).join('');
-      return `<h3>${TN[t]}（${xs.length}）</h3><div class="cmpwrap"><table class="cmptbl"><thead><tr><th>項目</th>${xs.map((x) => `<th>${esc(x.maker)}<br><b>${esc(x.model)}</b><button data-cmpx="${esc(ckey(x, t))}" title="比較から外す">✕</button></th>`).join('')}</tr></thead><tbody>${body}</tbody></table></div>`;
+      return `<h3>${TN[t]}（${xs.length}）</h3><div class="cmpwrap"><table class="cmptbl"><thead><tr><th>項目</th>${xs.map((x) => `<th>${esc(x.maker)}<br><b>${esc(x.model)}</b><button data-cmpx="${esc(ckey(x, t))}" title="比較から外す">✕</button>${CAT.pick && t === 'cam' ? `<label class="cmppk"><input type="checkbox" data-pick="${esc(ckey(x, t))}" ${CAT.pickSel.includes(ckey(x, t)) ? 'checked' : ''}> 選ぶ</label>` : ''}</th>`).join('')}</tr></thead><tbody>${body}</tbody></table></div>`;
     }).join('');
     CAT.tab = savedTab;
     return `<div class="btns"><button data-mn="cat:view:list">← 一覧へ戻る</button><button data-mn="cat:cmpclear:1">選択をすべて外す</button></div>
@@ -302,18 +302,21 @@
   function renderCatalog(el) {
     el = el || fpBody;
     const C = window.NLCATALOG;
-    el.innerHTML = `<div class="lwrap catwrap">${CAT.view === 'cmp' && C ? compareView() : catalogBody()}</div>`;
+    el.innerHTML = `<div class="lwrap catwrap">${CAT.view === 'cmp' && C ? compareView() : catalogBody()}</div>${CAT.pick ? `<button class="tcalc" data-pickok="1" ${CAT.pickSel.length ? '' : 'disabled'}>決定（${CAT.pickSel.length}）</button>` : ''}`;
     fpTitleSet(CAT.view === 'cmp' ? 'カタログ：比較' : 'カタログ（参考）');
     updCmpBtn();
   }
   function updCmpBtn() {
     if (fpKind !== 'catalog') return;
     const n = CAT.cmp.length;
-    fpAct.innerHTML = `${CAT.back === 'tool' ? '<button data-fpback="tool">← ツール</button>' : ''}${CAT.view === 'cmp' ? '' : `<button class="cmpb" data-mn="cat:view:cmp" ${n >= 2 ? '' : 'disabled'} title="チェックした機種を並べて比べる（2 つ以上）">比較（${n}）</button>`}`;
+    fpAct.innerHTML = `${CAT.back === 'tool' ? `<button data-fpback="tool">${CAT.pick ? '← やめてツールへ' : '← ツール'}</button>` : ''}${CAT.view === 'cmp' ? '' : `<button class="cmpb" data-mn="cat:view:cmp" ${n >= 2 ? '' : 'disabled'} title="チェックした機種を並べて比べる（2 つ以上）">比較（${n}）</button>`}`;
   }
   NLL.renderCatalog = renderCatalog;
   NLL.loadCatalog = loadCatalog;
   NLL.catalogOpen = (o) => { Object.assign(CAT, o || {}); openFloat('catalog'); };
+  // ツールのカメラのグループから「カタログから選択」（v7.11）：カメラだけ、「選ぶ」のチェックと「決定」
+  NLL.catalogPick = (gi) => { Object.assign(CAT, { pick: { g: gi }, pickSel: [], tab: 'cam', view: 'list', back: 'tool', openKey: null }); openFloat('catalog'); fpBody.scrollTop = 0; };
+  const updPick = () => { const b = fpBody.querySelector('[data-pickok]'); if (b) { b.textContent = `決定（${CAT.pickSel.length}）`; b.disabled = !CAT.pickSel.length; } fpBody.querySelectorAll('[data-pick]').forEach((el) => { el.checked = CAT.pickSel.includes(el.dataset.pick); }); };
   const relist = () => { const box = document.querySelector('#catList'); if (box) box.innerHTML = catalogList(); };
 
   // ---------- 重ねて開く画面（カタログ・ツール）（v7.10）----------
@@ -334,23 +337,31 @@
     fpTop.hidden = fpBody.scrollTop < 400;
     hlDock();
   }
-  function closeFloat() { if (!fpKind) return; fpKind = null; fpanel.hidden = true; document.body.classList.remove('fpopen'); fpBody.innerHTML = ''; fpBody.onclick = null; fpBody.oninput = null; hlDock(); }
+  function closeFloat() { if (!fpKind) return; CAT.pick = null; CAT.pickSel = []; fpKind = null; fpanel.hidden = true; document.body.classList.remove('fpopen'); fpBody.innerHTML = ''; fpBody.onclick = null; fpBody.oninput = null; hlDock(); }
   NLL.openFloat = openFloat; NLL.closeFloat = closeFloat; NLL.floatKind = () => fpKind; NLL.hlDock = hlDock;
   $('#fpClose').addEventListener('click', closeFloat);
   fpTop.addEventListener('click', () => { fpBody.scrollTo({ top: 0, behavior: 'smooth' }); });
   fpBody.addEventListener('scroll', () => { fpTop.hidden = fpBody.scrollTop < 400; }, { passive: true });
-  document.querySelectorAll('#dock [data-fp]').forEach((b) => b.addEventListener('click', () => { if (fpKind === b.dataset.fp) closeFloat(); else { if (b.dataset.fp === 'catalog') CAT.back = null; openFloat(b.dataset.fp); } }));
+  document.querySelectorAll('#dock [data-fp]').forEach((b) => b.addEventListener('click', () => { if (fpKind === b.dataset.fp) closeFloat(); else { if (b.dataset.fp === 'catalog') { CAT.back = null; CAT.pick = null; CAT.pickSel = []; } openFloat(b.dataset.fp); } }));
   fpAct.addEventListener('click', (e) => {
     const b = e.target.closest('button'); if (!b) return;
-    if (b.dataset.fpback === 'tool') { CAT.back = null; openFloat('tool'); return; }
+    if (b.dataset.fpback === 'tool') { CAT.back = null; CAT.pick = null; CAT.pickSel = []; openFloat('tool'); return; }
     if (b.dataset.mn === 'cat:view:cmp') { CAT.view = 'cmp'; renderCatalog(); fpBody.scrollTop = 0; }
   });
   NLL.openTool = (pre) => openFloat('tool', { prefill: pre || null });
 
   fpBody.addEventListener('click', (e) => {
     if (fpKind !== 'catalog') return;
+    if (e.target.closest('[data-pickok]')) {
+      const items = CAT.pickSel.map(findKey).filter((z) => z && z.tab === 'cam').map((z) => z.x);
+      const g = CAT.pick ? CAT.pick.g : 0;
+      Object.assign(CAT, { pick: null, pickSel: [], back: null });
+      if (window.NLTOOL && items.length) NLTOOL.applyPick(g, items);
+      openFloat('tool'); return;
+    }
     const b = e.target.closest('[data-mn^="cat:"]');
     if (b) {
+      if (CAT.pick && b.dataset.mn.startsWith('cat:tab:') && b.dataset.mn !== 'cat:tab:cam') return;
       const [, k, v] = b.dataset.mn.split(':');
       if (k === 'reset') Object.assign(CAT, { shape: 'all', out: 'all', rt: 'all', pc: 'all', q: '', req: {}, fl: {}, ai: [], unk: false, sort: 'model', dir: 1 });
       else if (k === 'tab' || k === 'mk') { CAT[k] = v; Object.assign(CAT, { req: {}, fl: {}, ai: [], sort: 'model', dir: 1, rt: 'all', pc: 'all', openKey: null }); } // 種類が変わると要件の項目も変わる
@@ -367,6 +378,7 @@
   const onCatInput = (e) => {
     if (fpKind !== 'catalog') return;
     const t = e.target;
+    if (t.dataset.pick) { const k = t.dataset.pick; CAT.pickSel = t.checked ? [...new Set(CAT.pickSel.concat(k))] : CAT.pickSel.filter((z) => z !== k); updPick(); return; }
     if (t.dataset.cmp) { const k = t.dataset.cmp; CAT.cmp = t.checked ? [...new Set(CAT.cmp.concat(k))] : CAT.cmp.filter((z) => z !== k); updCmpBtn(); return; }
     if (t.id === 'catQ') CAT.q = t.value;
     else if (t.dataset.rq) { const v = parseFloat(t.value); if (t.value.trim() === '' || isNaN(v)) delete CAT.req[t.dataset.rq]; else CAT.req[t.dataset.rq] = v; }
