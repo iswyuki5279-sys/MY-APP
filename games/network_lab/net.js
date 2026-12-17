@@ -194,6 +194,9 @@
     switch: { label: 'L2スイッチ', cls: 'switch' },
     router: { label: '拠点ルータ', cls: 'router' },
     cloudgw: { label: 'クラウド側GW（ISP網）', cls: 'router' },
+    rack: { label: '19 インチラック', cls: 'passive' },
+    pdu: { label: '電源タップ（PDU）', cls: 'passive' },
+    monitor: { label: 'モニタ', cls: 'passive' },
   });
   NL.SVC_NAMES = {
     icmp: 'Ping応答（ICMP Echo）', 'tcp/22': 'SSH', 'tcp/80': 'HTTP（設定画面）', 'tcp/443': 'HTTPS',
@@ -226,25 +229,30 @@
     fisheye: { type: 'camera', cat: 'dev', label: '全方位（魚眼）ネットワークカメラ', short: '全方位カメラ', art: 'fisheye', power: 'poe', pd: 'af', br: 8, use: '屋内の天井から、部屋全体を 1 台で見渡す', spec: '屋内・天井用・360 度 ／ 録画時の平均ビットレート 8 Mbps（例。高画素のため多い）／ RJ45×1 ／ PoE 受電 IEEE 802.3af' },
     acam: { type: 'acam', cat: 'dev', label: 'アナログカメラ（DC 12 V 別配線・架空）', short: 'アナログ(DC)', art: 'acam', power: 'dc', ports: [{ name: 'VIDEO', kind: 'bnc' }, { name: 'DC IN', kind: 'dc' }], use: '既設の古い方式。映像は同軸、電源は別の DC 電源ケーブル', spec: '映像出力 BNC×1（同軸ケーブル）／ 電源 DC 12 V（DC 電源ユニットから電源ケーブルで別に引く）／ HD-A 方式は架空の規格 ／ ネットワークにはつながらない（IP アドレスがない）' },
     acamp: { type: 'acam', cat: 'dev', label: 'アナログカメラ（同軸給電 PoC・架空）', short: 'アナログ(PoC)', art: 'acam', power: 'poc', ports: [{ name: 'VIDEO', kind: 'bnc' }], use: '既設の古い方式。同軸ケーブル 1 本で映像と電源を送る（PoC）', spec: '映像出力 BNC×1（同軸ケーブル）／ 電源は同軸ケーブルで受け取る（PoC：Power over Coax。同軸 300 m まで・架空）／ PoC で給電できる録画機・変換器につなぐ ／ ネットワークにはつながらない' },
-    psu: { type: 'psu', cat: 'dev', label: 'DC 電源ユニット（12 V・4 回路・架空）', short: 'DC電源', art: 'psu', power: 'ac', ports: [1, 2, 3, 4].map((k) => ({ name: 'DC' + k, kind: 'dc' })), spec: 'AC 電源 → DC 12 V 出力×4 ／ アナログカメラ（別配線）に DC 電源ケーブルで給電する（100 m まで・架空）' },
-    dvr4: { type: 'dvr', cat: 'dev', label: 'DVR-4（アナログ録画機・4ch・2 TB）', short: 'DVR-4', power: 'ac', bnc: 4, poc: true, ch: 4, tb: 2, spec: 'BNC 入力×4（HD-A 方式・架空。同軸給電 PoC 対応）／ RJ45×1（設定・時刻同期用）／ AC 電源 ／ アナログカメラを同軸ケーブルでつないで録画する' },
+    psu: { type: 'psu', cat: 'dev', ru: 1, label: 'DC 電源ユニット（12 V・4 回路・架空）', short: 'DC電源', art: 'psu', power: 'ac', ports: [1, 2, 3, 4].map((k) => ({ name: 'DC' + k, kind: 'dc' })), spec: 'AC 電源 → DC 12 V 出力×4 ／ アナログカメラ（別配線）に DC 電源ケーブルで給電する（100 m まで・架空）' },
+    dvr4: { type: 'dvr', cat: 'dev', hdmi: true, ru: 1, label: 'DVR-4（アナログ録画機・4ch・2 TB）', short: 'DVR-4', power: 'ac', bnc: 4, poc: true, ch: 4, tb: 2, spec: 'BNC 入力×4（HD-A 方式・架空。同軸給電 PoC 対応）／ RJ45×1（設定・時刻同期用）／ HDMI 出力×1（モニタ用）／ AC 電源 ／ アナログカメラを同軸ケーブルでつないで録画する' },
     encoder: { type: 'encoder', cat: 'dev', label: 'ビデオエンコーダ（HD-A → IP・架空。PoC 給電なし）', short: 'エンコーダ', power: 'poe', pd: 'af', bnc: 1, br: 4, spec: 'BNC 入力×1（HD-A 方式・架空。カメラへの同軸給電 PoC はできない）→ RJ45×1 ／ PoE 受電 IEEE 802.3af ／ アナログの映像を IP で配信（RTSP・TCP 554。平均 4 Mbps の例）。録画機からはネットワークカメラと同じに見える' },
     encoderp: { type: 'encoder', cat: 'dev', label: 'ビデオエンコーダ PoC 給電対応（HD-A → IP・架空）', short: 'エンコーダ(PoC)', art: 'encoder', power: 'poe', pd: 'at', bnc: 1, poc: true, br: 4, spec: 'BNC 入力×1（HD-A 方式・架空。同軸でカメラへ給電できる PoC 対応）→ RJ45×1 ／ PoE 受電 IEEE 802.3at（PoE+。カメラへ送る電力の分）／ アナログの映像を IP で配信（RTSP・TCP 554。平均 4 Mbps の例）' },
     controller: { type: 'controller', cat: 'dev', label: '制御コントローラ', short: 'コントローラ', power: 'ac', spec: 'RJ45×1 ／ AC 電源' },
-    nvr4: { type: 'nvr', cat: 'dev', label: 'ネットワーク録画機 NVR-4（4ch・2 TB）', short: 'NVR-4', power: 'ac', ch: 4, tb: 2, price: 1, spec: 'RJ45×1 ／ AC 電源 ／ 録画できるカメラ 4 台まで ／ HDD 2 TB ／ カメラの映像を RTSP（TCP 554）で受け取る' },
-    nvr8: { type: 'nvr', cat: 'dev', label: 'ネットワーク録画機 NVR-8（8ch・4 TB）', short: 'NVR-8', power: 'ac', ch: 8, tb: 4, price: 2, spec: 'RJ45×1 ／ AC 電源 ／ 録画できるカメラ 8 台まで ／ HDD 4 TB ／ カメラの映像を RTSP（TCP 554）で受け取る' },
-    nvr8l: { type: 'nvr', cat: 'dev', label: 'ネットワーク録画機 NVR-8L（8ch・8 TB）', short: 'NVR-8L', power: 'ac', ch: 8, tb: 8, price: 3, spec: 'RJ45×1 ／ AC 電源 ／ 録画できるカメラ 8 台まで ／ HDD 8 TB ／ カメラの映像を RTSP（TCP 554）で受け取る' },
-    nvr16: { type: 'nvr', cat: 'dev', label: 'ネットワーク録画機 NVR-16（16ch・12 TB）', short: 'NVR-16', power: 'ac', ch: 16, tb: 12, price: 4, spec: 'RJ45×1 ／ AC 電源 ／ 録画できるカメラ 16 台まで ／ HDD 12 TB ／ カメラの映像を RTSP（TCP 554）で受け取る' },
-    sntp: { type: 'sntp', cat: 'dev', label: 'SNTPサーバ（GPS受信機付き）', short: 'SNTPサーバ', power: 'ac', spec: 'RJ45×1 ／ AC 電源 ／ GPS から時刻を得る Stratum 1' },
-    dns: { type: 'dns', cat: 'dev', label: 'DNSサーバ（社内・名前解決）', short: 'DNSサーバ', art: 'server', power: 'ac', spec: 'RJ45×1 ／ AC 電源 ／ 名前と IP アドレスの対応表（A レコード）を持ち、UDP 53 で問い合わせに答える（RFC 1034・1035）' },
-    switch: { type: 'switch', cat: 'dev', label: 'L2スイッチ（PoE非対応）', short: 'L2スイッチ', power: 'ac', ports: [1, 2, 3, 4, 5, 6, 7, 8].map((i) => RJ('P' + i)), spec: 'RJ45×8 ／ PoE 給電なし ／ AC 電源' },
-    coresw: { type: 'switch', cat: 'dev', label: 'コアスイッチ（L2・SFP×4）', short: 'コアスイッチ', power: 'ac', ports: [1, 2, 3, 4, 5, 6, 7, 8].map((i) => RJ('P' + i)).concat([SF('S1'), SF('S2'), SF('S3'), SF('S4')]), spec: 'RJ45×8 ＋ SFP スロット×4 ／ PoE 給電なし ／ AC 電源。各階のスイッチをまとめる幹線用' },
-    segsw: { type: 'switch', cat: 'dev', label: 'セグメント切替スイッチ（PoE・8 ポート）', short: 'セグメント切替SW', power: 'ac', seg: true, ports: [1, 2, 3, 4, 5, 6, 7, 8].map((i) => RJ('P' + i, 'at')), spec: 'RJ45×8（PoE+ IEEE 802.3at 給電）／ ポートごとにセグメント A・B・C を選ぶ（違うセグメントのポートどうしは通信できない。ポートベース VLAN と同じ考え方）／ AC 電源' },
-    poesw: { type: 'switch', cat: 'dev', label: 'PoE対応L2スイッチ', short: 'PoEスイッチ', power: 'ac', ports: [1, 2, 3, 4, 5, 6, 7, 8].map((i) => RJ('P' + i, 'at')).concat([SF('S1'), SF('S2')]), spec: 'RJ45×8（PoE+ IEEE 802.3at 給電）＋ SFP スロット×2 ／ AC 電源' },
+    nvr4: { type: 'nvr', cat: 'dev', hdmi: true, ru: 1, label: 'ネットワーク録画機 NVR-4（4ch・2 TB）', short: 'NVR-4', power: 'ac', ch: 4, tb: 2, price: 1, spec: 'RJ45×1 ／ HDMI 出力×1（モニタ用）／ AC 電源 ／ 録画できるカメラ 4 台まで ／ HDD 2 TB ／ カメラの映像を RTSP（TCP 554）で受け取る' },
+    nvr8: { type: 'nvr', cat: 'dev', hdmi: true, ru: 1, label: 'ネットワーク録画機 NVR-8（8ch・4 TB）', short: 'NVR-8', power: 'ac', ch: 8, tb: 4, price: 2, spec: 'RJ45×1 ／ HDMI 出力×1（モニタ用）／ AC 電源 ／ 録画できるカメラ 8 台まで ／ HDD 4 TB ／ カメラの映像を RTSP（TCP 554）で受け取る' },
+    nvr8l: { type: 'nvr', cat: 'dev', hdmi: true, ru: 1, label: 'ネットワーク録画機 NVR-8L（8ch・8 TB）', short: 'NVR-8L', power: 'ac', ch: 8, tb: 8, price: 3, spec: 'RJ45×1 ／ HDMI 出力×1（モニタ用）／ AC 電源 ／ 録画できるカメラ 8 台まで ／ HDD 8 TB ／ カメラの映像を RTSP（TCP 554）で受け取る' },
+    nvr16: { type: 'nvr', cat: 'dev', hdmi: true, ru: 2, label: 'ネットワーク録画機 NVR-16（16ch・12 TB）', short: 'NVR-16', power: 'ac', ch: 16, tb: 12, price: 4, spec: 'RJ45×1 ／ HDMI 出力×1（モニタ用）／ AC 電源 ／ 録画できるカメラ 16 台まで ／ HDD 12 TB ／ カメラの映像を RTSP（TCP 554）で受け取る' },
+    sntp: { type: 'sntp', cat: 'dev', ru: 1, label: 'SNTPサーバ（GPS受信機付き）', short: 'SNTPサーバ', power: 'ac', spec: 'RJ45×1 ／ AC 電源 ／ GPS から時刻を得る Stratum 1' },
+    dns: { type: 'dns', cat: 'dev', ru: 1, label: 'DNSサーバ（社内・名前解決）', short: 'DNSサーバ', art: 'server', power: 'ac', spec: 'RJ45×1 ／ AC 電源 ／ 名前と IP アドレスの対応表（A レコード）を持ち、UDP 53 で問い合わせに答える（RFC 1034・1035）' },
+    switch: { type: 'switch', cat: 'dev', ru: 1, label: 'L2スイッチ（PoE非対応）', short: 'L2スイッチ', power: 'ac', ports: [1, 2, 3, 4, 5, 6, 7, 8].map((i) => RJ('P' + i)), spec: 'RJ45×8 ／ PoE 給電なし ／ AC 電源' },
+    coresw: { type: 'switch', cat: 'dev', ru: 1, label: 'コアスイッチ（L2・SFP×4）', short: 'コアスイッチ', power: 'ac', ports: [1, 2, 3, 4, 5, 6, 7, 8].map((i) => RJ('P' + i)).concat([SF('S1'), SF('S2'), SF('S3'), SF('S4')]), spec: 'RJ45×8 ＋ SFP スロット×4 ／ PoE 給電なし ／ AC 電源。各階のスイッチをまとめる幹線用' },
+    segsw: { type: 'switch', cat: 'dev', ru: 1, label: 'セグメント切替スイッチ（PoE・8 ポート）', short: 'セグメント切替SW', power: 'ac', seg: true, ports: [1, 2, 3, 4, 5, 6, 7, 8].map((i) => RJ('P' + i, 'at')), spec: 'RJ45×8（PoE+ IEEE 802.3at 給電）／ ポートごとにセグメント A・B・C を選ぶ（違うセグメントのポートどうしは通信できない。ポートベース VLAN と同じ考え方）／ AC 電源' },
+    poesw: { type: 'switch', cat: 'dev', ru: 1, label: 'PoE対応L2スイッチ', short: 'PoEスイッチ', power: 'ac', ports: [1, 2, 3, 4, 5, 6, 7, 8].map((i) => RJ('P' + i, 'at')).concat([SF('S1'), SF('S2')]), spec: 'RJ45×8（PoE+ IEEE 802.3at 給電）＋ SFP スロット×2 ／ AC 電源' },
     injector: { type: 'injector', cat: 'dev', label: 'PoEインジェクタ', short: 'インジェクタ', power: 'ac', ports: [RJ('IN'), RJ('OUT', 'af')], spec: 'IN（データのみ）→ OUT（データ＋PoE 給電 IEEE 802.3af）／ AC 電源。フレームはそのまま中継する' },
     mc: { type: 'mc', cat: 'dev', label: 'PoE対応メディアコンバータ', short: 'メディアコンバータ', power: 'ac', ports: [SF('SFP'), RJ('LAN', 'at')], spec: 'SFP スロット×1 ⇔ RJ45×1（PoE+ IEEE 802.3at 給電）／ AC 電源。光と LAN の信号を変換して中継する' },
-    router: { type: 'router', cat: 'dev', label: '拠点ルータ', short: 'ルータ', power: 'ac', spec: 'LAN（RJ45）／ WAN（RJ45）／ AC 電源' },
+    router: { type: 'router', cat: 'dev', ru: 1, label: '拠点ルータ', short: 'ルータ', power: 'ac', spec: 'LAN（RJ45）／ WAN（RJ45）／ AC 電源' },
     onu: { type: 'onu', cat: 'dev', label: 'ONU（回線終端装置）', short: 'ONU', power: 'ac', ports: [RJ('LAN'), { name: '回線', kind: 'pon' }], spec: '通信事業者の設備。光回線と LAN をつなぐ' },
+    // v7.14：ラック・電源タップ・モニタ（SPEC §3.11）
+    rack: { type: 'rack', cat: 'dev', label: '19 インチラック（12U）', short: 'ラック', power: 'none', ports: [], u: 12, spec: '19 インチ幅（EIA-310）／ 高さ 12U（1U＝44.45 mm）／ スイッチ・録画機などを上から順に載せる ／ 電源は不要' },
+    pdu: { type: 'pdu', cat: 'dev', label: '電源タップ（PDU・ラック用・8 口）', short: '電源タップ', power: 'ac', ports: [], outlets: 8, ru: 0, spec: 'AC 100 V のコンセント×8 口（架空）／ 自分のプラグを壁のコンセントに挿して使う ／ ラックの背面に縦に付ける（0U）。同じ場所の機器の電源プラグを挿せる' },
+    monitor: { type: 'monitor', cat: 'dev', label: 'モニタ（HDMI 入力）', short: 'モニタ', power: 'ac', ports: [{ name: 'HDMI', kind: 'hdmi' }], spec: 'HDMI 入力×1 ／ AC 電源 ／ 録画機の HDMI 出力につなぎ、ライブ映像や録画の画面を映す' },
+    hdmi: { cat: 'cable', label: 'HDMI ケーブル', short: 'HDMIケーブル', spec: 'HDMI ⇔ HDMI ／ 録画機とモニタをつなぐ（映像・音声）／ このシミュレータでは 15 m まで（架空。HDMI 規格は長さの上限を決めていない）／ ネットワーク（LAN）にはつなげない' },
     'sfp-sx': { cat: 'mod', mod: 'sx', label: 'SFPモジュール 1000BASE-SX', short: 'SFP-SX', spec: '波長 850 nm ／ マルチモード光ファイバー用（最大 550 m）' },
     'sfp-lx': { cat: 'mod', mod: 'lx', label: 'SFPモジュール 1000BASE-LX', short: 'SFP-LX', spec: '波長 1310 nm ／ シングルモード光ファイバー用（最大 5 km）' },
     utp: { cat: 'cable', label: 'LANケーブル（Cat6 UTP）', short: 'LANケーブル', spec: 'RJ45 ⇔ RJ45 ／ 最大 100 m（IEEE 802.3）／ PoE の電力も通る' },
@@ -254,7 +262,7 @@
     smf: { cat: 'cable', label: '光ファイバー（シングルモード 9/125 µm）', short: '光ファイバーSM', spec: 'SFP ⇔ SFP ／ 1000BASE-LX と組み合わせて最大 5 km' },
   };
   // 部材の概要（何をするための機器か）。ⓘ とカタログの先頭に出す（SPEC §3.1・Issue #7）
-  const ABOUT = {"laptop": "設定や確認に使う作業用のパソコン。機器の設定画面を開いたり、Ping で通信を確かめたりする", "camll": "IP アドレスの設定を持たず、つないだネットワークの中で 169.254.x.x を自分で選んで名乗るカメラ。同じセグメントの機器とだけ通信できる", "segsw": "ポートを A・B・C のグループ（セグメント）に分けられる PoE スイッチ。違うセグメントどうしは通信できず、ポートの所属を切り替えて使い分ける", "camera": "映像を撮って、ネットワーク（LAN）で録画機に送るカメラ。壁に付けて決まった方向を撮る", "ptz": "遠隔操作で向き（パン・チルト）と倍率（ズーム）を変えられるネットワークカメラ。広い場所を 1 台で見回す", "dome": "半球のカバーに入った天井付けのネットワークカメラ。目立ちにくく、どこを撮っているかわかりにくい", "bullet": "筒形で屋外向きのネットワークカメラ。赤外線で夜も撮れる", "fisheye": "魚眼レンズで、天井から部屋全体を 1 台で見渡すネットワークカメラ", "acam": "IP アドレスを持たない古い方式のカメラ。映像は同軸ケーブル、電源は DC 電源ケーブルで別に送る", "acamp": "IP アドレスを持たない古い方式のカメラ。同軸ケーブル 1 本で、映像と電源（同軸給電）を送る", "psu": "コンセントの電気を DC 12 V に変えて、DC 別配線のアナログカメラに電源を送る装置", "dvr4": "アナログカメラの映像を同軸ケーブルで受けて録画する、古い方式の録画機", "encoder": "アナログカメラの映像を IP（ネットワーク）の映像に変える変換器。録画機（NVR）からはネットワークカメラに見える", "encoderp": "アナログカメラの映像を IP の映像に変える変換器。同軸給電でカメラに電源も送れる", "controller": "工場の機械などを動かす制御機器。状態をクラウドの管理サーバへ送る", "nvr4": "ネットワークカメラの映像を LAN 経由で受けて、HDD に録画する機器（4 台まで）", "nvr8": "ネットワークカメラの映像を LAN 経由で受けて、HDD に録画する機器（8 台まで）", "nvr8l": "ネットワークカメラの映像を LAN 経由で受けて、HDD に録画する機器（8 台まで・大容量）", "nvr16": "ネットワークカメラの映像を LAN 経由で受けて、HDD に録画する機器（16 台まで）", "dns": "機器の名前（例：nvr.site.example）を IP アドレスに変える問い合わせに答えるサーバ。名前と IP アドレスの対応表を持つ", "sntp": "ネットワーク上の機器に正しい時刻を配るサーバ。機器はここに時刻を問い合わせて合わせる", "switch": "LAN ケーブルで機器どうしをつなぎ、同じネットワークの中で通信を届ける機器（電源は送らない）", "coresw": "各階・各場所のスイッチを 1 か所にまとめる幹線用のスイッチ。光ファイバーの口（SFP）が多い", "poesw": "LAN ケーブルで機器どうしをつなぎ、カメラなどに電源（PoE）も送るスイッチ。光ファイバーの口（SFP）も持つ", "injector": "PoE に対応していないスイッチとカメラの間に入れて、LAN ケーブルに電源を足す機器", "mc": "光ファイバーと LAN ケーブルの信号を変換する中継器。100 m より遠い場所へ延ばすときに使い、LAN 側に PoE で電源も送る", "router": "別のネットワーク（拠点の LAN とインターネットなど）の間で通信を中継する機器。NAT・ファイアウォール・DHCP も受け持つ", "onu": "通信事業者の光回線の終端装置。ここからインターネットへつながる", "sfp-sx": "スイッチなどの SFP スロットに挿して、マルチモード光ファイバーをつなげるようにする部品（550 m まで）", "sfp-lx": "スイッチなどの SFP スロットに挿して、シングルモード光ファイバーをつなげるようにする部品（5 km まで）", "utp": "機器どうしをつなぐ一般的なケーブル。PoE の電源も通る（100 m まで）", "mmf": "光で信号を送るケーブル。LAN ケーブルが届かない数百 m の距離に使う（SFP-SX と組み合わせる）", "smf": "光で信号を送るケーブル。km 単位の長い距離に使う（SFP-LX と組み合わせる）", "dcw": "DC 電源ユニットからアナログカメラへ電源だけを送るケーブル", "coax": "アナログカメラの映像を送るケーブル。同軸給電のカメラには電源も送る"};
+  const ABOUT = {"laptop": "設定や確認に使う作業用のパソコン。機器の設定画面を開いたり、Ping で通信を確かめたりする", "camll": "IP アドレスの設定を持たず、つないだネットワークの中で 169.254.x.x を自分で選んで名乗るカメラ。同じセグメントの機器とだけ通信できる", "segsw": "ポートを A・B・C のグループ（セグメント）に分けられる PoE スイッチ。違うセグメントどうしは通信できず、ポートの所属を切り替えて使い分ける", "camera": "映像を撮って、ネットワーク（LAN）で録画機に送るカメラ。壁に付けて決まった方向を撮る", "ptz": "遠隔操作で向き（パン・チルト）と倍率（ズーム）を変えられるネットワークカメラ。広い場所を 1 台で見回す", "dome": "半球のカバーに入った天井付けのネットワークカメラ。目立ちにくく、どこを撮っているかわかりにくい", "bullet": "筒形で屋外向きのネットワークカメラ。赤外線で夜も撮れる", "fisheye": "魚眼レンズで、天井から部屋全体を 1 台で見渡すネットワークカメラ", "acam": "IP アドレスを持たない古い方式のカメラ。映像は同軸ケーブル、電源は DC 電源ケーブルで別に送る", "acamp": "IP アドレスを持たない古い方式のカメラ。同軸ケーブル 1 本で、映像と電源（同軸給電）を送る", "psu": "コンセントの電気を DC 12 V に変えて、DC 別配線のアナログカメラに電源を送る装置", "dvr4": "アナログカメラの映像を同軸ケーブルで受けて録画する、古い方式の録画機", "encoder": "アナログカメラの映像を IP（ネットワーク）の映像に変える変換器。録画機（NVR）からはネットワークカメラに見える", "encoderp": "アナログカメラの映像を IP の映像に変える変換器。同軸給電でカメラに電源も送れる", "controller": "工場の機械などを動かす制御機器。状態をクラウドの管理サーバへ送る", "nvr4": "ネットワークカメラの映像を LAN 経由で受けて、HDD に録画する機器（4 台まで）", "nvr8": "ネットワークカメラの映像を LAN 経由で受けて、HDD に録画する機器（8 台まで）", "nvr8l": "ネットワークカメラの映像を LAN 経由で受けて、HDD に録画する機器（8 台まで・大容量）", "nvr16": "ネットワークカメラの映像を LAN 経由で受けて、HDD に録画する機器（16 台まで）", "dns": "機器の名前（例：nvr.site.example）を IP アドレスに変える問い合わせに答えるサーバ。名前と IP アドレスの対応表を持つ", "sntp": "ネットワーク上の機器に正しい時刻を配るサーバ。機器はここに時刻を問い合わせて合わせる", "switch": "LAN ケーブルで機器どうしをつなぎ、同じネットワークの中で通信を届ける機器（電源は送らない）", "coresw": "各階・各場所のスイッチを 1 か所にまとめる幹線用のスイッチ。光ファイバーの口（SFP）が多い", "poesw": "LAN ケーブルで機器どうしをつなぎ、カメラなどに電源（PoE）も送るスイッチ。光ファイバーの口（SFP）も持つ", "injector": "PoE に対応していないスイッチとカメラの間に入れて、LAN ケーブルに電源を足す機器", "mc": "光ファイバーと LAN ケーブルの信号を変換する中継器。100 m より遠い場所へ延ばすときに使い、LAN 側に PoE で電源も送る", "router": "別のネットワーク（拠点の LAN とインターネットなど）の間で通信を中継する機器。NAT・ファイアウォール・DHCP も受け持つ", "onu": "通信事業者の光回線の終端装置。ここからインターネットへつながる", "sfp-sx": "スイッチなどの SFP スロットに挿して、マルチモード光ファイバーをつなげるようにする部品（550 m まで）", "sfp-lx": "スイッチなどの SFP スロットに挿して、シングルモード光ファイバーをつなげるようにする部品（5 km まで）", "utp": "機器どうしをつなぐ一般的なケーブル。PoE の電源も通る（100 m まで）", "mmf": "光で信号を送るケーブル。LAN ケーブルが届かない数百 m の距離に使う（SFP-SX と組み合わせる）", "smf": "光で信号を送るケーブル。km 単位の長い距離に使う（SFP-LX と組み合わせる）", "dcw": "DC 電源ユニットからアナログカメラへ電源だけを送るケーブル", "coax": "アナログカメラの映像を送るケーブル。同軸給電のカメラには電源も送る", "rack": "スイッチや録画機などをまとめて載せる棚。載せた機器の並びはラック図で確かめられる", "pdu": "コンセントの口を増やす電源タップ。ラックの機器の電源プラグをまとめて挿す", "monitor": "録画機の HDMI 出力につないで、カメラの映像や録画機の画面を映す", "hdmi": "録画機とモニタをつなぐ映像用のケーブル"};
   Object.keys(ABOUT).forEach((k) => { if (NL.ITEMS[k]) NL.ITEMS[k].about = ABOUT[k]; });
   NL.CABLE = {
     utp: { label: 'LANケーブル', port: 'rj45', max: 100 },
@@ -264,9 +272,11 @@
     dc: { label: 'データセンター内の配線', port: 'rj45' },
     coax: { label: '同軸ケーブル', port: 'bnc', max: 500 }, // 架空の HD-A 方式での最大距離（SPEC §1.1）
     dcw: { label: 'DC電源ケーブル', port: 'dc', max: 100 }, // 架空（12 V の電圧降下を考えた目安）
+    hdmi: { label: 'HDMIケーブル', port: 'hdmi', max: 15 }, // 架空（HDMI 規格は長さの上限を決めていない。SPEC §1.1）
   };
   NL.POC_MAX = 300; // 同軸給電（PoC）で届く距離（架空）
-  const PORTK = { rj45: 'RJ45（LAN）ポート', sfp: 'SFP（光）スロット', pon: '光回線ポート', bnc: 'BNC（映像）端子', dc: 'DC 電源端子' };
+  const PORTK = { rj45: 'RJ45（LAN）ポート', sfp: 'SFP（光）スロット', pon: '光回線ポート', bnc: 'BNC（映像）端子', dc: 'DC 電源端子', hdmi: 'HDMI 端子' };
+  NL.PORTK = PORTK;
   const MODN = { sx: '1000BASE-SX（850 nm）', lx: '1000BASE-LX（1310 nm）' };
   NL.MODN = MODN;
 
@@ -282,7 +292,11 @@
     }
     return best;
   };
-  NL.placeOf = (d) => (d.fixedPlace ? NL.places.find((p) => p.id === d.fixedPlace) : NL.placeAt(d.x, d.y)) || null;
+  NL.placeOf = (d) => {
+    const r = d.rack && S.devs.find((x) => x.id === d.rack);
+    if (r) return NL.placeOf(r); // ラックに載せた機器は、ラックのある場所にある
+    return (d.fixedPlace ? NL.places.find((p) => p.id === d.fixedPlace) : NL.placeAt(d.x, d.y)) || null;
+  };
   NL.distance = function (a, b) {
     const pa = NL.placeOf(a), pb = NL.placeOf(b);
     if (!pa || !pb || pa === pb) return 2;
@@ -315,6 +329,7 @@
       const peer = l.a.dev === d ? l.b.dev : l.a.dev;
       if (NL.linkCheck(l)) return { on: false, why: NL.linkCheck(l) };
       if (peer.type !== 'psu') return { on: false, why: `${peer.name} からは DC 12 V を受け取れません` };
+      if (!NL.powerInfo(peer).on) return { on: false, why: `${peer.name} に電源がありません（${NL.powerInfo(peer).why}）` };
       return { on: true, src: `${peer.name} から DC 12 V（別配線）` };
     }
     if (d.power === 'poc') {
@@ -328,7 +343,9 @@
       if (dist > NL.POC_MAX) return { on: false, why: `同軸給電（PoC）は ${NL.POC_MAX} m までです（いまは ${dist} m・架空の仕様）` };
       return { on: true, src: `${pe.dev.name}（${pp.name}）から同軸給電（PoC）` };
     }
-    if (d.power !== 'poe') return { on: true, src: d.power === 'battery' ? 'バッテリー' : 'AC 電源' };
+    if (d.power === 'none') return { on: true, src: '電源は不要' };
+    if (d.power === 'battery') return { on: true, src: 'バッテリー' };
+    if (d.power === 'ac') return NL.acInfo(d);
     const l = d.ports[0] && d.ports[0].link;
     if (!l || !l.plugged) return { on: false, why: 'LANケーブルがつながっていないため、PoE の電力を受け取れません' };
     const peer = l.a.dev === d ? l.b : l.a;
@@ -336,10 +353,93 @@
     if (l.kind !== 'utp') return { on: false, why: 'PoE は LAN ケーブルでしか送れません' };
     if (!pp.pse) return { on: false, why: `${peer.dev.name} の ${pp.name} は PoE 給電に対応していません（この機器は PoE 受電専用）` };
     if (!pp.admin) return { on: false, why: `給電側のポート（${peer.dev.name} ${pp.name}）が無効化されています` };
-    if (peer.dev.power === 'poe') return { on: false, why: '給電側の機器に電源がありません' };
+    if (peer.dev.power === 'poe' || !NL.powerInfo(peer.dev).on) return { on: false, why: `給電側の ${peer.dev.name} に電源がありません` };
     if (NL.linkCheck(l)) return { on: false, why: NL.linkCheck(l) };
     if (d.pd === 'at' && pp.pse === 'af') return { on: false, why: `電力不足: この機器は IEEE 802.3at（受電側 最大 25.5 W）が必要ですが、${peer.dev.name} は 802.3af（受電側 12.95 W まで）です` };
     return { on: true, src: `${peer.dev.name}（${pp.name}）から PoE 給電（IEEE 802.3${pp.pse}）` };
+  };
+  // AC 電源（v7.14・SPEC §3.11）：電源プラグを壁のコンセントか、同じ場所の電源タップ（PDU）に挿す。
+  // d.acSrc：null（抜けている）／'wall'（壁のコンセント）／電源タップの機器 ID
+  NL.acInfo = function (d) {
+    const s = d.acSrc;
+    if (!s) return { on: false, why: '電源プラグがコンセントに挿さっていません', unplugged: true };
+    if (s === 'wall') return { on: true, src: '壁のコンセント（AC 100 V）' };
+    const t = S.devs.find((x) => x.id === s);
+    if (!t) return { on: false, why: '電源プラグを挿していた電源タップがありません', unplugged: true };
+    if (NL.placeOf(t) !== NL.placeOf(d)) return { on: false, why: `${t.name} は別の場所にあるため、電源コードが届きません` };
+    const ti = NL.acInfo(t);
+    if (!ti.on) return { on: false, why: `${t.name} に電源がありません（${ti.why}）` };
+    return { on: true, src: `${t.name} から AC 100 V` };
+  };
+  // 電源プラグを挿せる先（同じ場所の電源タップ。空きの口の数つき）
+  NL.acTargets = function (d) {
+    const pl = NL.placeOf(d);
+    return S.devs.filter((t) => t.type === 'pdu' && t !== d && NL.placeOf(t) === pl).map((t) => ({ dev: t, free: (NL.ITEMS[t.item] || NL.ITEMS.pdu).outlets - S.devs.filter((x) => x.acSrc === t.id && x !== d).length }));
+  };
+  NL.setAc = function (d, src) {
+    if (d.power !== 'ac') return { err: 'この機器は AC 電源ではありません' };
+    if (src && src !== 'wall') {
+      const t = NL.acTargets(d).find((x) => x.dev.id === src);
+      if (!t) return { err: '同じ場所にある電源タップにだけ挿せます' };
+      if (t.free <= 0) return { err: `${t.dev.name}の口がすべて使われています` };
+    }
+    const before = !!d.acSrc;
+    d.acSrc = src || null;
+    const tname = src && src !== 'wall' ? NL.byId(src).name : '';
+    NL.log(d, src ? 'ok' : 'err', src ? `電源プラグを${src === 'wall' ? '壁のコンセント' : tname}に挿しました` : '電源プラグを抜きました');
+    if (!src && d.type === 'pdu') S.devs.forEach((x) => { if (x.acSrc === d.id) NL.log(x, 'err', `${d.name}の電源が切れました`); });
+    NL.powerSync();
+    NL.topo(before && !src ? 'acoff' : 'acon', d);
+    return {};
+  };
+  // 電源が変わったあと：リンクを判定し直し、リンクに関係なく電源の表示（phase）を合わせる
+  NL.powerSync = function () {
+    NL.refreshLinks();
+    for (const d of S.devs) {
+      if (!(d instanceof Host)) continue;
+      if (!powered(d)) d.phase = 'off';
+      else if (d.phase === 'off') d.phase = 'down';
+    }
+    NL.analogSync();
+    S.ver++;
+  };
+  // ラック（v7.14）：高さ ru（U）の機器を、上の空きから順に載せる。電源タップ（0U）は背面に付ける
+  NL.rackOf = (d) => (d.rack ? S.devs.find((x) => x.id === d.rack) || null : null);
+  NL.rackDevs = (r) => S.devs.filter((x) => x.rack === r.id).sort((a, b) => b.u - a.u);
+  NL.rackFree = function (r, ru, skip) {
+    const U = (NL.ITEMS[r.item] || NL.ITEMS.rack).u;
+    const used = new Set();
+    NL.rackDevs(r).forEach((x) => { if (x === skip) return; const h = NL.ruOf(x); for (let k = 0; k < h; k++) used.add(x.u - k); });
+    for (let top = U; top - ru + 1 >= 1; top--) { let ok = true; for (let k = 0; k < ru; k++) if (used.has(top - k)) ok = false; if (ok) return top; }
+    return 0;
+  };
+  NL.ruOf = (d) => { const it = d.item && NL.ITEMS[d.item]; return it && it.ru != null ? it.ru : -1; };
+  NL.mount = function (d, r) {
+    const ru = NL.ruOf(d);
+    if (ru < 0) return { err: 'この機器はラックに載せられません' };
+    if (!r || r.type !== 'rack') return { err: 'ラックを選んでください' };
+    const top = ru === 0 ? 0 : NL.rackFree(r, ru, d);
+    if (ru > 0 && !top) return { err: `ラック ${r.name} に ${ru}U の空きがありません` };
+    if (ru === 0 && NL.rackDevs(r).some((x) => x !== d && NL.ruOf(x) === 0)) return { err: `ラック ${r.name} には、もう電源タップが付いています` };
+    d.rack = r.id; d.u = top;
+    NL.log(d, 'ok', ru === 0 ? `ラック ${r.name} の背面に取り付けました` : `ラック ${r.name} の ${top}U${ru > 1 ? '〜' + (top - ru + 1) + 'U' : ''} に載せました`);
+    NL.powerSync();
+    return {};
+  };
+  NL.unmount = function (d) {
+    const r = NL.rackOf(d);
+    if (!r) return {};
+    d.rack = null; d.u = 0; d.x = r.x + 190; d.y = r.y;
+    NL.log(d, 'info', `ラック ${r.name} から降ろしました`);
+    NL.powerSync();
+    return {};
+  };
+  // モニタ：HDMI でつながった録画機（電源が入っていてリンクが上がっているとき）
+  NL.monitorSrc = function (m) {
+    const p = m.ports[0]; const l = p && p.link;
+    if (!l || !linkUp(l)) return null;
+    const o = l.a.dev === m ? l.b.dev : l.a.dev;
+    return o.type === 'nvr' || o.type === 'dvr' ? o : null;
   };
   const powered = (d) => NL.powerInfo(d).on;
 
@@ -370,7 +470,10 @@
     const o = Object.assign({ name: NL.autoName(e.item) }, JSON.parse(JSON.stringify(e.preset || {})), { x: Math.round(x), y: Math.round(y), item: e.item });
     const d = NL.add(it.type, o);
     d.invKey = key;
-    NL.log(d, 'ok', `インベントリから「${it.label}」を取り出し、${pl.name}に設置`);
+    // 新しく置いた AC 電源の機器は、電源プラグが抜けた状態（v7.14。シナリオの最初からある機器は挿してある）
+    if (d.power === 'ac' && !window.NL_AUTOPLUG) d.acSrc = null;
+    NL.log(d, 'ok', `インベントリから「${it.label}」を取り出し、${pl.name}に設置${d.power === 'ac' && !d.acSrc ? '（電源プラグはまだ挿していません）' : ''}`);
+    if (d.power === 'ac') NL.powerSync();
     return d;
   };
   NL.setSfp = function (d, pi, mod) {
@@ -468,6 +571,7 @@
       if (p.sfp) { NL.invGive('sfp-' + p.sfp); p.sfp = null; }
     }
     d.removed = true;
+    S.devs.forEach((x) => { if (x.acSrc === d.id) x.acSrc = null; if (x.rack === d.id) { x.rack = null; x.u = 0; } });
     S.devs = S.devs.filter((x) => x !== d);
     if (d.invKey) NL.invGive(d.invKey);
     NL.refreshLinks();
@@ -608,6 +712,8 @@
       this.pd = o.pd || (it && it.pd) || null;
       this.fixed = !!o.fixed;
       this.fixedPlace = o.place || null;
+      this.acSrc = o.acSrc !== undefined ? o.acSrc : this.power === 'ac' ? 'wall' : null;
+      this.rack = o.rack || null; this.u = o.u || 0;
     }
     addPort(name, o = {}) { this.ports.push({ name, link: null, admin: true, kind: o.kind || 'rj45', pse: o.pse || null, sfp: o.sfp || null }); }
     timer(sub, dt, fn) {
@@ -629,6 +735,7 @@
       this.addPort('eth0');
       const itB = o.item && NL.ITEMS[o.item];
       if (itB && itB.bnc) for (let i = 1; i <= itB.bnc; i++) this.addPort(itB.bnc > 1 ? 'CH' + i : 'VIDEO IN', { kind: 'bnc', pse: itB.poc ? 'poc' : null });
+      if (itB && itB.hdmi) this.addPort('HDMI', { kind: 'hdmi' });
       this.mac = genMac();
       this.pi = 0;
       this.cfg = Object.assign({ mode: o.item && NL.ITEMS[o.item].llOnly ? 'll' : 'dhcp', ip: '', mask: '255.255.255.0', gw: '', sntp: '', mgmt: '', dns: '' }, o.cfg || {});
@@ -705,6 +812,7 @@
     clock() { return NL.now() + this.clockOff; }
 
     onLink(pi, up) {
+      if (this.ports[pi].kind === 'hdmi') { NL.log(this, up ? 'ok' : 'info', up ? 'HDMI：モニタに映像を出力' : 'HDMI：モニタへの出力なし'); return; }
       if (this.ports[pi].kind === 'bnc') { NL.log(this, up ? 'ok' : 'err', `${this.ports[pi].name}：${up ? 'アナログの映像を受信' : '映像入力なし'}`); NL.analogSync(); return; }
       if (up) {
         NL.log(this, 'ok', 'リンクアップ（ポートLED 緑点灯）');
@@ -1508,9 +1616,15 @@
   // DVR：つながっているアナログカメラ（チャンネルごと）
   NL.dvrFeeds = (d) => d.ports.map((p, i) => (p.kind === 'bnc' ? { ch: p.name, cam: NL.analogFeed(d, i) } : null)).filter(Boolean);
 
+  // ラック・電源タップ・モニタ（v7.14）：通信はしない
+  class Passive extends Dev {
+    constructor(type, o) { super(type, o); const defs = (o.item && NL.ITEMS[o.item] && NL.ITEMS[o.item].ports) || (NL.ITEMS[type] && NL.ITEMS[type].ports) || []; defs.forEach((p) => this.addPort(p.name, p)); }
+    onLink(pi, up) { if (this.type === 'monitor') NL.log(this, up ? 'ok' : 'info', up ? 'HDMI：映像を受信' : 'HDMI：信号なし'); }
+    recv() {}
+  }
   NL.add = function (type, o = {}) {
     const k = TYPES[type].cls;
-    const d = k === 'host' ? new Host(type, o) : k === 'switch' ? new Switch(type, o) : k === 'rep' ? new Repeater(type, o) : k === 'analog' ? new Analog(type, o) : new Router(type, o);
+    const d = k === 'host' ? new Host(type, o) : k === 'switch' ? new Switch(type, o) : k === 'rep' ? new Repeater(type, o) : k === 'analog' ? new Analog(type, o) : k === 'passive' ? new Passive(type, o) : new Router(type, o);
     if (d.type === 'encoder') NL.analogSync();
     if (o.clock === '1970') d.clockOff = new Date(1970, 0, 1, 0, 0, 0).getTime() - NL.now();
     else if (typeof o.skew === 'number') d.clockOff = o.skew;

@@ -89,10 +89,11 @@
       goals: () => [
         { t: '3 台が同じ LAN につながる', subs: [
           ['スイッチ・カメラ・制御コントローラ・ノートPCが、指示どおりの場所にある', () => at(SWITCHES, 'rack').length > 0 && at('camera', 'entrance').length > 0 && at('controller', 'panel').length > 0 && at('laptop', 'rack').length > 0],
+          ['スイッチと制御コントローラの電源プラグを挿して、電源を入れる', () => devs(SWITCHES).some((d) => NL.powerInfo(d).on) && !!first('controller') && NL.powerInfo(first('controller')).on],
           ['ノートPCと制御コントローラが、スイッチとリンクアップしている', () => linkedTo(first('laptop'), SWITCHES) && linkedTo(first('controller'), SWITCHES)],
           ['カメラが起動して、リンクアップしている', () => { const c = first('camera'); return !!c && c.up; }],
         ], hints: [
-          '設置場所は「手元の資料」の表のとおりです。インベントリのカードを押すと、部材の仕様が表示されます。',
+          '設置場所は「手元の資料」の表のとおりです。置いたばかりのスイッチやコントローラは電源プラグが抜けている（🔌）ので、機器を選び「状態」の「電源プラグを挿す」を押します。',
           'カメラは PoE で電気を受け取ります。つなぐスイッチが PoE に対応しているか、仕様を確かめましょう。',
           'PoE スイッチにつなぐか、PoE 非対応のスイッチなら「スイッチ → インジェクタの IN」「インジェクタの OUT → カメラ」の順につなぎます。',
         ] },
@@ -443,7 +444,7 @@
     {
       id: 'free', title: 'フリー配置（白紙から構成を作る）',
       situation: 'インベントリの部材で、自由にネットワークを組めます。通信事業者の ONU とクラウド側の設備は設置済みです。',
-      conditions: ['設置場所どうしの距離は、場所の名前の横に表示しています（事務所ラックからの距離）。100 m を超える場所には LAN ケーブルが届きません。'],
+      conditions: ['設置場所どうしの距離は、場所の名前の横に表示しています（事務所ラックからの距離）。100 m を超える場所には LAN ケーブルが届きません。', '[[rack|ラック]]を置くと、スイッチや録画機を載せてラック図で並びと配線を確かめられます。[[pdu|電源タップ]]をラックに付けると、ラックの機器の電源プラグをまとめて挿せます。録画機の映像は、[[hdmi|HDMI]] ケーブルでモニタにつなぐと映ります。'],
       docs: [],
       layers: ['phys', 'addr', 'time', 'l2'],
       build() {
@@ -453,7 +454,8 @@
           { item: 'laptop', n: 2 }, { item: 'camera', n: 4 }, { item: 'ptz', n: 2 }, { item: 'controller', n: 2 }, { item: 'sntp', n: 1, preset: { stratum: 1, refId: 'GPS', cfg: st('192.168.10.5') }, note: '設定済み：192.168.10.5/24' },
           { item: 'switch', n: 2 }, { item: 'poesw', n: 2 }, { item: 'injector', n: 2 }, { item: 'mc', n: 2 },
           { item: 'router', n: 1, preset: ROUTER_PRESET({ dhcp: { on: true, ntp: '192.168.10.5' } }), note: '設定済み：LAN 192.168.10.1/24・WAN 203.0.113.2/30・NAT・デフォルトルート・DHCP サーバ有効' },
-          { item: 'sfp-sx', n: 4 }, { item: 'sfp-lx', n: 4 }, { item: 'utp', n: 14 }, { item: 'mmf', n: 2 }, { item: 'smf', n: 2 },
+          { item: 'nvr8', n: 1 }, { item: 'monitor', n: 1 }, { item: 'rack', n: 1 }, { item: 'pdu', n: 1 },
+          { item: 'sfp-sx', n: 4 }, { item: 'sfp-lx', n: 4 }, { item: 'utp', n: 14 }, { item: 'mmf', n: 2 }, { item: 'smf', n: 2 }, { item: 'hdmi', n: 1 },
         ]);
       },
       goals: () => [],

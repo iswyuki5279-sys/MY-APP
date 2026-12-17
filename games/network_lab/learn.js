@@ -53,7 +53,7 @@
   function where(g) {
     const a = [];
     if (g.l && g.l.length) a.push(g.l.map((i) => `レッスン ${i}`).join('・'));
-    if (g.st && g.st.length) a.push(g.st.map((s) => s.replace('s', 'Step ')).join('・'));
+    if (g.st && g.st.length) a.push(g.st.map((s) => ({ free: 'フリー配置', inf: '無限モード' }[s] || s.replace('s', 'Step '))).join('・'));
     return a.join(' ／ ') || '—';
   }
   function termCard(g, full) {

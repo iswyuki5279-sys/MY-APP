@@ -798,3 +798,31 @@ button.big { width: 100%; padding: 14px; font-size: 15px; border-radius: 14px; t
 .ansn { display: flex; align-items: center; gap: 6px; }
 .ansn .xnum { flex: 1; }
 .ansn small { color: #5f6b7a; white-space: nowrap; }
+/* v7.14：電源プラグ・ラック・モニタ（SPEC §3.11） */
+.racks .rackf rect { fill: #e7ecf3; stroke: #5c6b80; stroke-width: 2; }
+.racks .rackf line { stroke: #9aa8ba; stroke-width: 2; stroke-dasharray: 2 4; }
+.dev .ulab { font-size: 10px; fill: #5c6b80; font-weight: 700; }
+.cable.k-hdmi .wire { stroke: #6a1b9a; stroke-width: 3; }
+.acctl { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 6px 0; }
+.acctl label { display: flex; gap: 6px; align-items: center; font-size: 13px; }
+.acctl select { max-width: 15em; }
+.rackfig { display: block; margin: 4px auto 8px; background: #f7f9fc; border-radius: 8px; }
+.rackfig .rk-frame { fill: #2b3a4f; }
+.rackfig .rk-row { stroke: #45566e; stroke-width: 1; }
+.rackfig .rk-u { font-size: 8.5px; fill: #9aa8ba; font-family: ui-monospace, monospace; }
+.rackfig .rk-box { fill: #e9eef5; stroke: #7b8aa0; } .rackfig .rk-box.off { fill: #c9d1db; }
+.rackfig .rk-dev { cursor: pointer; } .rackfig .rk-dev.sel .rk-box, .rackfig .rk-dev.sel .rk-pdu { stroke: #c2185b; stroke-width: 2.5; }
+.rackfig .rk-led { fill: #b8c2cf; } .rackfig .rk-led.on { fill: #34c759; }
+.rackfig .rk-nm { font-size: 11px; fill: #1f2a37; font-weight: 600; pointer-events: none; }
+.rackfig .rk-pdu { fill: #2b3a4f; stroke: #1f2a37; } .rackfig .rk-pdu.off { fill: #7b8aa0; }
+.rackfig .rk-out { fill: #fff; }
+.rackfig .rk-pl { font-size: 9.5px; fill: #5c6b80; }
+.rackfig .rk-cord { fill: none; stroke: #e8710a; stroke-width: 2; }
+.rackfig .rk-lan { fill: none; stroke: #9aa8ba; stroke-width: 2.2; } .rackfig .rk-lan.up { stroke: #1a73e8; }
+.rackfig .rk-wall { font-size: 11px; fill: #5c6b80; }
+.rackfig .rk-unp { font-size: 10px; fill: #d93025; }
+.pwc { color: #e8710a; font-weight: 700; } .lanc { color: #1a73e8; font-weight: 700; }
+.rk-tbl td { vertical-align: top; } a.lnk { color: var(--pri); cursor: pointer; text-decoration: underline; }
+.monscr { background: #1f2a37; color: #9ab; border-radius: 8px; padding: 14px; text-align: center; font-size: 13px; margin: 4px 0 6px; }
+.monscr.on { background: #0f2a4a; color: #e8f0fe; }
+ul.plain { margin: 4px 0; padding-left: 1.2em; }
