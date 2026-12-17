@@ -998,22 +998,25 @@
     restoreDraft(d);
   }
   // ---------- 入力途中の内容（v7.8）：ほかの機器を選んでも残し、「適用」までは機器に反映しない ----------
-  const DGROUP = (k) => (['mode', 'ip', 'mask', 'gw'].includes(k) ? 'ip' : ['sntp', 'tpc'].includes(k) ? 'sntp' : k === 'rec' ? 'rec' : k.startsWith('if:') ? 'if' : '');
+  const DGROUP = (k) => (['mode', 'ip', 'mask', 'gw', 'dns'].includes(k) ? 'ip' : k === 'dnsrec' ? 'dnsrec' : ['sntp', 'tpc'].includes(k) ? 'sntp' : k === 'rec' ? 'rec' : k.startsWith('if:') ? 'if' : '');
   function draftKey(t) {
     if (t.matches('input[name=mode]')) return 'mode';
     if (t.id === 'recCams') return 'rec';
+    if (t.id === 'dnsRec') return 'dnsrec';
     if (t.dataset.if != null && t.dataset.k) return `if:${t.dataset.if}:${t.dataset.k}`;
     if (t.dataset.c && t.dataset.c !== 'mgmt') return t.dataset.c;
     return '';
   }
   function cfgVal(d, k) {
     if (k === 'rec') return d.recList ? d.recList().join('\n') : '';
+    if (k === 'dnsrec') return String(d.cfg.records || '');
     if (k.startsWith('if:')) { const [, i, f] = k.split(':'); return d.ifs && d.ifs[+i] ? String(d.ifs[+i][f] == null ? '' : d.ifs[+i][f]) : ''; }
     return String(d.cfg && d.cfg[k] != null ? d.cfg[k] : '');
   }
   function draftEl(k) {
     if (k === 'mode') return null;
     if (k === 'rec') return $('#recCams');
+    if (k === 'dnsrec') return $('#dnsRec');
     if (k.startsWith('if:')) { const [, i, f] = k.split(':'); return pd.querySelector(`[data-if="${i}"][data-k="${f}"]`); }
     return pd.querySelector(`[data-c="${k}"]`);
   }
@@ -1063,6 +1066,7 @@
         <label>サブネットマスク<input data-c="mask" value="${esc(c.mask)}" placeholder="x.x.x.x または /nn"></label>
         <label>デフォルトGW<input data-c="gw" value="${esc(c.gw)}" placeholder="x.x.x.x（空欄可）" inputmode="decimal"></label>
       </div>
+      <div class="frm">${d.type === 'dns' ? '' : `<label>[[dns-server|DNSサーバ]]<input data-c="dns" value="${esc(c.dns || '')}" placeholder="x.x.x.x（空欄なら DHCP で配られたもの）" inputmode="decimal"></label>`}</div>
       <div class="btns"><button class="pri" data-act="apply">設定を適用</button>${unap('ip')}${c.mode === 'dhcp' ? '<button data-act="renew">DHCP を今すぐ再取得</button>' : ''}</div>
       <div data-dyn="bits"></div>
     </section>
@@ -1091,8 +1095,12 @@
       <label class="recl">録画するカメラの IP（1 行に 1 台。改行・カンマ・スペースのどれで区切ってもよい）<textarea id="recCams" rows="4" placeholder="x.x.x.x" inputmode="text" autocapitalize="off" autocomplete="off" spellcheck="false">${esc(d.recList().join('\n'))}</textarea></label>
       <div class="btns"><button class="pri" data-act="recset">登録を保存</button>${unap('rec')}<button data-act="reccheck">今すぐ接続を確認</button><button data-act="hddcalc">💾 容量を計算</button></div>
       <div data-dyn="rec"></div></section>` : ''}
+    ${d.type === 'dns' ? `<section><h4>名前の対応表（[[a-record|A レコード]]）</h4>
+      <p class="note">1 行に「名前 IP アドレス」を書きます（例：nvr.site.example 192.168.10.200）。名前の問い合わせ（[[udp|UDP]] 53）に、この表で答えます。表にない名前には「その名前はない（NXDOMAIN）」と答えます。</p>
+      <textarea id="dnsRec" rows="5" autocapitalize="off" autocomplete="off" spellcheck="false" placeholder="nvr.site.example 192.168.10.200">${esc(c.records || '')}</textarea>
+      <div class="btns"><button class="pri" data-act="dnsset">登録を保存</button>${unap('dnsrec')}</div></section>` : ''}
     <section><h4>通信テスト</h4>
-      <div class="row"><input id="tDst" placeholder="宛先IP x.x.x.x" value="${esc(UI.lastDst || '')}" inputmode="decimal"><button class="pri" data-act="ping">Ping</button></div>
+      <div class="row"><input id="tDst" placeholder="宛先 IP か名前（例：nvr.site.example）" autocapitalize="off" spellcheck="false" value="${esc(UI.lastDst || '')}" inputmode="decimal"><button class="pri" data-act="ping">Ping</button></div>
       <div class="row"><select id="tProto"><option value="tcp">TCP</option><option value="udp">UDP</option></select><input id="tPort" placeholder="ポート番号" value="${esc(UI.lastPort || '')}" inputmode="numeric"><button data-act="port">ポート疎通</button></div>
       <div data-dyn="test"></div>
     </section>
@@ -1121,7 +1129,7 @@
     ${d.type === 'router' ? `<section><h4>NAT（NAPT）</h4><label class="chk"><input type="checkbox" data-act="nat" ${d.nat.on ? 'checked' : ''}> 内側→外側の通信で送信元をWAN側アドレスに変換する</label><div data-dyn="nat"></div></section>
     <section><h4>ファイアウォール（内側 → 外側の転送に適用）</h4>${fwRows}<div class="btns"><button data-act="fwadd">ルールを追加</button></div></section>
     <section><h4>DHCP サーバ（LAN 側）</h4><label class="chk"><input type="checkbox" data-act="dhcp" ${d.dhcp.on ? 'checked' : ''}> DHCP サーバ機能を有効にする</label>
-      <div class="frm"><label>割り当て範囲（ホスト番号）<span class="pair"><input data-dh="start" value="${d.dhcp.start}" inputmode="numeric"> 〜 <input data-dh="end" value="${d.dhcp.end}" inputmode="numeric"></span></label><label>NTPサーバ（オプション42）<input data-dh="ntp" value="${esc(d.dhcp.ntp)}" inputmode="decimal"></label></div><div data-dyn="leases"></div></section>` : ''}
+      <div class="frm"><label>割り当て範囲（ホスト番号）<span class="pair"><input data-dh="start" value="${d.dhcp.start}" inputmode="numeric"> 〜 <input data-dh="end" value="${d.dhcp.end}" inputmode="numeric"></span></label><label>NTPサーバ（オプション42）<input data-dh="ntp" value="${esc(d.dhcp.ntp)}" inputmode="decimal"></label><label>DNSサーバ（オプション6）<input data-dh="dns" value="${esc(d.dhcp.dns || '')}" inputmode="decimal"></label></div><div data-dyn="leases"></div></section>` : ''}
     <section><h4>ARP テーブル</h4><div data-dyn="rarp"></div></section>`;
   }
   function switchPane() {
@@ -1201,7 +1209,8 @@
         <tr><th>MAC</th><td class="mono">${d.mac}</td></tr>
         <tr><th>現在のIP</th><td><span class="pilli ${b.c}">${esc(b.t)}</span></td></tr>
         <tr><th>取得方法</th><td>${{ static: '固定IP', dhcp: 'DHCP', linklocal: 'リンクローカル（RFC 3927 自己割り当て）' }[d.src] || '—'}</td></tr>
-        <tr><th>デフォルトGW</th><td class="mono">${d.gw ? n2ip(d.gw) : '<span class="dimt">なし</span>'}</td></tr></table>
+        <tr><th>デフォルトGW</th><td class="mono">${d.gw ? n2ip(d.gw) : '<span class="dimt">なし</span>'}</td></tr>
+        ${d.type === 'dns' ? '' : `<tr><th>DNSサーバ</th><td class="mono">${d.dnsTarget && d.dnsTarget() ? n2ip(d.dnsTarget()) + (String(d.cfg.dns || '').trim() ? '' : ' <span class="dimt">（DHCP）</span>') : '<span class="dimt">なし</span>'}</td></tr>`}</table>
         ${d.src === 'linklocal' ? '<p class="note warn">リンクローカルは同じL2セグメント内でだけ使えるアドレスです。ルータはこのアドレスを転送しません（RFC 3927）。</p>' : ''}`);
       setDyn('bits', d.ip ? bitsDrop(d.ip, d.prefix, '現在のアドレス') : (() => { const ip = ip2n(d.cfg.ip), p = parsePrefix(d.cfg.mask); return d.cfg.mode === 'static' && ip != null && p != null ? bitsDrop(ip, p, '設定したアドレス（まだ使われていない）') : ''; })());
       const cs = NL.clockState(d), c = NL.fmtClock(d.clock()), tr = NL.fmtClock(NL.now());
@@ -1224,7 +1233,7 @@
       }
       if (d.type === 'controller' || d.type === 'camera' || d.type === 'ptz' || d.type === 'encoder') setDyn('mgmt', d.mgmtOk == null ? '<p class="dimt">未送信</p>' : d.mgmtOk ? `<p class="ok">✓ ${d.type === 'controller' ? '管理サーバ' : 'クラウドのサービス'}へ到達しています</p>` : `<p class="err">✕ ${esc(d.mgmtErr || '失敗')}</p>`);
       const lt = d.lastTest;
-      setDyn('test', lt ? `<p class="${lt.ok ? 'ok' : 'err'}">${lt.ok ? '✓' : '✕'} ${lt.kind === 'ping' ? 'Ping' : lt.proto.toUpperCase() + ' ' + lt.port} → ${n2ip(lt.dst)}：${esc(lt.ok ? (lt.msg || '成功') : lt.msg)}</p>` : '');
+      setDyn('test', lt ? (lt.kind === 'dns' ? `<p class="err">✕ 名前解決 ${esc(lt.name)}：${esc(lt.msg)}</p>` : `<p class="${lt.ok ? 'ok' : 'err'}">${lt.ok ? '✓' : '✕'} ${lt.kind === 'ping' ? 'Ping' : lt.proto.toUpperCase() + ' ' + lt.port} → ${lt.name ? esc(lt.name) + '（' + n2ip(lt.dst) + '）' : n2ip(lt.dst)}：${esc(lt.ok ? (lt.msg || '成功') : lt.msg)}</p>`) : '');
       setDyn('arp', arpHtml(d.arp));
     } else if (k === 'router') {
       const rows = d.table();
@@ -1249,7 +1258,7 @@
     const t = e.target, d = UI.sel;
     if (t.matches('input[name=mode]')) { $('#staticFrm').classList.toggle('dim', t.value !== 'static'); noteDraft(t); return; }
     if (!d) return;
-    if (t.dataset.f !== 'name' && !(t.dataset.c && t.dataset.c !== 'mgmt') && !t.dataset.if && t.id !== 'recCams') beginAction(t.dataset.sfp != null ? `${d.name} の SFP モジュール` : t.dataset.svc ? `${d.name} の待ち受けポート` : t.dataset.fw != null ? `${d.name} のファイアウォール` : t.dataset.act === 'nat' ? `${d.name} の NAT` : t.dataset.act === 'dhcp' || t.dataset.dh ? `${d.name} の DHCP サーバ` : t.dataset.c === 'sntp' ? `${d.name} の SNTP サーバ` : t.dataset.c === 'mgmt' ? `${d.name} の管理サーバ` : `${d.name} の設定`);
+    if (t.dataset.f !== 'name' && !(t.dataset.c && t.dataset.c !== 'mgmt') && !t.dataset.if && t.id !== 'recCams' && t.id !== 'dnsRec') beginAction(t.dataset.sfp != null ? `${d.name} の SFP モジュール` : t.dataset.svc ? `${d.name} の待ち受けポート` : t.dataset.fw != null ? `${d.name} のファイアウォール` : t.dataset.act === 'nat' ? `${d.name} の NAT` : t.dataset.act === 'dhcp' || t.dataset.dh ? `${d.name} の DHCP サーバ` : t.dataset.c === 'sntp' ? `${d.name} の SNTP サーバ` : t.dataset.c === 'mgmt' ? `${d.name} の管理サーバ` : `${d.name} の設定`);
     if (t.dataset.f === 'name') { beginAction('名前の変更', { key: 'name:' + d.id }); d.name = t.value.trim() || d.name; UI.dirty = true; return; }
     if (t.dataset.seg != null) { d.setSeg(+t.dataset.seg, t.value); UI.dirty = true; paneDev(); return; }
     if (t.dataset.sfp != null) {
@@ -1307,7 +1316,7 @@
     if (!b || b.tagName === 'SELECT' || b.type === 'checkbox') return;
     const a = b.dataset.act, d = UI.sel, l = UI.selLink;
     // 元に戻せる操作として記録する（Ping・ポート疎通・定期通信の送信は、構成も時計も変えないので記録しない）
-    const ACT_LABEL = { pcsync: '管理PCの時刻に合わせる', recset: '録画するカメラの登録', unplug: 'ケーブルを抜く', plug: 'ケーブルを挿す', ldel: 'ケーブルを取り外す', devdel: '機器を取り外す', apply: 'IP アドレスの設定', renew: 'DHCP の再取得', sync: 'SNTP の設定', punplug: 'ケーブルを抜く', pplug: 'ケーブルを挿す', padmin: 'ポートの有効／無効', ifapply: 'インターフェースの設定', radd: '経路の追加', rdel: '経路の削除', fwadd: 'ファイアウォールのルール追加', fwdel: 'ファイアウォールのルール削除', mtclear: 'MAC アドレステーブルのクリア' };
+    const ACT_LABEL = { pcsync: '管理PCの時刻に合わせる', recset: '録画するカメラの登録', dnsset: 'DNS の対応表の保存', unplug: 'ケーブルを抜く', plug: 'ケーブルを挿す', ldel: 'ケーブルを取り外す', devdel: '機器を取り外す', apply: 'IP アドレスの設定', renew: 'DHCP の再取得', sync: 'SNTP の設定', punplug: 'ケーブルを抜く', pplug: 'ケーブルを挿す', padmin: 'ポートの有効／無効', ifapply: 'インターフェースの設定', radd: '経路の追加', rdel: '経路の削除', fwadd: 'ファイアウォールのルール追加', fwdel: 'ファイアウォールのルール削除', mtclear: 'MAC アドレステーブルのクリア' };
     if (ACT_LABEL[a]) beginAction((d && !l ? d.name + '：' : '') + ACT_LABEL[a], { force: ['renew', 'sync', 'mtclear', 'pcsync'].includes(a) });
     if (l) {
       if (a === 'unplug') NL.setPlug(l, false);
@@ -1325,7 +1334,7 @@
         dropDraft(d, 'ip');
         const mode = pd.querySelector('input[name=mode]:checked').value;
         const ipIn = val('[data-c=ip]'), cidr = ipIn.includes('/') ? '/' + ipIn.split('/')[1].trim() : '';
-        d.applyCfg({ mode, ip: ipOnly(ipIn), mask: val('[data-c=mask]') || cidr || '255.255.255.0', gw: ipOnly(val('[data-c=gw]')), sntp: ipOnly(val('[data-c=sntp]')) || d.cfg.sntp, mgmt: pd.querySelector('[data-c=mgmt]') ? ipOnly(val('[data-c=mgmt]')) : d.cfg.mgmt });
+        d.applyCfg({ mode, ip: ipOnly(ipIn), mask: val('[data-c=mask]') || cidr || '255.255.255.0', gw: ipOnly(val('[data-c=gw]')), dns: pd.querySelector('[data-c=dns]') ? ipOnly(val('[data-c=dns]')) : d.cfg.dns, sntp: ipOnly(val('[data-c=sntp]')) || d.cfg.sntp, mgmt: pd.querySelector('[data-c=mgmt]') ? ipOnly(val('[data-c=mgmt]')) : d.cfg.mgmt });
         paneDev();
         break;
       }
@@ -1340,6 +1349,12 @@
         paneDev(); break;
       }
       case 'reccheck': watchTest(d, 0, /録画/); d.recCheck(); break;
+      case 'dnsset': {
+        d.cfg.records = (($('#dnsRec') || {}).value || '').split('\n').map((x) => x.trim()).filter(Boolean).join('\n');
+        dropDraft(d, 'dnsrec');
+        NL.log(d, 'info', `名前の対応表を保存しました（${d.dnsRecords().size} 件）`);
+        paneDev(); break;
+      }
       case 'hddcalc': {
         // 登録したカメラのビットレート（シミュレータの部材の値）から、容量の計算ツールに入れる
         const by = {};
@@ -1351,8 +1366,8 @@
       }
       case 'pcsync': d.cfg.tpc = ipOnly(val('[data-c=tpc]')); dropDraft(d, 'sntp'); updUnap(d); watchTest(d, NL.u.ip2n(d.cfg.tpc), /時刻設定/); d.pcSync(d.cfg.tpc); break;
       case 'status': d.cfg.mgmt = ipOnly(val('[data-c=mgmt]')); watchTest(d, NL.u.ip2n(d.cfg.mgmt), /管理通信|送信不可/); d.statusSend(); break;
-      case 'ping': UI.lastDst = ipOnly(val('#tDst')); watchTest(d, NL.u.ip2n(UI.lastDst), /^Ping |送信不可/); d.ping(UI.lastDst); break;
-      case 'port': UI.lastDst = ipOnly(val('#tDst')); UI.lastPort = val('#tPort'); watchTest(d, NL.u.ip2n(UI.lastDst), / (OPEN|NG)$|送信不可/); d.portTest(val('#tProto'), UI.lastPort, UI.lastDst); break;
+      case 'ping': UI.lastDst = ipOnly(val('#tDst')); watchTest(d, NL.u.ip2n(UI.lastDst) || 0, /^Ping |送信不可|名前解決に失敗|名前「/); d.ping(UI.lastDst); break;
+      case 'port': UI.lastDst = ipOnly(val('#tDst')); UI.lastPort = val('#tPort'); watchTest(d, NL.u.ip2n(UI.lastDst) || 0, / (OPEN|NG)$|送信不可|名前解決に失敗|名前「/); d.portTest(val('#tProto'), UI.lastPort, UI.lastDst); break;
       case 'punplug': NL.setPlug(d.ports[+b.dataset.k].link, false); break;
       case 'pplug': NL.setPlug(d.ports[+b.dataset.k].link, true); break;
       case 'padmin': NL.setAdmin(d, +b.dataset.k, !d.ports[+b.dataset.k].admin); NL.log(d, 'info', `ポート ${d.ports[+b.dataset.k].name} を${d.ports[+b.dataset.k].admin ? '有効化' : '無効化'}`); break;
@@ -1504,6 +1519,10 @@
           if (l4.sntp) {
             const n = l4.sntp;
             s += `<div class="layer pay"><h5>SNTP（NTPv4 形式）</h5><table class="tbl mono"><tr><th>モード</th><td>${n.mode}（${n.mode === 3 ? 'クライアント要求' : 'サーバ応答'}）・VN ${n.vn}</td></tr>${n.mode === 4 ? `<tr><th>Stratum</th><td>${n.stratum}（${n.stratum === 1 ? '一次参照' : '二次参照'}・${esc(n.ref)}）</td></tr><tr><th>Originate（=T1）</th><td>${NL.fmtTs(n.org)}</td></tr><tr><th>Receive（=T2）</th><td>${NL.fmtTs(n.recv)}</td></tr><tr><th>Transmit（=T3）</th><td>${NL.fmtTs(n.xmt)}</td></tr>` : `<tr><th>Transmit（=T1）</th><td>${NL.fmtTs(n.xmt)}</td></tr>`}</table></div>`;
+          }
+          if (l4.dns) {
+            const n = l4.dns;
+            s += `<div class="layer pay"><h5>DNS ${n.qr ? '応答' : '問い合わせ'}（RFC 1035）</h5><table class="tbl mono"><tr><th>ID</th><td>${n.id}</td></tr><tr><th>問い合わせる名前</th><td>${esc(n.q)}</td></tr><tr><th>種類</th><td>${n.qtype}（IPv4 アドレス）</td></tr>${n.qr ? `<tr><th>結果</th><td>${n.rcode === 0 ? '0（成功）' : n.rcode === 3 ? '3（NXDOMAIN：その名前はない）' : n.rcode}</td></tr>${n.a ? `<tr><th>答え</th><td>${n2ip(n.a)}</td></tr>` : ''}` : ''}</table></div>`;
           }
           if (ip.tcp && l4.dp === 443) s += '<p class="note">このシミュレータは接続の確立（SYN → SYN/ACK）までを扱い、HTTPS の中身（アプリケーション層）は扱いません。</p>';
         }

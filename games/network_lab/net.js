@@ -69,7 +69,9 @@
     }
     return p;
   }
-  NL.u = { ip2n, n2ip, pmask, netOf, isLL, isPrivate, parsePrefix, mask: (p) => n2ip(pmask(p)) };
+  // 名前（ホスト名・ドメイン名）の形：英数字・ハイフン・ドットで、英字を 1 つ以上含む（RFC 1034 §3.5 の形を簡略化）
+  const isName = (s) => /^(?=.*[a-z])[a-z0-9-]+(\.[a-z0-9-]+)*\.?$/i.test(String(s || '').trim());
+  NL.u = { ip2n, n2ip, pmask, netOf, isLL, isPrivate, parsePrefix, isName, mask: (p) => n2ip(pmask(p)) };
 
   function mulberry(a) {
     return function () {
@@ -187,6 +189,7 @@
     encoder: { label: 'ビデオエンコーダ', cls: 'host', auto: true, watch: true },
     server: { label: 'オンプレサーバ', cls: 'host' },
     sntp: { label: 'SNTPサーバ', cls: 'host' },
+    dns: { label: 'DNSサーバ', cls: 'host' },
     mgmt: { label: '管理サーバ', cls: 'host' },
     switch: { label: 'L2スイッチ', cls: 'switch' },
     router: { label: '拠点ルータ', cls: 'router' },
@@ -194,7 +197,7 @@
   });
   NL.SVC_NAMES = {
     icmp: 'Ping応答（ICMP Echo）', 'tcp/22': 'SSH', 'tcp/80': 'HTTP（設定画面）', 'tcp/443': 'HTTPS',
-    'tcp/554': 'RTSP（映像配信）', 'tcp/502': 'Modbus/TCP', 'udp/123': 'SNTP / NTP', 'udp/67': 'DHCP サーバ',
+    'tcp/554': 'RTSP（映像配信）', 'tcp/502': 'Modbus/TCP', 'udp/123': 'SNTP / NTP', 'udp/67': 'DHCP サーバ', 'udp/53': 'DNS（名前解決）',
   };
   const SVC_BY = {
     camera: { 'tcp/80': 'open', 'tcp/443': 'open', 'tcp/554': 'open' },
@@ -204,6 +207,7 @@
     dvr: { 'tcp/80': 'open', 'tcp/443': 'open' },
     encoder: { 'tcp/80': 'closed', 'tcp/443': 'open', 'tcp/554': 'closed' },
     sntp: { 'udp/123': 'open' },
+    dns: { 'udp/53': 'open' },
     mgmt: { 'tcp/443': 'open', 'tcp/22': 'open' },
     server: { 'tcp/22': 'open', 'tcp/443': 'open' },
   };
@@ -232,6 +236,7 @@
     nvr8l: { type: 'nvr', cat: 'dev', label: 'ネットワーク録画機 NVR-8L（8ch・8 TB）', short: 'NVR-8L', power: 'ac', ch: 8, tb: 8, price: 3, spec: 'RJ45×1 ／ AC 電源 ／ 録画できるカメラ 8 台まで ／ HDD 8 TB ／ カメラの映像を RTSP（TCP 554）で受け取る' },
     nvr16: { type: 'nvr', cat: 'dev', label: 'ネットワーク録画機 NVR-16（16ch・12 TB）', short: 'NVR-16', power: 'ac', ch: 16, tb: 12, price: 4, spec: 'RJ45×1 ／ AC 電源 ／ 録画できるカメラ 16 台まで ／ HDD 12 TB ／ カメラの映像を RTSP（TCP 554）で受け取る' },
     sntp: { type: 'sntp', cat: 'dev', label: 'SNTPサーバ（GPS受信機付き）', short: 'SNTPサーバ', power: 'ac', spec: 'RJ45×1 ／ AC 電源 ／ GPS から時刻を得る Stratum 1' },
+    dns: { type: 'dns', cat: 'dev', label: 'DNSサーバ（社内・名前解決）', short: 'DNSサーバ', art: 'server', power: 'ac', spec: 'RJ45×1 ／ AC 電源 ／ 名前と IP アドレスの対応表（A レコード）を持ち、UDP 53 で問い合わせに答える（RFC 1034・1035）' },
     switch: { type: 'switch', cat: 'dev', label: 'L2スイッチ（PoE非対応）', short: 'L2スイッチ', power: 'ac', ports: [1, 2, 3, 4, 5, 6, 7, 8].map((i) => RJ('P' + i)), spec: 'RJ45×8 ／ PoE 給電なし ／ AC 電源' },
     coresw: { type: 'switch', cat: 'dev', label: 'コアスイッチ（L2・SFP×4）', short: 'コアスイッチ', power: 'ac', ports: [1, 2, 3, 4, 5, 6, 7, 8].map((i) => RJ('P' + i)).concat([SF('S1'), SF('S2'), SF('S3'), SF('S4')]), spec: 'RJ45×8 ＋ SFP スロット×4 ／ PoE 給電なし ／ AC 電源。各階のスイッチをまとめる幹線用' },
     segsw: { type: 'switch', cat: 'dev', label: 'セグメント切替スイッチ（PoE・8 ポート）', short: 'セグメント切替SW', power: 'ac', seg: true, ports: [1, 2, 3, 4, 5, 6, 7, 8].map((i) => RJ('P' + i, 'at')), spec: 'RJ45×8（PoE+ IEEE 802.3at 給電）／ ポートごとにセグメント A・B・C を選ぶ（違うセグメントのポートどうしは通信できない。ポートベース VLAN と同じ考え方）／ AC 電源' },
@@ -249,7 +254,7 @@
     smf: { cat: 'cable', label: '光ファイバー（シングルモード 9/125 µm）', short: '光ファイバーSM', spec: 'SFP ⇔ SFP ／ 1000BASE-LX と組み合わせて最大 5 km' },
   };
   // 部材の概要（何をするための機器か）。ⓘ とカタログの先頭に出す（SPEC §3.1・Issue #7）
-  const ABOUT = {"laptop": "設定や確認に使う作業用のパソコン。機器の設定画面を開いたり、Ping で通信を確かめたりする", "camll": "IP アドレスの設定を持たず、つないだネットワークの中で 169.254.x.x を自分で選んで名乗るカメラ。同じセグメントの機器とだけ通信できる", "segsw": "ポートを A・B・C のグループ（セグメント）に分けられる PoE スイッチ。違うセグメントどうしは通信できず、ポートの所属を切り替えて使い分ける", "camera": "映像を撮って、ネットワーク（LAN）で録画機に送るカメラ。壁に付けて決まった方向を撮る", "ptz": "遠隔操作で向き（パン・チルト）と倍率（ズーム）を変えられるネットワークカメラ。広い場所を 1 台で見回す", "dome": "半球のカバーに入った天井付けのネットワークカメラ。目立ちにくく、どこを撮っているかわかりにくい", "bullet": "筒形で屋外向きのネットワークカメラ。赤外線で夜も撮れる", "fisheye": "魚眼レンズで、天井から部屋全体を 1 台で見渡すネットワークカメラ", "acam": "IP アドレスを持たない古い方式のカメラ。映像は同軸ケーブル、電源は DC 電源ケーブルで別に送る", "acamp": "IP アドレスを持たない古い方式のカメラ。同軸ケーブル 1 本で、映像と電源（同軸給電）を送る", "psu": "コンセントの電気を DC 12 V に変えて、DC 別配線のアナログカメラに電源を送る装置", "dvr4": "アナログカメラの映像を同軸ケーブルで受けて録画する、古い方式の録画機", "encoder": "アナログカメラの映像を IP（ネットワーク）の映像に変える変換器。録画機（NVR）からはネットワークカメラに見える", "encoderp": "アナログカメラの映像を IP の映像に変える変換器。同軸給電でカメラに電源も送れる", "controller": "工場の機械などを動かす制御機器。状態をクラウドの管理サーバへ送る", "nvr4": "ネットワークカメラの映像を LAN 経由で受けて、HDD に録画する機器（4 台まで）", "nvr8": "ネットワークカメラの映像を LAN 経由で受けて、HDD に録画する機器（8 台まで）", "nvr8l": "ネットワークカメラの映像を LAN 経由で受けて、HDD に録画する機器（8 台まで・大容量）", "nvr16": "ネットワークカメラの映像を LAN 経由で受けて、HDD に録画する機器（16 台まで）", "sntp": "ネットワーク上の機器に正しい時刻を配るサーバ。機器はここに時刻を問い合わせて合わせる", "switch": "LAN ケーブルで機器どうしをつなぎ、同じネットワークの中で通信を届ける機器（電源は送らない）", "coresw": "各階・各場所のスイッチを 1 か所にまとめる幹線用のスイッチ。光ファイバーの口（SFP）が多い", "poesw": "LAN ケーブルで機器どうしをつなぎ、カメラなどに電源（PoE）も送るスイッチ。光ファイバーの口（SFP）も持つ", "injector": "PoE に対応していないスイッチとカメラの間に入れて、LAN ケーブルに電源を足す機器", "mc": "光ファイバーと LAN ケーブルの信号を変換する中継器。100 m より遠い場所へ延ばすときに使い、LAN 側に PoE で電源も送る", "router": "別のネットワーク（拠点の LAN とインターネットなど）の間で通信を中継する機器。NAT・ファイアウォール・DHCP も受け持つ", "onu": "通信事業者の光回線の終端装置。ここからインターネットへつながる", "sfp-sx": "スイッチなどの SFP スロットに挿して、マルチモード光ファイバーをつなげるようにする部品（550 m まで）", "sfp-lx": "スイッチなどの SFP スロットに挿して、シングルモード光ファイバーをつなげるようにする部品（5 km まで）", "utp": "機器どうしをつなぐ一般的なケーブル。PoE の電源も通る（100 m まで）", "mmf": "光で信号を送るケーブル。LAN ケーブルが届かない数百 m の距離に使う（SFP-SX と組み合わせる）", "smf": "光で信号を送るケーブル。km 単位の長い距離に使う（SFP-LX と組み合わせる）", "dcw": "DC 電源ユニットからアナログカメラへ電源だけを送るケーブル", "coax": "アナログカメラの映像を送るケーブル。同軸給電のカメラには電源も送る"};
+  const ABOUT = {"laptop": "設定や確認に使う作業用のパソコン。機器の設定画面を開いたり、Ping で通信を確かめたりする", "camll": "IP アドレスの設定を持たず、つないだネットワークの中で 169.254.x.x を自分で選んで名乗るカメラ。同じセグメントの機器とだけ通信できる", "segsw": "ポートを A・B・C のグループ（セグメント）に分けられる PoE スイッチ。違うセグメントどうしは通信できず、ポートの所属を切り替えて使い分ける", "camera": "映像を撮って、ネットワーク（LAN）で録画機に送るカメラ。壁に付けて決まった方向を撮る", "ptz": "遠隔操作で向き（パン・チルト）と倍率（ズーム）を変えられるネットワークカメラ。広い場所を 1 台で見回す", "dome": "半球のカバーに入った天井付けのネットワークカメラ。目立ちにくく、どこを撮っているかわかりにくい", "bullet": "筒形で屋外向きのネットワークカメラ。赤外線で夜も撮れる", "fisheye": "魚眼レンズで、天井から部屋全体を 1 台で見渡すネットワークカメラ", "acam": "IP アドレスを持たない古い方式のカメラ。映像は同軸ケーブル、電源は DC 電源ケーブルで別に送る", "acamp": "IP アドレスを持たない古い方式のカメラ。同軸ケーブル 1 本で、映像と電源（同軸給電）を送る", "psu": "コンセントの電気を DC 12 V に変えて、DC 別配線のアナログカメラに電源を送る装置", "dvr4": "アナログカメラの映像を同軸ケーブルで受けて録画する、古い方式の録画機", "encoder": "アナログカメラの映像を IP（ネットワーク）の映像に変える変換器。録画機（NVR）からはネットワークカメラに見える", "encoderp": "アナログカメラの映像を IP の映像に変える変換器。同軸給電でカメラに電源も送れる", "controller": "工場の機械などを動かす制御機器。状態をクラウドの管理サーバへ送る", "nvr4": "ネットワークカメラの映像を LAN 経由で受けて、HDD に録画する機器（4 台まで）", "nvr8": "ネットワークカメラの映像を LAN 経由で受けて、HDD に録画する機器（8 台まで）", "nvr8l": "ネットワークカメラの映像を LAN 経由で受けて、HDD に録画する機器（8 台まで・大容量）", "nvr16": "ネットワークカメラの映像を LAN 経由で受けて、HDD に録画する機器（16 台まで）", "dns": "機器の名前（例：nvr.site.example）を IP アドレスに変える問い合わせに答えるサーバ。名前と IP アドレスの対応表を持つ", "sntp": "ネットワーク上の機器に正しい時刻を配るサーバ。機器はここに時刻を問い合わせて合わせる", "switch": "LAN ケーブルで機器どうしをつなぎ、同じネットワークの中で通信を届ける機器（電源は送らない）", "coresw": "各階・各場所のスイッチを 1 か所にまとめる幹線用のスイッチ。光ファイバーの口（SFP）が多い", "poesw": "LAN ケーブルで機器どうしをつなぎ、カメラなどに電源（PoE）も送るスイッチ。光ファイバーの口（SFP）も持つ", "injector": "PoE に対応していないスイッチとカメラの間に入れて、LAN ケーブルに電源を足す機器", "mc": "光ファイバーと LAN ケーブルの信号を変換する中継器。100 m より遠い場所へ延ばすときに使い、LAN 側に PoE で電源も送る", "router": "別のネットワーク（拠点の LAN とインターネットなど）の間で通信を中継する機器。NAT・ファイアウォール・DHCP も受け持つ", "onu": "通信事業者の光回線の終端装置。ここからインターネットへつながる", "sfp-sx": "スイッチなどの SFP スロットに挿して、マルチモード光ファイバーをつなげるようにする部品（550 m まで）", "sfp-lx": "スイッチなどの SFP スロットに挿して、シングルモード光ファイバーをつなげるようにする部品（5 km まで）", "utp": "機器どうしをつなぐ一般的なケーブル。PoE の電源も通る（100 m まで）", "mmf": "光で信号を送るケーブル。LAN ケーブルが届かない数百 m の距離に使う（SFP-SX と組み合わせる）", "smf": "光で信号を送るケーブル。km 単位の長い距離に使う（SFP-LX と組み合わせる）", "dcw": "DC 電源ユニットからアナログカメラへ電源だけを送るケーブル", "coax": "アナログカメラの映像を送るケーブル。同軸給電のカメラには電源も送る"};
   Object.keys(ABOUT).forEach((k) => { if (NL.ITEMS[k]) NL.ITEMS[k].about = ABOUT[k]; });
   NL.CABLE = {
     utp: { label: 'LANケーブル', port: 'rj45', max: 100 },
@@ -527,6 +532,7 @@
       const u = ip.udp;
       if (u.dhcp) return 'DHCP ' + u.dhcp.op;
       if (u.sntp) return u.sntp.mode === 3 ? 'SNTP 要求' : 'SNTP 応答';
+      if (u.dns) return u.dns.qr ? 'DNS 応答' : 'DNS 問い合わせ';
       return 'UDP :' + u.dp;
     }
     if (ip.proto === 'TCP') return 'TCP ' + ip.tcp.flags;
@@ -625,7 +631,7 @@
       if (itB && itB.bnc) for (let i = 1; i <= itB.bnc; i++) this.addPort(itB.bnc > 1 ? 'CH' + i : 'VIDEO IN', { kind: 'bnc', pse: itB.poc ? 'poc' : null });
       this.mac = genMac();
       this.pi = 0;
-      this.cfg = Object.assign({ mode: o.item && NL.ITEMS[o.item].llOnly ? 'll' : 'dhcp', ip: '', mask: '255.255.255.0', gw: '', sntp: '', mgmt: '' }, o.cfg || {});
+      this.cfg = Object.assign({ mode: o.item && NL.ITEMS[o.item].llOnly ? 'll' : 'dhcp', ip: '', mask: '255.255.255.0', gw: '', sntp: '', mgmt: '', dns: '' }, o.cfg || {});
       if (o.item && NL.ITEMS[o.item].llOnly) this.cfg.mode = 'll'; // 設定の項目を持たないカメラ
       this.ip = 0; this.prefix = 0; this.gw = 0; this.src = null; this.phase = 'down';
       this.arp = new Map(); this.pend = new Map(); this.ops = new Map();
@@ -805,10 +811,10 @@
         const wasLL = this.src === 'linklocal';
         this.cancelOps();
         this.ip = d.yiaddr; this.prefix = d.prefix; this.gw = d.router || 0;
-        this.dhcpOpt = { sntp: d.ntp || 0 };
+        this.dhcpOpt = { sntp: d.ntp || 0, dns: d.dns || 0 };
         this.src = 'dhcp'; this.phase = 'ok';
         this.arp.clear();
-        NL.log(this, 'ok', `DHCP ACK: ${n2ip(this.ip)}/${this.prefix}・GW ${n2ip(this.gw)} を取得${d.ntp ? `・NTPサーバ ${n2ip(d.ntp)}（オプション42）` : ''}${wasLL ? '（リンクローカルから切り替え）' : ''}`);
+        NL.log(this, 'ok', `DHCP ACK: ${n2ip(this.ip)}/${this.prefix}・GW ${n2ip(this.gw)} を取得${d.ntp ? `・NTPサーバ ${n2ip(d.ntp)}（オプション42）` : ''}${d.dns ? `・DNSサーバ ${n2ip(d.dns)}（オプション6）` : ''}${wasLL ? '（リンクローカルから切り替え）' : ''}`);
         NL.fx(this, 'ok', 'DHCP 取得');
         this.announce(1);
         this.services();
@@ -917,8 +923,10 @@
     }
 
     ping(dstS) {
+      if (ip2n(dstS) == null && isName(dstS)) { this.resolve(dstS, (ip) => { this._byName = dstS; this.ping(n2ip(ip)); this._byName = null; }); return; }
+      const byName = this._byName;
       const dst = ip2n(dstS);
-      if (dst == null) { NL.log(this, 'err', `宛先IPアドレス「${dstS}」の形式が不正です`); return; }
+      if (dst == null) { NL.log(this, 'err', `宛先「${dstS}」は IP アドレスでも名前でもありません`); return; }
       const id = 1 + Math.floor(S.rng() * 65000);
       const t0 = S.t;
       NL.log(this, 'info', `Ping 開始: ${this.ip ? n2ip(this.ip) : '(IPなし)'} → ${n2ip(dst)}`);
@@ -926,8 +934,9 @@
         ok: () => {
           NL.log(this, 'ok', `Ping 成功: ${n2ip(dst)} から応答（往復 ${(S.t - t0).toFixed(0)} ms ※シミュレーション時間）`);
           NL.fx(this, 'ok', 'Ping OK');
-          this.lastTest = { kind: 'ping', dst, ok: true };
+          this.lastTest = { kind: 'ping', dst, ok: true, name: byName };
           NL.emit('ping', { src: this, dst }, this.id + '>' + dst);
+          if (byName) NL.emit('pingname', { src: this, dst, name: byName }, this.id + '>' + byName.toLowerCase());
         },
         fail: (m) => {
           NL.log(this, 'err', `Ping 失敗: ${m}`);
@@ -940,6 +949,7 @@
       this.sendIp(dst, { proto: 'ICMP', icmp: { type: 8, code: 0, id, seq: 1 } }, { onFail: (m) => o.fail(m), quiet: false });
     }
     portTest(proto, port, dstS) {
+      if (ip2n(dstS) == null && isName(dstS)) { this.resolve(dstS, (ip) => this.portTest(proto, port, n2ip(ip))); return; }
       const dst = ip2n(dstS);
       port = +port;
       if (dst == null || !(port > 0 && port < 65536)) { NL.log(this, 'err', '宛先IP またはポート番号が不正です'); return; }
@@ -965,6 +975,46 @@
       });
       const l4 = proto === 'tcp' ? { proto: 'TCP', tcp: { sp, dp: port, flags: 'SYN' } } : { proto: 'UDP', udp: { sp, dp: port, probe: true } };
       this.sendIp(dst, l4, { onFail: (m) => o.fail(m) });
+    }
+
+    // --- DNS（名前解決。RFC 1034・1035）：名前 → IP アドレス（A レコード）。UDP 53 で DNS サーバに問い合わせる ---
+    dnsTarget() {
+      const s = String(this.cfg.dns || '').trim();
+      if (s) return ip2n(s) || 0;
+      return this.dhcpOpt.dns || 0;
+    }
+    resolve(name, ok) {
+      const q = String(name).trim().replace(/\.$/, '').toLowerCase();
+      const srv = this.dnsTarget();
+      if (!srv) { NL.log(this, 'err', `名前「${q}」を調べられません：DNSサーバが設定されていません（DHCP でも配られていません）`); NL.fx(this, 'err', 'DNS 未設定'); this.lastTest = { kind: 'dns', name: q, ok: false, msg: 'DNSサーバ未設定' }; NL.emit('dnsfail', { src: this, name: q }, this.id + '>' + q); return; }
+      const sp = eph(), id = 1 + Math.floor(S.rng() * 65000);
+      const fail = (m) => { NL.log(this, 'err', `名前解決に失敗：${q} → ${m}`); NL.fx(this, 'err', 'DNS ✕'); this.lastTest = { kind: 'dns', name: q, ok: false, msg: m }; NL.emit('dnsfail', { src: this, name: q }, this.id + '>' + q); };
+      const o = this.op('udp:' + sp, T.PING_TIMEOUT, {
+        ok: (ip) => {
+          const r = ip.udp.dns;
+          if (!r || !r.qr) return;
+          if (r.rcode === 0 && r.a) { NL.log(this, 'ok', `名前解決：${q} → ${n2ip(r.a)}（DNS サーバ ${n2ip(ip.src)} の A レコード）`); NL.fx(this, 'ok', 'DNS ✓'); NL.emit('dnsok', { src: this, name: q, ip: r.a }, this.id + '>' + q); ok(r.a); }
+          else fail(r.rcode === 3 ? 'その名前は登録されていません（NXDOMAIN）' : 'DNS サーバがエラーを返しました');
+        },
+        icmpErr: (code, msg) => { if (code === 3) NL.emit('dnsportclosed', { src: this }, this.id); fail(msg); },
+        fail: (m) => fail(m),
+        timeoutMsg: '応答なし（タイムアウト）: DNS サーバの IP・経路・UDP 53 を確認してください',
+      });
+      NL.log(this, 'info', `DNS 問い合わせ：「${q} の IP アドレスは？」（A レコード）${this.ip ? n2ip(this.ip) : '(IPなし)'}:${sp} → ${n2ip(srv)}:53（UDP）`);
+      this.sendIp(srv, { proto: 'UDP', udp: { sp, dp: 53, dns: { id, qr: 0, q, qtype: 'A' } } }, { onFail: (m) => o.fail(m) });
+    }
+    dnsRecords() {
+      const m = new Map();
+      String(this.cfg.records || '').split(/\n/).forEach((ln) => { const [n, a] = ln.trim().split(/[\s,、]+/); if (n && a && ip2n(a) != null) m.set(n.replace(/\.$/, '').toLowerCase(), ip2n(a)); });
+      return m;
+    }
+    dnsServe(ip) {
+      const u = ip.udp, q = u.dns.q;
+      const a = this.dnsRecords().get(q);
+      NL.log(this, a ? 'info' : 'warn', a ? `DNS 問い合わせを受信（UDP 53 OPEN）：${q} → ${n2ip(a)} を応答` : `DNS 問い合わせを受信：${q} は登録がない → NXDOMAIN（名前がない）を応答`);
+      this.timer('dns', 40, () => {
+        this.sendIp(ip.src, { proto: 'UDP', udp: { sp: 53, dp: u.sp, dns: { id: u.dns.id, qr: 1, q, qtype: 'A', rcode: a ? 0 : 3, a: a || 0 } } }, { quiet: true });
+      });
     }
 
     // --- SNTP クライアント（RFC 4330） ---
@@ -1124,6 +1174,7 @@
         return;
       }
       if (u.dp === 123 && u.sntp && u.sntp.mode === 3 && this.type === 'sntp') { this.sntpServe(ip); return; }
+      if (u.dp === 53 && u.dns && !u.dns.qr && this.type === 'dns') { this.dnsServe(ip); return; }
       NL.log(this, 'info', `UDP ${u.dp} で受信（OPEN）`);
       if (u.probe) this.sendIp(ip.src, { proto: 'UDP', udp: { sp: u.dp, dp: u.sp, reply: true } }, { quiet: true });
     }
@@ -1414,9 +1465,10 @@
       if (!op) return;
       if (op === 'ACK') this.dhcp.leases[d.chaddr] = ip;
       const ntp = ip2n(this.dhcp.ntp) || 0;
-      const f = { src: i.mac, dst: BC, type: 'IPv4', ip: { src: i.ip, dst: BCIP, ttl: 64, proto: 'UDP', udp: { sp: 67, dp: 68, dhcp: { op, xid: d.xid, chaddr: d.chaddr, yiaddr: ip, prefix: i.prefix, router: i.ip, ntp } } } };
+      const dns = ip2n(this.dhcp.dns || '') || 0;
+      const f = { src: i.mac, dst: BC, type: 'IPv4', ip: { src: i.ip, dst: BCIP, ttl: 64, proto: 'UDP', udp: { sp: 67, dp: 68, dhcp: { op, xid: d.xid, chaddr: d.chaddr, yiaddr: ip, prefix: i.prefix, router: i.ip, ntp, dns } } } };
       NL.tx(this, i.pi, f);
-      NL.log(this, 'tx', `DHCP ${op}: ${n2ip(ip)}/${i.prefix}、GW ${n2ip(i.ip)}${ntp ? `、NTP ${n2ip(ntp)}` : ''} を${op === 'OFFER' ? '提案' : '割り当て'}`, f);
+      NL.log(this, 'tx', `DHCP ${op}: ${n2ip(ip)}/${i.prefix}、GW ${n2ip(i.ip)}${ntp ? `、NTP ${n2ip(ntp)}` : ''}${dns ? `、DNS ${n2ip(dns)}` : ''} を${op === 'OFFER' ? '提案' : '割り当て'}`, f);
     }
   }
 

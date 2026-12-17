@@ -376,6 +376,60 @@
         ];
       },
     },
+    // ---------- Step 7（v7.13・SPEC §3.3）：名前で通信する（DNS） ----------
+    {
+      id: 's7', title: 'Step 7：名前で通信する（DNS・UDP 53）',
+      situation: '録画機やカメラを、IP アドレスではなく名前（nvr.site.example など）で呼べるようにします。事務所ラックには、名前と IP アドレスの対応表を持つ [[dns-server|DNS サーバ]]（192.168.10.53）があります。ノートPC から名前で Ping が届くようにしましょう。',
+      conditions: [
+        '名前は、例に使うために予約された「.example」で終わる名前を使います（RFC 2606）。',
+        'DNS サーバは設定済みです：192.168.10.53/24。対応表には録画機（nvr.site.example）だけが登録されています。',
+        'どの DNS サーバに名前を問い合わせるかは、機器ごとに設定します（DHCP で配ることもできます）。',
+      ],
+      docs: [
+        { t: '機器の一覧', head: ['機器', 'IP アドレス', '名前（登録したいもの）'], rows: [['ノートPC', '192.168.10.30/24', '—'], ['DNS サーバ', '192.168.10.53/24', '—'], ['録画機', '192.168.10.200/24', 'nvr.site.example（登録済み）'], ['カメラA', '192.168.10.11/24', 'camera-a.site.example（未登録）']] },
+      ],
+      layers: ['addr'],
+      build() {
+        site(['entrance', 'panel', 'rack']);
+        const sw = mk('poesw', 620, 420, { name: 'PoEスイッチ1' });
+        const cam = mk('camera', 170, 150, { name: 'カメラA', cfg: st('192.168.10.11') });
+        const pc = mk('laptop', 560, 180, { name: 'ノートPC', cfg: st('192.168.10.30') });
+        const dns = mk('dns', 730, 180, { name: 'DNSサーバ', cfg: Object.assign(st('192.168.10.53'), { records: 'nvr.site.example 192.168.10.200' }) });
+        const nvr = mk('nvr8', 730, 620, { name: '録画機', cfg: st('192.168.10.200') });
+        [cam, pc, dns, nvr].forEach((d) => wire(d, sw));
+        inv([{ item: 'utp', n: 1 }]);
+      },
+      goals: () => {
+        const pc = () => S.devs.find((d) => d.name === 'ノートPC');
+        const dns = () => S.devs.find((d) => d.type === 'dns');
+        const byName = (n) => !!pc() && !!S.flags['pingname:' + pc().id + '>' + n];
+        return [
+          { t: 'ノートPC から、名前で録画機に届く', subs: [
+            ['ノートPC の DNS サーバが 192.168.10.53', () => !!pc() && pc().dnsTarget() === ip2n('192.168.10.53')],
+            ['ノートPC から「nvr.site.example」に名前で Ping が届く', () => byName('nvr.site.example')],
+          ], hints: [
+            '名前で呼ぶには、まず「名前の IP アドレスは？」を DNS サーバに問い合わせます（[[udp|UDP]] 53）。どの DNS サーバに聞くかを、ノートPC に設定します。',
+            'ノートPC を選び、「IPアドレス設定」の「DNSサーバ」を入れて「設定を適用」を押します。そのあと「通信テスト」の宛先に名前を入れて Ping を押します。',
+            'DNSサーバ に 192.168.10.53 を入れて「設定を適用」→ 通信テストの宛先に nvr.site.example を入れて Ping。ログに「名前解決：nvr.site.example → 192.168.10.200」が出ます。',
+          ] },
+          { t: 'カメラA も名前で呼べるようにする', subs: [
+            ['DNS サーバの対応表に camera-a.site.example → 192.168.10.11 がある', () => !!dns() && dns().dnsRecords().get('camera-a.site.example') === ip2n('192.168.10.11')],
+            ['ノートPC から「camera-a.site.example」に名前で Ping が届く', () => byName('camera-a.site.example')],
+          ], hints: [
+            '表にない名前を問い合わせると、DNS サーバは「その名前はない（NXDOMAIN）」と答えます。先に、名前で Ping して確かめてみましょう。',
+            'DNS サーバを選ぶと、「名前の対応表（A レコード）」の欄があります。1 行に「名前 IP アドレス」を書きます。',
+            '対応表に「camera-a.site.example 192.168.10.11」の行を足して「登録を保存」→ ノートPC から camera-a.site.example に Ping。',
+          ] },
+          { t: '（任意）DNS サーバが待ち受けていないとどうなるか確かめる', opt: true, subs: [
+            ['DNS サーバの UDP 53 を CLOSED にして、名前解決が失敗するのを見る', () => !!S.flags.dnsportclosed],
+          ], hints: [
+            'DNS サーバを選ぶと、「ポート番号（待ち受け状態）」の欄があります。',
+            'UDP 53 を CLOSED にしてから、ノートPC で名前に Ping します。',
+            'ICMP「ポート到達不能」が返り、名前解決に失敗します。IP アドレスで Ping すると届くので、「名前が引けないだけ」と切り分けられます。確かめたら OPEN に戻しましょう。',
+          ] },
+        ];
+      },
+    },
     // ---------- 無限モード（SPEC §3.7）：Step 6 と同じ拠点に、ランダムな障害を 2〜4 個入れる ----------
     {
       id: 'inf', endless: true, title: 'Step ∞：無限モード（設計・設定・リプレイス・切り分け）',

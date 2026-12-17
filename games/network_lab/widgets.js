@@ -413,6 +413,56 @@
     };
   };
 
+  // レッスン「dns」：名前解決（RFC 1034・1035）。DNS サーバ 192.168.10.53 の対応表に、最初は録画機だけ。
+  W.dns = function (el, api) {
+    const rec = { 'nvr.site.example': '192.168.10.200' };
+    let dns = '', out = [], msg = '', cls = '', nm = '', ip = '';
+    const esc = (t) => String(t).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+    const draw = () => {
+      el.innerHTML = `<p>ノートPC 192.168.10.30 ／ DNS サーバ 192.168.10.53 ／ 録画機 192.168.10.200 ／ カメラA 192.168.10.11</p>
+        <label class="row">ノートPC の DNS サーバ <input class="mono" data-f="dns" value="${esc(dns)}" placeholder="例：192.168.10.53" style="width:12em"></label>
+        <p><b>DNS サーバの対応表（A レコード）</b></p><table class="tbl mono ts"><tr><th>名前</th><th>IP アドレス</th></tr>${Object.entries(rec).map(([n, a]) => `<tr><td>${n}</td><td>${a}</td></tr>`).join('')}</table>
+        <div class="btns"><input class="mono" data-f="nm" value="${esc(nm)}" placeholder="名前" style="width:13em"><input class="mono" data-f="ip" value="${esc(ip)}" placeholder="IP アドレス" style="width:9em"><button data-a="add">追加</button></div>
+        <div class="btns"><button data-a="p:nvr.site.example">nvr.site.example に Ping</button><button data-a="p:camera-a.site.example">camera-a.site.example に Ping</button></div>
+        <div class="mono ts">${out.map((t) => `<div>${t}</div>`).join('')}</div>
+        <p>DNS の問い合わせに使うのは？</p><div class="btns">${['UDP 53', 'UDP 123', 'TCP 80', 'UDP 67'].map((v, i) => `<button data-a="q:${i}">${v}</button>`).join('')}</div>
+        <p class="wmsg ${cls}">${msg}</p>`;
+    };
+    draw();
+    el.oninput = (e) => { const f = e.target.dataset.f; if (f === 'dns') dns = e.target.value.trim(); if (f === 'nm') nm = e.target.value.trim().toLowerCase(); if (f === 'ip') ip = e.target.value.trim(); };
+    el.onclick = (e) => {
+      const a = e.target.closest('[data-a]');
+      if (!a) return;
+      const k = a.dataset.a;
+      if (k.startsWith('p:')) {
+        const n = k.slice(2);
+        if (!dns) { out = [`✕ ${n}：DNS サーバが設定されていません（どこに聞けばよいかわからない）`]; msg = 'まず、ノートPC に DNS サーバの IP アドレスを入れます。'; cls = 'ng'; }
+        else if (dns !== '192.168.10.53') { out = [`→ ${dns} へ問い合わせ（UDP 53）…`, `✕ 返事がありません（そのアドレスに DNS サーバはいない）`]; msg = 'DNS サーバの IP アドレスを確かめましょう。'; cls = 'ng'; }
+        else if (!rec[n]) { out = [`→ 192.168.10.53 へ「${n} の A は？」（UDP 53）`, `← 「その名前はない（NXDOMAIN）」`]; msg = '対応表にない名前です。DNS サーバに登録しましょう。'; cls = 'ng'; }
+        else if (rec[n] !== { 'nvr.site.example': '192.168.10.200', 'camera-a.site.example': '192.168.10.11' }[n]) { out = [`→ 192.168.10.53 へ「${n} の A は？」（UDP 53）`, `← 「${rec[n]}」`, `→ ${rec[n]} へ Ping … ✕ 応答なし（その住所にカメラA はいない）`]; msg = '対応表の IP アドレスが違います。正しい IP アドレスで登録し直しましょう。'; cls = 'ng'; }
+        else {
+          out = [`→ 192.168.10.53 へ「${n} の A は？」（UDP 53）`, `← 「${rec[n]}」`, `→ ${rec[n]} へ Ping … ✓ 応答あり`];
+          if (n === 'nvr.site.example') { msg = '名前から IP アドレスがわかり、録画機に届きました。'; cls = 'ok'; api.done(0); }
+          else { msg = '登録した名前で、カメラにも届きました。'; cls = 'ok'; api.done(1); }
+        }
+        draw(); return;
+      }
+      if (k === 'add') {
+        if (!/^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(nm)) { msg = '名前は「camera-a.site.example」のように「.」で区切って入れます。'; cls = 'ng'; }
+        else if (!/^(\d{1,3}\.){3}\d{1,3}$/.test(ip) || ip.split('.').some((x) => +x > 255)) { msg = 'IP アドレスの形が正しくありません。'; cls = 'ng'; }
+        else if (nm === 'camera-a.site.example' && ip !== '192.168.10.11') { rec[nm] = ip; msg = '登録しました。ただし、カメラA の IP アドレスは 192.168.10.11 です。間違った対応は、違う機器に届いてしまいます。'; cls = 'ng'; }
+        else { rec[nm] = ip; msg = `${nm} → ${ip} を登録しました。`; cls = 'ok'; nm = ''; ip = ''; }
+        draw(); return;
+      }
+      if (k.startsWith('q:')) {
+        const i = +k.slice(2);
+        if (i === 0) { msg = '正解。DNS は UDP 53 を使います（RFC 1035）。'; cls = 'ok'; api.done(2); }
+        else { msg = ['', '123 は NTP・SNTP です。', '80 は HTTP（Web）です。', '67 は DHCP サーバです。'][i]; cls = 'ng'; }
+        draw();
+      }
+    };
+  };
+
   // レッスン「trouble」：症例で切り分け
   W.trouble = function (el, api) {
     const C = [
