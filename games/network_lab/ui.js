@@ -409,6 +409,7 @@
   }
   function hideDetailChip() { const c = $('#detailChip'); if (c) c.hidden = true; }
   UI.hideDetailChip = hideDetailChip;
+  UI.select = (d) => { select(d); setTab("dev"); };
   // 詳細欄が画面に入ったら、ボタンを消す
   window.addEventListener('scroll', () => { const c = $('#detailChip'); if (c && !c.hidden && $('#side').getBoundingClientRect().top < innerHeight * 0.6) c.hidden = true; }, { passive: true });
 
@@ -1079,7 +1080,7 @@
     ${d.type === 'nvr' ? `<section><h4>録画（カメラの登録）</h4>
       <p class="note">機種：${esc(d.label)}。録画できるカメラは <b>${d.ch} 台</b>まで、HDD は <b>${d.tb} TB</b>（1 TB＝10<sup>12</sup> バイト）。登録したカメラへ [[rtsp|RTSP]]（TCP 554）で接続し、映像を受け取って録画します（このシミュレータでは接続できるかだけを確かめます）。</p>
       <label class="recl">録画するカメラの IP（1 行に 1 台。改行・カンマ・スペースのどれで区切ってもよい）<textarea id="recCams" rows="4" placeholder="x.x.x.x" inputmode="text" autocapitalize="off" autocomplete="off" spellcheck="false">${esc(d.recList().join('\n'))}</textarea></label>
-      <div class="btns"><button class="pri" data-act="recset">登録を保存</button>${unap('rec')}<button data-act="reccheck">今すぐ接続を確認</button></div>
+      <div class="btns"><button class="pri" data-act="recset">登録を保存</button>${unap('rec')}<button data-act="reccheck">今すぐ接続を確認</button><button data-act="hddcalc">💾 容量を計算</button></div>
       <div data-dyn="rec"></div></section>` : ''}
     <section><h4>通信テスト</h4>
       <div class="row"><input id="tDst" placeholder="宛先IP x.x.x.x" value="${esc(UI.lastDst || '')}" inputmode="decimal"><button class="pri" data-act="ping">Ping</button></div>
@@ -1330,6 +1331,15 @@
         paneDev(); break;
       }
       case 'reccheck': watchTest(d, 0, /録画/); d.recCheck(); break;
+      case 'hddcalc': {
+        // 登録したカメラのビットレート（シミュレータの部材の値）から、容量の計算ツールに入れる
+        const by = {};
+        d.recList().forEach((ip) => { const c = NL.S.devs.find((x) => x.ip && NL.u.n2ip(x.ip) === ip || (x.cfg && x.cfg.ip === ip)); const it = c && c.item && NL.ITEMS[c.item]; const br = (it && it.br) || 4; by[br] = (by[br] || 0) + 1; });
+        const gs = Object.entries(by).map(([br, n], i) => NLTOOL.newGroup({ name: `登録したカメラ（${br} Mbps）`, n, res: '', br: String(br), mode: 'cont' }));
+        NLL.openTool({ groups: gs.length ? gs : [NLTOOL.newGroup({ name: 'カメラ', n: d.ch || 4, res: '' })],
+          from: `${d.name}（${d.ch} 台まで・HDD ${d.tb} TB）${gs.length ? `に登録したカメラ ${d.recList().length} 台を入れました。ビットレートはシミュレータの部材の例の値です。` : 'から開きました。カメラを登録すると、その台数とビットレートが入ります。'}` });
+        break;
+      }
       case 'pcsync': d.cfg.tpc = ipOnly(val('[data-c=tpc]')); dropDraft(d, 'sntp'); updUnap(d); watchTest(d, NL.u.ip2n(d.cfg.tpc), /時刻設定/); d.pcSync(d.cfg.tpc); break;
       case 'status': d.cfg.mgmt = ipOnly(val('[data-c=mgmt]')); watchTest(d, NL.u.ip2n(d.cfg.mgmt), /管理通信|送信不可/); d.statusSend(); break;
       case 'ping': UI.lastDst = ipOnly(val('#tDst')); watchTest(d, NL.u.ip2n(UI.lastDst), /^Ping |送信不可/); d.ping(UI.lastDst); break;

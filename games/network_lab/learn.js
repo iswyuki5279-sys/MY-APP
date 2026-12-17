@@ -97,7 +97,7 @@
   // ---------- モード切り替え ----------
   let mode = 'sim';
   const learn = $('#learn');
-  const MODE_NAME = { sim: 'シミュレータ', drill: '学習', practice: '学習（練習問題）', dict: '用語辞典', report: '教材レビューレポート', catalog: '実機の仕様（カタログ）' };
+  const MODE_NAME = { sim: 'シミュレータ', drill: '学習', practice: '学習（練習問題）', dict: '用語辞典', report: '教材レビューレポート', catalog: '実機の仕様（カタログ）', tool: 'ツール' };
   function setMode(m) {
     if (m === 'home') m = 'sim'; // v7.8：ホームは廃止（続きからは学習の先頭）
     if (m === 'practice' && !PR) m = 'drill'; // v7.8：練習のテーマ一覧は学習に統合
@@ -114,6 +114,8 @@
     if (m === 'drill') renderDrill();
     if (m === 'practice') renderPractice();
     if (m !== 'report') learn.onclick = null;
+    learn.oninput = null;
+    if (m === 'tool' && window.NLTOOL) NLTOOL.render(learn);
     if (m === 'report') renderReport();
     window.scrollTo(0, 0);
   }
@@ -480,7 +482,7 @@
   try {
     const sp = new URLSearchParams(location.search);
     const m = sp.get('mode');
-    if (['home', 'sim', 'drill', 'dict', 'practice', 'report', 'catalog'].includes(m)) setMode(m);
+    if (['home', 'sim', 'drill', 'dict', 'practice', 'report', 'catalog', 'tool'].includes(m)) setMode(m);
     else if (!sp.get('step') && sp.get('lesson') == null && !sp.get('practice')) setMode('sim');
     else setMode('sim');
     const ls = sp.get('lesson');
