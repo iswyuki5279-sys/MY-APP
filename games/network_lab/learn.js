@@ -101,6 +101,8 @@
   function setMode(m) {
     if (m === 'home') m = 'sim'; // v7.8：ホームは廃止（続きからは学習の先頭）
     if (m === 'practice' && !PR) m = 'drill'; // v7.8：練習のテーマ一覧は学習に統合
+    if (m === 'catalog' || m === 'tool') { if (NLL.openFloat) { NLL.openFloat(m); return; } m = 'sim'; } // v7.10：カタログ・ツールは重ねて開く
+    if (NLL.closeFloat) NLL.closeFloat();
     mode = m;
     if (P && P.scene) P.scene.stop();
     document.querySelectorAll('#dock [data-m]').forEach((b) => b.classList.toggle('on', b.dataset.m === m || (['report', 'practice'].includes(m) && b.dataset.m === 'drill')));
@@ -109,14 +111,13 @@
     $('#main').hidden = m !== 'sim';
     document.querySelectorAll('.simonly').forEach((x) => { x.hidden = m !== 'sim'; });
     learn.hidden = m === 'sim';
-    if (m === 'catalog' && NLL.renderCatalog) NLL.renderCatalog(learn);
     if (m === 'dict') renderDict();
     if (m === 'drill') renderDrill();
     if (m === 'practice') renderPractice();
     if (m !== 'report') learn.onclick = null;
     learn.oninput = null;
-    if (m === 'tool' && window.NLTOOL) NLTOOL.render(learn);
     if (m === 'report') renderReport();
+    if (NLL.hlDock) NLL.hlDock();
     window.scrollTo(0, 0);
   }
   NLL.setMode = setMode;

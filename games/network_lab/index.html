@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>NETWORK LAB | ネットワーク基礎シミュレータ</title>
-<link rel="stylesheet" href="./net.css?v=7.9">
+<link rel="stylesheet" href="./net.css?v=7.10">
 </head>
 <body>
 <header id="bar">
@@ -70,29 +70,30 @@
 <div id="learn" hidden></div>
 <div id="termPop" hidden></div>
 <div id="toast"></div>
+<div id="fpanel" hidden role="dialog" aria-labelledby="fpTitle"><div class="fphead"><b id="fpTitle"></b><span id="fpAct"></span><button id="fpClose" aria-label="閉じる">✕ 閉じる</button></div><div id="fpBody"></div><button id="fpTop" hidden aria-label="いちばん上へ">↑</button></div>
 <nav id="dock" aria-label="メニュー">
   <button data-m="sim"><i data-ic="sim"></i><span>シミュレータ</span></button>
   <button data-m="drill"><i data-ic="lesson"></i><span>学習</span></button>
-  <button data-m="tool"><i data-ic="tool"></i><span>ツール</span></button>
-  <button data-m="catalog"><i data-ic="catalog"></i><span>カタログ</span></button>
+  <button data-fp="tool"><i data-ic="tool"></i><span>ツール</span></button>
+  <button data-fp="catalog"><i data-ic="catalog"></i><span>カタログ</span></button>
   <button data-m="dict"><i data-ic="dict"></i><span>辞典</span></button>
   <button id="menuBtn" aria-haspopup="dialog"><i data-ic="menu"></i><span>メニュー</span></button>
 </nav>
 <div id="menu" hidden></div>
 <input type="file" id="restoreFile" accept="application/json,.json" hidden>
-<script src="./glossary.js?v=7.9"></script>
-<script src="./art.js?v=7.9"></script>
-<script src="./net.js?v=7.9"></script>
-<script src="./scenarios.js?v=7.9"></script>
-<script src="./endless.js?v=7.9"></script>
-<script src="./ui.js?v=7.9"></script>
-<script src="./scenes.js?v=7.9"></script>
-<script src="./widgets.js?v=7.9"></script>
-<script src="./lessons.js?v=7.9"></script>
-<script src="./practice.js?v=7.9"></script>
-<script src="./review.js?v=7.9"></script>
-<script src="./learn.js?v=7.9"></script>
-<script src="./tool.js?v=7.9"></script>
-<script src="./shell.js?v=7.9"></script>
+<script src="./glossary.js?v=7.10"></script>
+<script src="./art.js?v=7.10"></script>
+<script src="./net.js?v=7.10"></script>
+<script src="./scenarios.js?v=7.10"></script>
+<script src="./endless.js?v=7.10"></script>
+<script src="./ui.js?v=7.10"></script>
+<script src="./scenes.js?v=7.10"></script>
+<script src="./widgets.js?v=7.10"></script>
+<script src="./lessons.js?v=7.10"></script>
+<script src="./practice.js?v=7.10"></script>
+<script src="./review.js?v=7.10"></script>
+<script src="./learn.js?v=7.10"></script>
+<script src="./tool.js?v=7.10"></script>
+<script src="./shell.js?v=7.10"></script>
 </body>
 </html>

@@ -68,8 +68,7 @@
 
   // ---------- ☰ メニュー ----------
   const menu = $('#menu');
-  let view = 'top', clearSure = false, toolPrefill = null;
-  NLL.openTool = (pre) => { toolPrefill = pre || null; openMenu('tool'); };
+  let view = 'top', clearSure = false;
   function openMenu(v = 'top') { view = v; clearSure = false; renderMenu(); menu.hidden = false; document.body.classList.add('menuopen'); }
   function closeMenu() { menu.hidden = true; document.body.classList.remove('menuopen'); }
   NLL.openMenu = openMenu;
@@ -79,7 +78,7 @@
   }
   // ---------- 実機の仕様（参考）（v7.5・v7.7 で詳細と録画機・周辺機器・SPEC §4.6）----------
   // メーカーの公開資料から数値の仕様だけを自前の表にしたもの。データ（catalog/catalog_data.js）は開いたときに読み込む
-  const CAT = { mk: 'all', tab: 'cam', shape: 'all', out: 'all', rt: 'all', pc: 'all', q: '', req: {}, fl: {}, ai: [], unk: false, sort: 'model', dir: 1, open: false };
+  const CAT = { mk: 'all', tab: 'cam', shape: 'all', out: 'all', rt: 'all', pc: 'all', q: '', req: {}, fl: {}, ai: [], unk: false, sort: 'model', dir: 1, open: false, cmp: [], view: 'list', back: null, openKey: null };
   const SHAPE = { box: ['ボックス', 'camera'], bullet: ['バレット', 'bullet'], dome: ['ドーム', 'dome'], pano: ['全方位・マルチセンサー', 'fisheye'], ptz: ['PTZ', 'ptz'] };
   const RTYPE = { nvr: ['NVR（IP カメラ用）', 'nvr'], dvr: ['DVR（アナログ用）', 'dvr'], hybrid: ['ハイブリッド（両方）', 'dvr'] };
   const PCAT = { poe_switch: ['PoE スイッチ', 'poesw'], injector: ['PoE インジェクタ', 'injector'], encoder: ['エンコーダ', 'encoder'], coax_lan: ['同軸 LAN 変換', 'mc'], media_converter: ['メディアコンバータ', 'mc'], other: ['その他', 'server'] };
@@ -90,7 +89,7 @@
     const sc = document.createElement('script');
     const v = (/[?&]v=([\d.]+)/.exec((document.querySelector('script[src*="shell.js"]') || {}).src || '') || [])[1] || '';
     sc.id = 'catJs'; sc.src = 'catalog/catalog_data.js' + (v ? '?v=' + v : '');
-    sc.onload = () => { if (NLL.mode() === 'catalog') renderCatalog($('#learn')); };
+    sc.onload = () => { if (fpKind === 'catalog') renderCatalog(); };
     sc.onerror = () => { const b = document.querySelector('#catList'); if (b) b.innerHTML = '<p class="note">データを読み込めませんでした。通信状態を確かめて、開き直してください。</p>'; };
     document.head.appendChild(sc);
   }
@@ -200,17 +199,19 @@
       ['設置', [['消費電力', num(d.power_w_max, ' W'), 'power_w_max'], ['動作温度', d.temp_min_c !== undefined ? `${d.temp_min_c}〜${d.temp_max_c}℃` : '', 'temp_min_c'], ['寸法', dims(d.size_mm), 'size_mm'], ['重量', wt(d.weight_g), 'weight_g']]],
     ];
   }
-  function catDetail(x) {
+  function catDetail(x, open) {
     const C = window.NLCATALOG, so = C.sources[x.src] || {};
     const pdf = /\.pdf($|\?)/i.test(x.url || '');
     const srcH = `<h5>出典</h5><p class="catsrc">${x.url ? `<a href="${esc(x.url)}" target="_blank" rel="noopener">${pdf ? '📄 カタログ（PDF）を開く' : '🔗 公式サイトの製品ページ'}</a><br>` : ''}${esc(so.t || '')}（確認日 ${esc(x.checked || so.checked || '')}）</p>`;
-    if (!x.d) return `<details class="catd"><summary>詳細・出典</summary><p class="dimt">このメーカーは一覧の項目だけを載せています。詳しい仕様は公式サイトで確かめてください。</p>${srcH}</details>`;
+    const op = open ? ' open' : '';
+    if (!x.d) return `<details class="catd"${op}><summary>詳細・出典</summary><p class="dimt">このメーカーは一覧の項目だけを載せています。詳しい仕様は公式サイトで確かめてください。</p>${srcH}</details>`;
     const vf = new Set(x.vf || []);
     const groups = CAT.tab === 'rec' ? recRows(x) : CAT.tab === 'per' ? perRows(x) : camRows(x);
     const warn = (k) => (vf.has(k) || (k === 'temp_min_c' && vf.has('temp_max_c')) || (k === 'alarm_in' && vf.has('alarm_out')) ? ' <span class="catw">⚠ 要確認</span>' : '');
-    return `<details class="catd"><summary>詳細・出典</summary>${groups.map(([g, rs]) => `<h5>${esc(g)}</h5><dl>${rs.map(([k, v, key]) => `<dt>${esc(k)}</dt><dd>${v ? esc(v) : '-'}${warn(key)}</dd>`).join('')}</dl>`).join('')}
+    return `<details class="catd"${op}><summary>詳細・出典</summary>${groups.map(([g, rs]) => `<h5>${esc(g)}</h5><dl>${rs.map(([k, v, key]) => `<dt>${esc(k)}</dt><dd>${v ? esc(v) : '-'}${warn(key)}</dd>`).join('')}</dl>`).join('')}
       ${srcH}${x.nt ? `<details class="catnt"><summary>メモ</summary><p>${esc(x.nt).replace(/;/g, '<br>')}</p></details>` : ''}</details>`;
   }
+  const ckey = (x, tab) => `${tab || CAT.tab}|${x.maker}|${x.model}`;
   function catalogList() {
     if (!window.NLCATALOG) return '<p class="note">読み込み中…</p>';
     const L = catItems();
@@ -231,7 +232,8 @@
       // 並べ替えに使った値も出す
       const r = CAT.sort !== 'model' && reqDef(CAT.sort); const sv = r ? r.get(x) : undefined;
       const q = encodeURIComponent((x.model.startsWith(x.maker) ? '' : x.maker + ' ') + x.model + ' 仕様');
-      return `<div class="catrow"><div class="catic">${window.NLART ? NLART.icon(ic, 40) : ''}</div><div class="catb"><a class="catname" href="https://www.google.com/search?q=${q}" target="_blank" rel="noopener" title="ウェブで検索">${esc(x.model)} <span>🔍</span></a> <small class="dimt">${esc(x.maker)}</small>${r ? ` <small class="catsv">${esc(r.t)}：${sv === undefined ? '-' : sv}</small>` : ''}<div class="catchips">${chips.filter(Boolean).map((c) => `<span>${esc(c)}</span>`).join('')}</div>${catDetail(x)}</div></div>`;
+      const k = ckey(x);
+      return `<div class="catrow"><div class="catic">${window.NLART ? NLART.icon(ic, 40) : ''}</div><div class="catb"><a class="catname" href="https://www.google.com/search?q=${q}" target="_blank" rel="noopener" title="ウェブで検索">${esc(x.model)} <span>🔍</span></a> <small class="dimt">${esc(x.maker)}</small>${r ? ` <small class="catsv">${esc(r.t)}：${sv === undefined ? '-' : sv}</small>` : ''}<div class="catchips">${chips.filter(Boolean).map((c) => `<span>${esc(c)}</span>`).join('')}</div>${catDetail(x, CAT.openKey === k)}</div><label class="catck" title="比較に入れる"><input type="checkbox" data-cmp="${esc(k)}" ${CAT.cmp.includes(k) ? 'checked' : ''}>比較</label></div>`;
     }).join('');
   }
   // 絞り込み・並べ替え（一階層奥のドロップダウン）
@@ -267,29 +269,105 @@
       ${C ? `<h4>出典</h4><ul class="howl">${C.sources.map((s) => `<li>${esc(s.maker)}：<a href="${esc(s.url)}" target="_blank" rel="noopener">${esc(s.t)}</a>（確認日 ${esc(s.checked)}）</li>`).join('')}</ul><ul class="howl">${C.notes.map((n) => `<li>${esc(n)}</li>`).join('')}</ul>
       <p class="note">PoE の「受電側 最大」は、IEEE 802.3 が Class ごとに決めている、受電する機器が使える電力の上限です。AXIS は Axis AB の商標です。各社の製品名は各社の商標または登録商標です。この表は各社の公式資料ではありません。</p>` : ''}`;
   }
+  // ---- 比較（v7.10）：チェックした機種を横に並べる ----
+  function findKey(k) { const [tab, mk, md] = k.split('|'); const x = catAll(tab).find((y) => y.maker === mk && y.model === md); return x ? { x, tab } : null; }
+  function cmpRows(x, tab) {
+    const y = Object.assign({}, x, { d: x.d || {} });
+    const base = tab === 'cam' ? [['一覧の項目', [['形', (SHAPE[x.shape] || [''])[0]], ['画素数', x.mp ? x.mp + ' MP' : ''], ['PoE', x.poe || ''], ['屋外対応', x.outdoor ? 'あり' : 'なし'], ['赤外線照明', x.ir ? 'あり' : 'なし'], ['耐衝撃', x.vandal ? 'あり' : 'なし'], ['光学ズーム', x.zoom ? x.zoom + ' 倍' : ''], ['シリーズ', x.tier || '']]]] : [];
+    const det = tab === 'rec' ? recRows(y) : tab === 'per' ? perRows(y) : camRows(y);
+    return base.concat(det.map(([g, rs]) => [g, rs.map(([t, v]) => [t, v])]));
+  }
+  function compareView() {
+    const C = window.NLCATALOG; if (!C) return '<p class="note">読み込み中…</p>';
+    const sel = CAT.cmp.map(findKey).filter(Boolean);
+    if (!sel.length) return '<p class="note">比較する機種がありません。一覧の右端の「比較」にチェックを入れてください。</p>';
+    const tabs = ['cam', 'rec', 'per'].filter((t) => sel.some((z) => z.tab === t));
+    const TN = { cam: '📷 カメラ', rec: '💽 録画機', per: '🔌 周辺機器' };
+    const savedTab = CAT.tab;
+    const out = tabs.map((t) => {
+      CAT.tab = t; // 詳細の行の作り方を種類に合わせる
+      const xs = sel.filter((z) => z.tab === t).map((z) => z.x);
+      const rows = xs.map((x) => cmpRows(x, t));
+      const body = rows[0].map(([g, rs], gi) => `<tr class="grp"><td colspan="${xs.length + 1}">${esc(g)}</td></tr>` + rs.map(([lab], ri) => {
+        const vals = rows.map((r) => (r[gi] && r[gi][1][ri] ? r[gi][1][ri][1] : '') || '-');
+        const diff = new Set(vals).size > 1;
+        return `<tr class="${diff ? 'diff' : ''}"><td>${esc(lab)}</td>${vals.map((v) => `<td>${esc(v)}</td>`).join('')}</tr>`;
+      }).join('')).join('');
+      return `<h3>${TN[t]}（${xs.length}）</h3><div class="cmpwrap"><table class="cmptbl"><thead><tr><th>項目</th>${xs.map((x) => `<th>${esc(x.maker)}<br><b>${esc(x.model)}</b><button data-cmpx="${esc(ckey(x, t))}" title="比較から外す">✕</button></th>`).join('')}</tr></thead><tbody>${body}</tbody></table></div>`;
+    }).join('');
+    CAT.tab = savedTab;
+    return `<div class="btns"><button data-mn="cat:view:list">← 一覧へ戻る</button><button data-mn="cat:cmpclear:1">選択をすべて外す</button></div>
+      <p class="dimt">黄色の行は、機種によって値が違う項目です。「-」は資料に書かれていない項目です。表は横にスクロールできます。</p>${out}`;
+  }
   function renderCatalog(el) {
-    el.innerHTML = `<div class="lwrap catwrap"><h2>カタログ（実機の仕様・参考）</h2>${catalogBody()}</div>`;
+    el = el || fpBody;
+    const C = window.NLCATALOG;
+    el.innerHTML = `<div class="lwrap catwrap">${CAT.view === 'cmp' && C ? compareView() : catalogBody()}</div>`;
+    fpTitleSet(CAT.view === 'cmp' ? 'カタログ：比較' : 'カタログ（参考）');
+    updCmpBtn();
+  }
+  function updCmpBtn() {
+    if (fpKind !== 'catalog') return;
+    const n = CAT.cmp.length;
+    fpAct.innerHTML = `${CAT.back === 'tool' ? '<button data-fpback="tool">← ツール</button>' : ''}${CAT.view === 'cmp' ? '' : `<button class="cmpb" data-mn="cat:view:cmp" ${n >= 2 ? '' : 'disabled'} title="チェックした機種を並べて比べる（2 つ以上）">比較（${n}）</button>`}`;
   }
   NLL.renderCatalog = renderCatalog;
   NLL.loadCatalog = loadCatalog;
+  NLL.catalogOpen = (o) => { Object.assign(CAT, o || {}); openFloat('catalog'); };
   const relist = () => { const box = document.querySelector('#catList'); if (box) box.innerHTML = catalogList(); };
-  $('#learn').addEventListener('click', (e) => {
-    if (NLL.mode() !== 'catalog') return;
+
+  // ---------- 重ねて開く画面（カタログ・ツール）（v7.10）----------
+  const fpanel = $('#fpanel'), fpBody = $('#fpBody'), fpAct = $('#fpAct'), fpTop = $('#fpTop');
+  let fpKind = null;
+  const fpTitleSet = (t) => { $('#fpTitle').textContent = t; };
+  function hlDock() {
+    document.querySelectorAll('#dock [data-fp]').forEach((b) => b.classList.toggle('on', b.dataset.fp === fpKind));
+    document.querySelectorAll('#dock [data-m]').forEach((b) => b.classList.toggle('on', !fpKind && (b.dataset.m === NLL.mode() || (['report', 'practice'].includes(NLL.mode()) && b.dataset.m === 'drill'))));
+  }
+  function openFloat(kind, o) {
+    const same = fpKind === kind;
+    fpKind = kind; fpanel.hidden = false; document.body.classList.add('fpopen');
+    fpBody.onclick = null; fpBody.oninput = null; fpAct.innerHTML = '';
+    if (kind === 'catalog') { loadCatalog(); renderCatalog(); }
+    else if (kind === 'tool' && window.NLTOOL) { fpTitleSet('ツール：録画容量（HDD）の計算'); NLTOOL.render(fpBody, Object.assign({ inFloat: true }, o || {})); }
+    if (!same) fpBody.scrollTop = 0;
+    fpTop.hidden = fpBody.scrollTop < 400;
+    hlDock();
+  }
+  function closeFloat() { if (!fpKind) return; fpKind = null; fpanel.hidden = true; document.body.classList.remove('fpopen'); fpBody.innerHTML = ''; fpBody.onclick = null; fpBody.oninput = null; hlDock(); }
+  NLL.openFloat = openFloat; NLL.closeFloat = closeFloat; NLL.floatKind = () => fpKind; NLL.hlDock = hlDock;
+  $('#fpClose').addEventListener('click', closeFloat);
+  fpTop.addEventListener('click', () => { fpBody.scrollTo({ top: 0, behavior: 'smooth' }); });
+  fpBody.addEventListener('scroll', () => { fpTop.hidden = fpBody.scrollTop < 400; }, { passive: true });
+  document.querySelectorAll('#dock [data-fp]').forEach((b) => b.addEventListener('click', () => { if (fpKind === b.dataset.fp) closeFloat(); else { if (b.dataset.fp === 'catalog') CAT.back = null; openFloat(b.dataset.fp); } }));
+  fpAct.addEventListener('click', (e) => {
+    const b = e.target.closest('button'); if (!b) return;
+    if (b.dataset.fpback === 'tool') { CAT.back = null; openFloat('tool'); return; }
+    if (b.dataset.mn === 'cat:view:cmp') { CAT.view = 'cmp'; renderCatalog(); fpBody.scrollTop = 0; }
+  });
+  NLL.openTool = (pre) => openFloat('tool', { prefill: pre || null });
+
+  fpBody.addEventListener('click', (e) => {
+    if (fpKind !== 'catalog') return;
     const b = e.target.closest('[data-mn^="cat:"]');
     if (b) {
       const [, k, v] = b.dataset.mn.split(':');
       if (k === 'reset') Object.assign(CAT, { shape: 'all', out: 'all', rt: 'all', pc: 'all', q: '', req: {}, fl: {}, ai: [], unk: false, sort: 'model', dir: 1 });
-      else if (k === 'tab' || k === 'mk') { CAT[k] = v; Object.assign(CAT, { req: {}, fl: {}, ai: [], sort: 'model', dir: 1, rt: 'all', pc: 'all' }); } // 種類が変わると要件の項目も変わる
+      else if (k === 'tab' || k === 'mk') { CAT[k] = v; Object.assign(CAT, { req: {}, fl: {}, ai: [], sort: 'model', dir: 1, rt: 'all', pc: 'all', openKey: null }); } // 種類が変わると要件の項目も変わる
+      else if (k === 'cmpclear') { CAT.cmp = []; CAT.view = 'list'; }
       else CAT[k] = v;
-      renderCatalog($('#learn')); return;
+      renderCatalog(); return;
     }
+    const x = e.target.closest('[data-cmpx]');
+    if (x) { CAT.cmp = CAT.cmp.filter((z) => z !== x.dataset.cmpx); if (CAT.cmp.length < 1) CAT.view = 'list'; renderCatalog(); return; }
     const a = e.target.closest('[data-ai]');
     if (a) { const w = a.dataset.ai; CAT.ai = CAT.ai.includes(w) ? CAT.ai.filter((z) => z !== w) : CAT.ai.concat(w); a.classList.toggle('on'); relist(); return; }
     if (e.target.closest('[data-dir]')) { CAT.dir = -CAT.dir; e.target.closest('[data-dir]').textContent = CAT.dir > 0 ? '小さい順 ↑' : '大きい順 ↓'; relist(); }
   });
   const onCatInput = (e) => {
-    if (NLL.mode() !== 'catalog') return;
+    if (fpKind !== 'catalog') return;
     const t = e.target;
+    if (t.dataset.cmp) { const k = t.dataset.cmp; CAT.cmp = t.checked ? [...new Set(CAT.cmp.concat(k))] : CAT.cmp.filter((z) => z !== k); updCmpBtn(); return; }
     if (t.id === 'catQ') CAT.q = t.value;
     else if (t.dataset.rq) { const v = parseFloat(t.value); if (t.value.trim() === '' || isNaN(v)) delete CAT.req[t.dataset.rq]; else CAT.req[t.dataset.rq] = v; }
     else if (t.dataset.fl) { if (t.checked) CAT.fl[t.dataset.fl] = 1; else delete CAT.fl[t.dataset.fl]; }
@@ -298,9 +376,9 @@
     else return;
     relist();
   };
-  $('#learn').addEventListener('input', onCatInput);
-  $('#learn').addEventListener('change', (e) => { if (e.target.type === 'checkbox' || e.target.tagName === 'SELECT') onCatInput(e); });
-  $('#learn').addEventListener('toggle', (e) => { if (e.target.id === 'catPanel') CAT.open = e.target.open; }, true);
+  fpBody.addEventListener('input', (e) => { if (e.target.type !== 'checkbox') onCatInput(e); });
+  fpBody.addEventListener('change', (e) => { if (e.target.type === 'checkbox' || e.target.tagName === 'SELECT') onCatInput(e); });
+  fpBody.addEventListener('toggle', (e) => { if (fpKind === 'catalog' && e.target.id === 'catPanel') CAT.open = e.target.open; }, true);
   function renderMenu() {
     const nrev = window.NLREV ? NLREV.count() : 0;
     if (view === 'top') {
@@ -331,10 +409,6 @@
           <li><b>📖 辞典</b>：点線の下線の用語を押すと登録されます。</li>
           <li><b>📝 わかりづらい点を報告</b>：各設問の下から送れます。集めた報告は ☰ メニューの「教材レビュー」から書き出せます。</li>
         </ol>`, true);
-    } else if (view === 'tool') {
-      menu.innerHTML = sheet('録画容量（HDD）の計算', '<div id="toolBox"></div>', false);
-      if (window.NLTOOL) NLTOOL.render(menu.querySelector('#toolBox'), { inSheet: true, prefill: toolPrefill });
-      toolPrefill = null;
     } else if (view === 'about') {
       menu.innerHTML = sheet('この教材について', `
         <p>学習教材のため、正確さを最優先しています。数値・用語・挙動は次の一次資料で確認したものを使っています。</p>
@@ -442,6 +516,7 @@
   }, true);
 
   // 起動時に学習・カタログが開いていたら、ここで描き直す（続きから・カタログは learn.js より後で定義するため）
-  if (NLL.mode() === 'tool' && window.NLTOOL) NLTOOL.render($('#learn'));
-  if (NLL.mode() === 'catalog' || (NLL.mode() === 'drill' && new URLSearchParams(location.search).get('lesson') == null)) NLL.setMode(NLL.mode());
+  // 起動時：?mode=catalog ／ tool は、シミュレータの上に重ねて開く。学習が開いていたら「続きから」を出すために描き直す
+  { const m0 = new URLSearchParams(location.search).get('mode'); if (m0 === 'catalog' || m0 === 'tool') openFloat(m0); }
+  if (NLL.mode() === 'drill' && new URLSearchParams(location.search).get('lesson') == null) NLL.setMode('drill');
 })();
