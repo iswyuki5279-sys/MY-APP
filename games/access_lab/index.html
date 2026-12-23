@@ -4,35 +4,43 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>ACCESS LAB | 入退室管理シミュレータ</title>
-<link rel="stylesheet" href="./access.css?v=1.0">
+<link rel="stylesheet" href="./access.css?v=2.0">
 </head>
 <body>
-<header>
-  <a class="back" href="../../index.html" title="メニューへ戻る">←</a>
+<header id="bar">
+  <a class="back" href="../../index.html" title="メニューへ戻る" aria-label="メニューへ戻る">←</a>
   <b class="brand">ACCESS <span>LAB</span></b>
-  <select id="lesson" aria-label="教材を選ぶ"></select>
+  <nav id="modes" class="seg"><button data-a="mode:learn">学ぶ</button><button data-a="mode:sim">シミュレータ</button><button data-a="mode:case">客先要件</button></nav>
+  <button id="ctx" data-a="ctx"></button>
+  <span class="ctrl"><button data-a="undo" id="undo" title="1 つ戻す" aria-label="1 つ戻す">↶</button><button data-a="reset" title="最初から" aria-label="最初から">⟲</button><button data-a="docs" aria-label="部材表" title="部材とケーブルの一覧">📋<span class="wide"> 部材表</span></button><button data-a="words" title="用語" aria-label="用語">？</button></span>
 </header>
 <main>
-  <section id="left">
-    <div id="tools">
-      <span class="seg" id="view"><button data-v="term" class="on">端子結線</button><button data-v="single">単線結線図</button></span>
-      <span class="seg" id="mode"><button data-md="wire" class="on">つなぐ</button><button data-md="test">測る</button></span>
-      <button id="undo" disabled>↶ 戻す</button><button id="reset">⟲ 最初から</button>
-      <span class="seg zoom"><button id="zo" aria-label="縮小">−</button><button id="zi" aria-label="拡大">＋</button></span>
+  <section id="work">
+    <div id="inv"><div id="invtabs"></div><div id="invcards"></div></div>
+    <div id="card"></div>
+    <div id="box">
+      <svg id="stage" role="application" aria-label="構成図"><g id="world"><g id="gc"></g><g id="gd"></g><g id="gm"></g></g></svg>
+      <div id="hint" role="status" hidden></div>
+      <div id="toast" role="status"></div>
+      <div id="layers"></div>
+      <div id="zoom"><button data-a="zoom:1.25" aria-label="拡大">＋</button><button data-a="zoom:.8" aria-label="縮小">−</button><button data-a="fit" aria-label="全体を表示">⛶</button></div>
     </div>
-    <p id="msg" role="status"></p>
-    <div id="scroll"><svg id="stage" viewBox="0 0 1220 690" role="img" aria-label="結線図"></svg></div>
-    <div id="ops"></div>
+    <div id="flow" aria-label="情報の流れ"></div>
   </section>
-  <aside>
-    <nav id="tabs">
-      <button data-t="lesson">手順</button><button data-t="bsx">BioStar X</button><button data-t="dev">機器設定</button><button data-t="why">なぜ？</button><button data-t="chk">点検</button><button data-t="log">記録</button><button data-t="dic">辞典</button>
-    </nav>
-    <div id="pane"></div>
+  <aside id="side">
+    <div id="sim"><div id="simh"><b>扉のようす</b><span id="sims"></span><span id="simd"></span><span class="seg" id="simv"><button data-a="view:out">室外</button><button data-a="view:in">室内</button><button data-a="view:lock">錠</button></span><button data-a="simfold" id="simf" aria-label="たたむ">▾</button></div><canvas id="cv" aria-label="扉の 3D 表示"></canvas><div id="simb"></div></div>
+    <nav id="tabs"></nav><div id="pane"></div>
   </aside>
 </main>
-<script src="./sim.js?v=1.0"></script>
-<script src="./lessons.js?v=1.0"></script>
-<script src="./ui.js?v=1.0"></script>
+<button id="jump" data-a="jump" hidden></button>
+<div id="dlg" hidden></div>
+<script src="./vendor/three.min.js?v=0.188"></script>
+<script src="./catalog.js?v=2.0"></script>
+<script src="./engine.js?v=2.0"></script>
+<script src="./lessons.js?v=2.0"></script>
+<script src="./cases.js?v=2.0"></script>
+<script src="./art.js?v=2.0"></script>
+<script src="./sim3d.js?v=2.0"></script>
+<script src="./ui.js?v=2.0"></script>
 </body>
 </html>

@@ -35,3 +35,9 @@
 - **教材レビューの対応手順**：ユーザーがアプリの「レビューを送る」で送った報告は、ラベル `network-lab-review` の GitHub Issue にある（`gh issue list --repo iswyuki5279-sys/MY-APP --label network-lab-review --state open`、本文は `gh issue view <番号>`）。Issue 本文がない・貼り付けられた Markdown のときも同じ扱い。修正はこの報告を元に行い、対応した報告ごとに `games/network_lab/reviews/resolved.json` へ `{"id":"<設問ID>","before":"<対応時点の ISO 日時>","ver":"<版>","note":"<対応内容>","issue":<番号>}` を同じコミットで追記する（学習者の端末で自動的にアーカイブされる）。公開後、対応した Issue にコメントを付けて閉じる（`gh issue close <番号> --comment "…"`）。一部だけ対応したときは Issue を閉じず、残りをコメントで示す。
 - **事例追加の対応手順**：ユーザーがアプリの「📚 事例を追加」で送った現場の事例は、ラベル `network-lab-case` の GitHub Issue にある（`gh api "repos/iswyuki5279-sys/MY-APP/issues?labels=network-lab-case&state=open"`）。教材レビューと同じく、まずレポート（どのシナリオにするかの案）を出し、了承を得てから無限モードのシナリオ（問題の種類の中のステージ）として実装する。実装した事例は SPEC.md の改訂履歴に書き、公開後に Issue へコメントを付けて閉じる（resolved.json への追記は不要）。
 - 学習教材のため正確さを最優先する。数値・用語・挙動は SPEC.md §1 の一次資料（RFC・IEEE・JPNIC）で確認できたものだけを使い、簡略化した点は §1.1 と画面に明記する。
+
+## 03 ACCESS LAB（games/access_lab）の仕様書
+- 正本仕様書は `games/access_lab/SPEC.md`。`catalog.js`・`engine.js`・`lessons.js`・`cases.js`・`ui.js`・`sim3d.js` などの改修は必ずこれに従い、変更した値・挙動・教材文は同じコミットで仕様書へ反映する（改訂履歴 §7 にも追記）。
+- 公開前に `sh games/access_lab/test.sh` と `node games/access_lab/e2e.test.js` を全合格させ、`games/access_lab/index.html` の `?v=` を上げる。
+- 電気錠の型番は教材・画面に出さない。機種の仕様は Suprema の公式文書で確認できたものだけを使い、推論は SPEC.md §3 に等級 C と書く。
+- 画面の文は短くする（1 手順 1 行、詳しい説明はヒントへ）。
