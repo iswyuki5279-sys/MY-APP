@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>ACCESS LAB | 入退室管理シミュレータ</title>
+<link rel="stylesheet" href="./access.css?v=1.0">
+</head>
+<body>
+<header>
+  <a class="back" href="../../index.html" title="メニューへ戻る">←</a>
+  <b class="brand">ACCESS <span>LAB</span></b>
+  <select id="lesson" aria-label="教材を選ぶ"></select>
+</header>
+<main>
+  <section id="left">
+    <div id="tools">
+      <span class="seg" id="view"><button data-v="term" class="on">端子結線</button><button data-v="single">単線結線図</button></span>
+      <span class="seg" id="mode"><button data-md="wire" class="on">つなぐ</button><button data-md="test">測る</button></span>
+      <button id="undo" disabled>↶ 戻す</button><button id="reset">⟲ 最初から</button>
+      <span class="seg zoom"><button id="zo" aria-label="縮小">−</button><button id="zi" aria-label="拡大">＋</button></span>
+    </div>
+    <p id="msg" role="status"></p>
+    <div id="scroll"><svg id="stage" viewBox="0 0 1220 690" role="img" aria-label="結線図"></svg></div>
+    <div id="ops"></div>
+  </section>
+  <aside>
+    <nav id="tabs">
+      <button data-t="lesson">手順</button><button data-t="bsx">BioStar X</button><button data-t="dev">機器設定</button><button data-t="why">なぜ？</button><button data-t="chk">点検</button><button data-t="log">記録</button><button data-t="dic">辞典</button>
+    </nav>
+    <div id="pane"></div>
+  </aside>
+</main>
+<script src="./sim.js?v=1.0"></script>
+<script src="./lessons.js?v=1.0"></script>
+<script src="./ui.js?v=1.0"></script>
+</body>
+</html>
