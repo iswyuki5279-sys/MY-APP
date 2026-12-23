@@ -5,7 +5,7 @@ const only = process.argv[2], cab = (s, a, b) => s.cab.find(c => c.k === 'cpev' 
 const fnSet = (s, v) => { const l = g(s, 'lock'), q = l.door && D(s, l.door); if (q) { const e = E.openDoor(s, q.id, 'in'); if (e) throw Error(e); } for (const k of [['plate'], ['hold'], l.fn === v ? null : ['sw', 1], ['hold'], ['plate']]) { const e = k && E.lockWork(s, l, ...k); if (e) throw Error(e); } if (q) E.closeDoor(s, q.id); };
 /* 手順ごとの解き方。各手順は「やる前は未達成・やると達成」であること */
 const SOL = {
-  w1: [s => { const l = g(s, 'lock'); [['plate'], ['hold'], ['sw', 1]].forEach(q => { const e = E.lockWork(s, l, ...q); if (e) throw Error(e); }); }, s => { const l = g(s, 'lock'); E.lockWork(s, l, 'hold'); E.lockWork(s, l, 'plate'); }, s => E.fit(s, s.I.lock, s.I.door), s => { g(s, 'lock').dio = 'ok'; }],
+  w1: [s => { const l = g(s, 'lock'); [['plate'], ['hold'], ['sw', 1]].forEach(q => { const e = E.lockWork(s, l, ...q); if (e) throw Error(e); }); }, s => { const l = g(s, 'lock'); E.lockWork(s, l, 'hold'); E.lockWork(s, l, 'plate'); }, s => E.fit(s, s.I.lock, s.I.door), s => E.fit(s, s.I.sen, s.I.door), s => { g(s, 'lock').dio = 'ok'; }],
   w2: [s => W(s, 'pl', 'lock', [['+', 'S+']]), s => W(s, 'lock', 'sio', [['S-', 'NC0']]), s => W(s, 'sio', 'pl', [['COM0', '-']]), s => W(s, 'btn', 'sio', [['1', 'IN0'], ['2', 'IG']]), s => W(s, 'sen', 'sio', [['1', 'IN1'], ['2', 'IG']])],
   w3: [s => W(s, 'rd', 'sio', [['A0', 'A0'], ['B0', 'B0']], { p: 2 }), s => E.join(s, cab(s, 'rd', 'sio'), 'G0', 'G0', 2), s => { g(s, 'rd').term = g(s, 'sio').term = true; }],
   w4: [s => W(s, 'pt', 'rd', PW, { len: 3 }), s => W(s, 'ps', 'sio', PW, { len: 3 }), s => { for (const r of ['rd', 'pc', 'rt']) E.lay(s, s.I[r], s.I.hub, { k: 'lan', pa: r === 'rt' ? 'A' : undefined }); }],

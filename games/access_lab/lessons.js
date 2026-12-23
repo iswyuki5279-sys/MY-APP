@@ -5,10 +5,10 @@
 const D = E.D, H = (s, a, b) => { const f = t => { const i = t.indexOf('.'); return s.I[t.slice(0, i)] + t.slice(i); }; return !!E.net(s, f(a)).seen[f(b)]; }, d = (s, r) => D(s, s.I[r]);
 const either = (s, a, b, c, e) => (H(s, a, c) && H(s, b, e)) || (H(s, a, e) && H(s, b, c)), pass = s => { const r = E.accept(s); return r.length > 0 && r.every(x => x.ok); };
 /* 「つくる」は実際の施工順：錠の準備 → 結線（電源は切ったまま）→ 通電前の確認 → 電源 → ネットワーク → 登録 → ドア設定 → 総合試験 */
-const PW = [['+', 'P+'], ['-', 'P-']], SEE = { 1: ['door', 'lock'], 2: ['door', 'lock', 'sio', 'pl', 'btn', 'sen'], 3: ['door', 'lock', 'sio', 'pl', 'btn', 'sen', 'rd'] };
+const PW = [['+', 'P+'], ['-', 'P-']], SEE = { 1: ['door', 'lock', 'sen'], 2: ['door', 'lock', 'sio', 'pl', 'btn', 'sen'], 3: ['door', 'lock', 'sio', 'pl', 'btn', 'sen', 'rd'] };
 /* 手順 n の直前までできた状態。前のレッスンの続きになる */
 const BUILD = [
-  0, s => { E.fit(s, s.I.lock, s.I.door); Object.assign(d(s, 'lock'), { fn: 'us', dio: 'ok' }); },
+  0, s => { E.fit(s, s.I.lock, s.I.door); E.fit(s, s.I.sen, s.I.door); Object.assign(d(s, 'lock'), { fn: 'us', dio: 'ok' }); },
   s => { const w = (a, b, p) => E.wire(s, s.I[a], s.I[b], p); w('pl', 'lock', [['+', 'S+']]); w('lock', 'sio', [['S-', 'NC0']]); w('pl', 'sio', [['-', 'COM0']]); w('btn', 'sio', [['1', 'IN0'], ['2', 'IG']]); w('sen', 'sio', [['1', 'IN1'], ['2', 'IG']]); },
   s => { E.wire(s, s.I.rd, s.I.sio, [['A0', 'A0'], ['B0', 'B0'], ['G0', 'G0']], { len: 20 }); d(s, 'rd').term = d(s, 'sio').term = true; },
   s => { E.wire(s, s.I.pt, s.I.rd, PW, { len: 3 }); E.wire(s, s.I.ps, s.I.sio, PW, { len: 3 }); for (const r of ['pc', 'rt', 'rd']) E.lay(s, s.I[r], s.I.hub, { k: 'lan', pa: r === 'rt' ? 'A' : undefined }); },
@@ -16,14 +16,15 @@ const BUILD = [
   s => { Object.assign(d(s, 'rd').net, { dhcp: false, ip: '192.168.10.50' }); E.run(s, 1); },
   s => { E.register(s, s.I.rd, '192.168.10.50', 51211); E.addSlave(s, s.I.rd, s.I.sio); E.run(s, 1); },
   s => { Object.assign(E.addDoor(s, s.I.rd), { relay: s.I.sio + '.0', btn: s.I.sio + '.IN0', sen: s.I.sio + '.IN1', senSw: 'NC' }); E.sync(s, s.I.rd); E.run(s, 3); }];
-function stage(n) { const s = E.sample({ n: 0, fn: 'ue' }); E.remove(s, s.I.fire); delete s.I.fire; E.fit(s, s.I.lock, null); Object.assign(d(s, 'lock'), { x: 820, y: 330 }); for (let i = 1; i < n; i++) BUILD[i](s); for (const r of Object.keys(s.I)) if (SEE[n] && !SEE[n].includes(r)) { E.remove(s, s.I[r]); delete s.I[r]; } s.ev = []; s.flow = []; return s; }
+function stage(n) { const s = E.sample({ n: 0, fn: 'ue' }); E.remove(s, s.I.fire); delete s.I.fire; E.fit(s, s.I.lock, null); E.fit(s, s.I.sen, null); Object.assign(d(s, 'lock'), { x: 820, y: 370 }); Object.assign(d(s, 'sen'), { x: 820, y: 230 }); for (let i = 1; i < n; i++) BUILD[i](s); for (const r of Object.keys(s.I)) if (SEE[n] && !SEE[n].includes(r)) { E.remove(s, s.I[r]); delete s.I[r]; } s.ev = []; s.flow = []; return s; }
 const HOW = k => '「設置する」→ ケーブル → ' + k + ' を選び、つなぐ 2 台を順にタップ。端子の画面で芯をつなぐ。', pre = s => E.precheck(s).every(q => q.ok), ran = (s, r) => s.ev.some(e => r.test(e.m)), see = k => (s, x) => !!x[k];
 const L = [];
 const B = (id, t, goal, n, steps, end, o) => L.push(Object.assign({ g: 'つくる', id, t, goal, start: () => stage(n), steps, end }, o));
-B('w1', '電気錠を設定して、扉にはめる', '停電したら開く扉にする。', 1, [
+B('w1', '電気錠とセンサーを扉に付ける', '停電したら開く扉にする。', 1, [
   ['錠の設定スイッチを「通電で施錠」に合わせる', '錠をタップ →「設定スイッチ」。フロント板 → スイッチ押さえの順に外し、表の位置に合わせる。', s => d(s, 'lock').fn === 'us' && !d(s, 'lock').panic && !d(s, 'lock').odd, ['lock']],
   ['スイッチ押さえとフロント板を戻す', '外した順と逆に戻す。', s => d(s, 'lock').cover && d(s, 'lock').hold, ['lock']],
   ['錠を扉までドラッグして、はめる', 'スマホは、錠を少し長押ししてから動かす。', s => d(s, 'lock').door === s.I.door, ['lock', 'door']],
+  ['ドアセンサーを扉の上に付ける', '扉までドラッグ。スイッチは上枠に、磁石は扉に付く。', s => d(s, 'sen').door === s.I.door, ['sen', 'door']],
   ['錠に保護ダイオードを付ける', '錠をタップ →「保護ダイオード」→ 帯を＋側。', s => d(s, 'lock').dio === 'ok', ['lock']]], '錠の設定は、扉を閉める前、電源を入れる前に済ませる。閉まった扉では、スイッチに手が届かない。');
 B('w2', '扉まわりを結線する', '電源は切ったまま、内側の Secure I/O 2 に集める。', 2, [
   ['電源 24 V の ＋ → 錠のソレノイド＋', HOW('CPEV') + '必要なのは 1 芯だけ。', s => H(s, 'pl.+', 'lock.S+'), ['pl', 'lock']],

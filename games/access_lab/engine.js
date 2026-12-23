@@ -33,16 +33,16 @@ function add(s, type, x, y, o) {
   if (type === 'door') Object.assign(d, { open: false, jam: false, wait: false });
   if (t.lock) Object.assign(d, { fn: 'ue', panic: false, odd: false, cover: true, hold: true, dio: 'none', bolt: false, man: false, cur: 0 });
   if (type === 'btn') d.press = 0; if (type === 'fire') Object.assign(d, { on: false, kind: 'a' });
-  if (t.lock) { const q = list(s, z => z.ty === 'door').find(z => overDoor(z, x, y)); d.door = q ? q.id : null; }
-  if (/^(sen|btn)$/.test(type) || t.reader) { const ds = list(s, q => q.ty === 'door' && q !== d).sort((a, b) => Math.hypot(a.x - x, a.y - y) - Math.hypot(b.x - x, b.y - y)); d.door = ds[0] ? ds[0].id : null; if (t.reader && ds[0]) d.side = x > ds[0].x + 20 ? 'in' : 'out'; }
-  s.dev[id] = Object.assign(d, o); if (t.lock && d.door) { const q = d.door; d.door = null; fit(s, id, q); } return id;
+  if (mount(t)) { const q = list(s, z => z.ty === 'door').find(z => overDoor(z, x, y)); d.door = q ? q.id : null; }
+  if (type === 'btn' || t.reader) { const ds = list(s, q => q.ty === 'door' && q !== d).sort((a, b) => Math.hypot(a.x - x, a.y - y) - Math.hypot(b.x - x, b.y - y)); d.door = ds[0] ? ds[0].id : null; if (t.reader && ds[0]) d.side = x > ds[0].x + 20 ? 'in' : 'out'; }
+  s.dev[id] = Object.assign(d, o); if (mount(t) && d.door) { const q = d.door; d.door = null; fit(s, id, q); } return id;
 }
-/* 錠を扉にはめる・外す。はまっている錠だけが扉を押さえる。位置は扉に合わせる */
-const SLOT = { sw: [31, 0], pulse: [31, 0], mag: [22, -84] }, overDoor = (q, x, y) => Math.abs(q.x - x) < T.door.w / 2 + 6 && Math.abs(q.y - y) < T.door.h / 2 + 12;
-function seat(s) { for (const l of list(s, d => ty(d).lock && d.door)) { const q = D(s, l.door); if (!q) { l.door = null; continue; } const o = SLOT[ty(l).lock]; l.x = q.x + o[0]; l.y = q.y + o[1]; } return s; }
+/* 錠とドアセンサーを扉に付ける・外す。はまっている錠だけが扉を押さえる。位置は扉に合わせる */
+const SLOT = { sw: [31, 0], pulse: [31, 0], mag: [28, -84], sen: [-40, -86] }, mount = t => !!(t.lock || t.mount), slot = d => ty(d).lock || 'sen', overDoor = (q, x, y) => Math.abs(q.x - x) < T.door.w / 2 + 6 && Math.abs(q.y - y) < T.door.h / 2 + 12;
+function seat(s) { for (const l of list(s, d => mount(ty(d)) && d.door)) { const q = D(s, l.door); if (!q) { l.door = null; continue; } const o = SLOT[slot(l)]; l.x = q.x + o[0]; l.y = q.y + o[1]; } return s; }
 function fit(s, id, dr) {
-  const l = D(s, id), q = dr && D(s, dr), m = x => ty(x).lock === 'mag'; if (!q) { if (l.door) ev(s, l.n + 'を扉から外した', '', id); l.door = null; l.bolt = false; return ''; }
-  const o = locksOf(s, dr).find(x => x !== l && m(x) === m(l)); if (o) return q.n + 'には、もう「' + o.n + '」が付いている'; if (l.door !== dr) ev(s, l.n + 'を' + q.n + 'に取り付けた', '', id); l.door = dr; seat(s); return '';
+  const l = D(s, id), q = dr && D(s, dr), m = x => slot(x) === 'mag' ? 1 : slot(x) === 'sen' ? 2 : 0; if (!q) { if (l.door) ev(s, l.n + 'を扉から外した', '', id); l.door = null; if (ty(l).lock) l.bolt = false; return ''; }
+  const o = list(s, d => mount(ty(d)) && d.door === dr).find(x => x !== l && m(x) === m(l)); if (o) return q.n + 'には、もう「' + o.n + '」が付いている'; if (l.door !== dr) ev(s, l.n + 'を' + q.n + 'に取り付けた', '', id); l.door = dr; seat(s); return '';
 }
 function remove(s, id) { s.cab = s.cab.filter(c => c.a !== id && c.b !== id); delete s.dev[id]; list(s, d => d.door === id).forEach(d => { d.door = null; }); for (const k of ['dev', 'sl', 'dirty']) delete s.srv[k][id]; for (const k in s.srv.sl) if (s.srv.sl[k] === id) { delete s.srv.sl[k]; if (D(s, k)) D(s, k).owner = null; } list(s, d => d.sl).forEach(d => { d.sl = d.sl.filter(x => x !== id); }); }
 const lanPorts = d => { const t = ty(d); return t.sw ? Array.from({ length: t.sw }, (_, i) => String(i + 1)) : t.rt ? ['A', 'B'] : t.lan ? ['LAN'] : []; };
@@ -93,7 +93,7 @@ function plan(s, a, b) {
   return one(a, b, A, B, da, db) || flip(one(b, a, B, A, db, da));
 }
 function relFree(s, d) { const n = ty(d).relays; for (let i = 0; i < n; i++) if (!s.cab.some(c => c.k === 'cpev' && ((c.a === d.id && c.w.some(w => w[1] === 'NC' + i || w[1] === 'NO' + i)) || (c.b === d.id && c.w.some(w => w[2] === 'NC' + i || w[2] === 'NO' + i))))) return i; return 0; }
-function wire(s, a, b, pairs, o) { const r = lay(s, a, b, Object.assign({ k: 'cpev', m: suit(s, a, b), p: Math.max(1, Math.ceil(pairs.length / 2)), len: 10 }, o)); if (r.err) throw Error(r.err); pairs.forEach(p => { const e = join(s, r.c, p[0], p[1]); if (e) throw Error(e); }); return r.c; }
+function wire(s, a, b, pairs, o) { const r = lay(s, a, b, Object.assign({ k: 'cpev', m: pairs.some(p => /^(NO|NC|COM)\d/.test(p[0]) || /^(NO|NC|COM)\d/.test(p[1])) ? 'cpev' : suit(s, a, b), p: Math.max(1, Math.ceil(pairs.length / 2)), len: 10 }, o)); if (r.err) throw Error(r.err); pairs.forEach(p => { const e = join(s, r.c, p[0], p[1]); if (e) throw Error(e); }); return r.c; }
 
 /* ---- 記録 ---- */
 function ev(s, m, k, id) { s.ev.push({ t: s.t, m, k: k || '', id }); if (s.ev.length > 400) s.ev.shift(); }
@@ -395,6 +395,7 @@ function inspect(s) {
     src(d.id + '.P+').forEach(p => (powers[p] = powers[p] || new Set()).add(d.id));
     if (ty(d).ctrl === undefined && ty(d).host && d.rs !== 'slave' && !s.srv.dev[d.id]) P('warn', d.n + 'が BioStar X に未登録', '', d.id);
   }
+  for (const q of list(s, z => z.ty === 'sen' && !z.door)) P('ng', q.n + 'が扉に付いていない', '扉へドラッグして、上枠に付ける', q.id);
   for (const l of list(s, q => ty(q).lock)) { [...src(l.id + '.S+'), ...src(l.id + '.S-')].forEach(p => (powers[p] = powers[p] || new Set()).add(l.id)); if (!l.door) P('ng', l.n + 'が扉にはまっていない', '扉へドラッグして、はめる', l.id); if (!l.cover) P('ng', l.n + 'のフロント板が外れたまま', '', l.id); if (l.odd) P('ng', l.n + 'の設定スイッチ：左端の位置が違う', '左端を下げるのは、鍵穴が反対側にある扉だけ', l.id); if (l.dio === 'rev') P('ng', l.n + '：ダイオードが逆向き', '通電すると電源を短絡する', l.id); else if (ty(l).lock === 'pulse') P(l.dio === 'none' ? 'ok' : 'ng', l.n + 'のダイオード', l.dio === 'none' ? '電気の向きを逆にして動かすので付けない' : '施錠のとき短絡する。付けない', l.id); else { const direct = [...src(l.id + '.S+'), ...src(l.id + '.S-')].length; if (direct) P(l.dio === 'ok' ? 'ok' : 'warn', l.n + 'のダイオード', l.dio === 'ok' ? '帯が＋側' : 'なし。錠を切った瞬間の逆電圧で接点が傷む', l.id); } if (ty(l).lock === 'pulse' && [...src(l.id + '.S+')].length) P('ng', '瞬時通電型の錠をリレーに直結している', '施錠に戻せない。電気錠制御盤を使う', l.id); const v = Math.abs(l.v || 0); if (v > 3 && !l.en) P('ng', l.n + 'の電圧不足', f1(v) + ' V。太い線にするか短くする', l.id); }
   const sh = Object.keys(powers).filter(p => powers[p].size > 1 && !['encr'].includes(D(s, p).ty)); P(sh.length ? 'warn' : 'ok', '電源を分けているか', sh.length ? sh.map(p => D(s, p).n + '：' + [...powers[p]].map(x => nm(s, x)).join('・')).join('／') + '。メーカーは端末・Secure I/O 2・錠を別電源とするよう求めている' : '');
   for (const id in s.srv.sl) { const m = D(s, s.srv.sl[id]), d = D(s, id); if (!m || !d) continue; const k = link(s, m, d); P(k.ok ? 'ok' : 'ng', m.n + ' ⇄ ' + d.n, k.ok ? '通信できている' : k.why, id); if (k.ok && !k.g && ty(d).terms.some(t => t[0] === 'G0')) P('warn', d.n + '：RS-485 の GND が未接続', '', id); }
@@ -431,7 +432,7 @@ function accept(s0, only) {
 function sample(o) {
   o = Object.assign({ fn: 'ue', lock: 'lock', reader: 'bs3', n: 9, remote: false }, o); const s = fresh(), I = {}, n = o.n, L = (a, b, x) => { const r = lay(s, a, b, Object.assign({ k: 'lan', len: 10 }, x)); if (r.err) throw Error(r.err); };
   const P = (k, t, x, y, q) => { I[k] = add(s, t, x, y, q); };
-  P('door', 'door', 1050, 330); P('rd', o.reader, 480, 330, { side: 'out' }); P('sio', 'sio2', 760, 330); P('lock', o.lock, 0, 0, { fn: o.fn, door: I.door }); P('sen', 'sen', 900, 410); P('btn', 'btn', 890, 500);
+  P('door', 'door', 1050, 330); P('rd', o.reader, 480, 330, { side: 'out' }); P('sio', 'sio2', 760, 330); P('lock', o.lock, 0, 0, { fn: o.fn, door: I.door }); P('sen', 'sen', 0, 0, { door: I.door }); P('btn', 'btn', 890, 500);
   P('pt', T[o.reader].v[0] > 20 ? 'psu24' : 'psu12', 300, 330); P('ps', 'psu12', 640, 480); P('pl', 'psu24', 720, 190); P('hub', 'hub', 400, 140); P('rt', 'router', 250, 140); P('pc', 'pc', 100, 140); P('fire', 'fire', 300, 480);
   if (n >= 1) { wire(s, I.pt, I.rd, [['+', 'P+'], ['-', 'P-']], { len: 3 }); wire(s, I.ps, I.sio, [['+', 'P+'], ['-', 'P-']], { len: 3 }); D(s, I.pt).sw = D(s, I.ps).sw = true; }
   if (n >= 2) { wire(s, I.rd, I.sio, [['A0', 'A0'], ['B0', 'B0'], ['G0', 'G0']], { len: 20 }); D(s, I.rd).term = D(s, I.sio).term = true; }
@@ -442,5 +443,5 @@ function sample(o) {
   if (n >= 7) { const d = addDoor(s, I.rd); Object.assign(d, { relay: I.sio + '.0', btn: I.sio + '.IN0', sen: I.sio + '.IN1', senSw: 'NC' }); if (o.fire !== false) { wire(s, I.fire, I.rd, [['1', 'IN0'], ['2', 'IG']]); d.fire = I.rd + '.IN0'; } else { remove(s, I.fire); delete I.fire; } sync(s, I.rd); run(s, 2); }
   s.ev = []; s.flow = []; s.srv.log = []; return s;
 }
-return { T, PEOPLE, fresh, ty, vr, D, list, credOf, poeOf, nm, split, add, remove, lay, join, cut, plan, relFree, wire, lanPorts, usedPort, freePort, ev, story, fl, acOk, psuLive, poeSrc, solve, volt, coreI, net, l2, ipn, maskOk, ipOf, pcOf, reach, conn, online, search, register, registerIp, waiting, addWaiting, unregister, link, compat, searchSlave, addSlave, removeSlave, masterOf, slOk, group, addDoor, mark, doorsOf, sync, syncAll, command, active, reason, RT, canMatch, auth, locksOf, locked, openDoor, force, closeDoor, turn, lockWork, lockLive, fit, seat, overDoor, spec, coreCol, wireOf, suit, step, run, press, setMains, setFire, why, inspect, precheck, accept, tester, physDoor, goodCred, sample, clone, wiresKey, f1, up };
+return { T, PEOPLE, fresh, ty, vr, D, list, credOf, poeOf, nm, split, add, remove, lay, join, cut, plan, relFree, wire, lanPorts, usedPort, freePort, ev, story, fl, acOk, psuLive, poeSrc, solve, volt, coreI, net, l2, ipn, maskOk, ipOf, pcOf, reach, conn, online, search, register, registerIp, waiting, addWaiting, unregister, link, compat, searchSlave, addSlave, removeSlave, masterOf, slOk, group, addDoor, mark, doorsOf, sync, syncAll, command, active, reason, RT, canMatch, auth, locksOf, locked, openDoor, force, closeDoor, turn, lockWork, lockLive, mount, readIn, fit, seat, overDoor, spec, coreCol, wireOf, suit, step, run, press, setMains, setFire, why, inspect, precheck, accept, tester, physDoor, goodCred, sample, clone, wiresKey, f1, up };
 });
