@@ -2,17 +2,19 @@
 'use strict';
 const E = require('./engine.js'), L = require('./lessons.js'), C = require('./cases.js'), D = E.D; let ok = 0, ng = 0; const t = (n, c) => { if (c) ok++; else { ng++; console.log('NG', n); } };
 const only = process.argv[2], cab = (s, a, b) => s.cab.find(c => c.k === 'cpev' && [c.a, c.b].includes(s.I[a]) && [c.a, c.b].includes(s.I[b])), g = (s, r) => D(s, s.I[r]), sat = (s, r, c) => E.auth(s, s.I[r], 1, c || 'card'), W = (s, a, b, p, o) => E.wire(s, s.I[a], s.I[b], p, o), PW = [['+', 'P+'], ['-', 'P-']];
-const fnSet = (s, v) => { const l = g(s, 'lock'); l.cover = false; const e = E.setFn(s, l, 'fn', v); l.cover = true; if (e) throw Error(e); };
+const fnSet = (s, v) => { const l = g(s, 'lock'), q = l.door && D(s, l.door); if (q) { const e = E.openDoor(s, q.id, 'in'); if (e) throw Error(e); } for (const k of [['plate'], ['hold'], l.fn === v ? null : ['sw', 1], ['hold'], ['plate']]) { const e = k && E.lockWork(s, l, ...k); if (e) throw Error(e); } if (q) E.closeDoor(s, q.id); };
 /* 手順ごとの解き方。各手順は「やる前は未達成・やると達成」であること */
 const SOL = {
-  b1: [s => W(s, 'pt', 'rd', PW, { len: 3 }), s => W(s, 'ps', 'sio', PW, { len: 3 }), s => { g(s, 'pt').sw = g(s, 'ps').sw = true; }],
-  b2: [s => W(s, 'rd', 'sio', [['A0', 'A0'], ['B0', 'B0']]), s => E.join(s, cab(s, 'rd', 'sio'), 'G0', 'G0', 2) && W(s, 'rd', 'sio', [['G0', 'G0']]), s => { g(s, 'rd').term = g(s, 'sio').term = true; }],
-  b3: [s => fnSet(s, 'us'), s => W(s, 'pl', 'lock', [['+', 'S+']]), s => W(s, 'lock', 'sio', [['S-', 'NC0']]), s => W(s, 'sio', 'pl', [['COM0', '-']]), s => { g(s, 'lock').dio = 'ok'; }, s => { g(s, 'pl').sw = true; }],
-  b4: [s => W(s, 'btn', 'sio', [['1', 'IN0'], ['2', 'IG']]), s => W(s, 'sen', 'sio', [['1', 'IN1'], ['2', 'IG']])],
-  b5: [s => { for (const r of ['rd', 'pc', 'rt']) E.lay(s, s.I[r], s.I.hub, { k: 'lan', pa: r === 'rt' ? 'A' : undefined }); }, s => { Object.assign(g(s, 'rd').net, { dhcp: false, ip: '192.168.10.50' }); }, () => {}],
-  b6: [s => E.register(s, s.I.rd, '192.168.10.50', 51211), s => E.addSlave(s, s.I.rd, s.I.sio)],
-  b7: [s => E.addDoor(s, s.I.rd), s => { s.srv.doors[0].relay = s.I.sio + '.0'; }, s => { s.srv.doors[0].btn = s.I.sio + '.IN0'; }, s => Object.assign(s.srv.doors[0], { sen: s.I.sio + '.IN1', senSw: 'NC' }), s => E.sync(s, s.I.rd), () => {}],
-  b8: [s => W(s, 'p2', 'r2', PW, { len: 3 }), s => W(s, 'sio', 'r2', [['A0', 'A0'], ['B0', 'B0']]), s => { g(s, 'sio').term = false; g(s, 'r2').term = true; }, s => { E.addSlave(s, s.I.rd, s.I.r2); s.srv.doors[0].exit = s.I.r2; E.sync(s, s.I.rd); }, s => sat(s, 'r2')],
+  w1: [s => { const l = g(s, 'lock'); [['plate'], ['hold'], ['sw', 1]].forEach(q => { const e = E.lockWork(s, l, ...q); if (e) throw Error(e); }); }, s => { const l = g(s, 'lock'); E.lockWork(s, l, 'hold'); E.lockWork(s, l, 'plate'); }, s => E.fit(s, s.I.lock, s.I.door), s => { g(s, 'lock').dio = 'ok'; }],
+  w2: [s => W(s, 'pl', 'lock', [['+', 'S+']]), s => W(s, 'lock', 'sio', [['S-', 'NC0']]), s => W(s, 'sio', 'pl', [['COM0', '-']]), s => W(s, 'btn', 'sio', [['1', 'IN0'], ['2', 'IG']]), s => W(s, 'sen', 'sio', [['1', 'IN1'], ['2', 'IG']])],
+  w3: [s => W(s, 'rd', 'sio', [['A0', 'A0'], ['B0', 'B0']], { p: 2 }), s => E.join(s, cab(s, 'rd', 'sio'), 'G0', 'G0', 2), s => { g(s, 'rd').term = g(s, 'sio').term = true; }],
+  w4: [s => W(s, 'pt', 'rd', PW, { len: 3 }), s => W(s, 'ps', 'sio', PW, { len: 3 }), s => { for (const r of ['rd', 'pc', 'rt']) E.lay(s, s.I[r], s.I.hub, { k: 'lan', pa: r === 'rt' ? 'A' : undefined }); }],
+  w5: [() => {}, s => { g(s, 'pl').sw = true; }, s => { g(s, 'pt').sw = g(s, 'ps').sw = true; }],
+  w6: [s => { Object.assign(g(s, 'rd').net, { dhcp: false, ip: '192.168.10.50' }); }, () => {}],
+  w7: [s => E.register(s, s.I.rd, '192.168.10.50', 51211), s => E.addSlave(s, s.I.rd, s.I.sio)],
+  w8: [s => E.addDoor(s, s.I.rd), s => { s.srv.doors[0].relay = s.I.sio + '.0'; }, s => { s.srv.doors[0].btn = s.I.sio + '.IN0'; }, s => Object.assign(s.srv.doors[0], { sen: s.I.sio + '.IN1', senSw: 'NC' }), s => E.sync(s, s.I.rd)],
+  w9: [s => { sat(s, 'rd'); E.run(s, 1.2); E.openDoor(s, s.I.door, 'out'); E.run(s, 1); E.closeDoor(s, s.I.door); }, s => { E.run(s, 3); E.press(s, s.I.btn); }, s => E.setMains(s, false), s => E.setMains(s, true)],
+  w10: [s => { W(s, 'p2', 'r2', PW, { len: 3 }); g(s, 'p2').sw = true; }, s => W(s, 'sio', 'r2', [['A0', 'A0'], ['B0', 'B0']]), s => { g(s, 'sio').term = false; g(s, 'r2').term = true; }, s => { E.addSlave(s, s.I.rd, s.I.r2); s.srv.doors[0].exit = s.I.r2; E.sync(s, s.I.rd); }, s => sat(s, 'r2')],
   o1: [s => E.auth(s, s.I.rd, 3, 'card'), s => { sat(s, 'rd'); E.run(s, 1.2); E.openDoor(s, s.I.door, 'out'); E.run(s, 1); E.closeDoor(s, s.I.door); }, s => { E.run(s, 4); sat(s, 'rd'); E.run(s, 1.2); E.openDoor(s, s.I.door, 'out'); E.run(s, 12); }, s => { E.closeDoor(s, s.I.door); E.command(s, s.srv.doors[0].id, 'clear'); E.run(s, 4); E.force(s, s.I.door); }],
   o2: [s => { g(s, 'pt').sw = false; }, s => { g(s, 'pt').sw = true; g(s, 'ps').sw = false; }, s => { g(s, 'ps').sw = true; E.setMains(s, false); }, s => { E.setMains(s, true); g(s, 'pl').ups = 'ok'; E.run(s, 5); E.setMains(s, false); }],
   o3: [s => E.setMains(s, false), s => E.turn(s, s.I.door, 'サムターン'), s => { fnSet(s, 'us'); cab(s, 'lock', 'sio').w[0][2] = 'NC0'; E.setMains(s, true); }, s => { E.setMains(s, false); E.run(s, 1); E.turn(s, s.I.door, '鍵'); }],
@@ -23,9 +25,10 @@ const SOL = {
 };
 if (!only || only === 'lesson') for (const l of L.list) {
   const s = l.start(), x = {}, go = n => { for (let i = 0; i < n * 10; i++) { E.step(s, .1); if (l.watch) l.watch(s, x); } }; go(2); const sol = SOL[l.id]; t(l.id + ' 手順の数', sol && sol.length === l.steps.length); let pre = 0;
-  l.steps.forEach((p, i) => { if (!p[2](s, x)) pre++; else if (!['b5:2', 'b7:5'].includes(l.id + ':' + i)) t(l.id + ' 手順' + (i + 1) + ' は、やる前から達成', false); try { sol[i](s); } catch (e) { t(l.id + ' ' + e.message, false); } go(6); if (l.id === 'o1' && i === 1) go(2); t(l.id + ' 手順' + (i + 1), p[2](s, x)); p[3].forEach(r => t(l.id + ' 光る機器 ' + r, !!D(s, s.I[r]))); });
+  l.steps.forEach((p, i) => { if (!p[2](s, x)) pre++; else if (!['w5:0', 'w6:1', 'w9:3'].includes(l.id + ':' + i)) t(l.id + ' 手順' + (i + 1) + ' は、やる前から達成', false); try { sol[i](s); } catch (e) { t(l.id + ' ' + e.message, false); } go(6); if (l.id === 'o1' && i === 1) go(2); t(l.id + ' 手順' + (i + 1), p[2](s, x)); if (l.id === 'w5' && !i) { const w = E.clone(s), k = w.cab.find(z => z.a === w.I.pt || z.b === w.I.pt); [k.w[0][2], k.w[1][2]] = [k.w[1][2], k.w[0][2]]; t('通電前の確認が逆接を見つける', E.precheck(w).some(z => !z.ok && /逆/.test(z.d))); const v = E.clone(s); D(v, v.I.lock).dio = 'rev'; t('通電前の確認が短絡を見つける', E.precheck(v).some(z => !z.ok && /短絡/.test(z.t))); } p[3].forEach(r => t(l.id + ' 光る機器 ' + r, !!D(s, s.I[r]))); });
   for (const w of [l.t, l.goal, l.end, ...l.steps.flatMap(p => [p[0], p[1]])]) t(l.id + ' 型番なし', !/AUT|AUR|美和|MIWA|GOAL|型番/.test(w)); t(l.id + ' 1 手順は短い', l.steps.every(p => p[0].length <= 42));
 }
+if (!only || only === 'lesson') { const w = L.list.filter(l => l.g === 'つくる').map(l => l.start()); for (let i = 3; i < 8; i++) t('続きから始まる ' + (i + 2), w[i + 1].cab.length >= w[i].cab.length); t('結線中は電源が切', [1, 2, 3, 4].every(i => E.list(w[i], d => E.T[d.ty].psu).every(d => !d.sw))); }
 /* 客先要件：何もしないと不合格、答えの例は合格 */
 for (let lv = 1; lv <= 3; lv++) if (!only || +only === lv) for (let q = 1; q <= 60; q++) { const c = C.make(lv, q); t('要件 初期は不合格 ' + lv + '-' + q, C.check(c, C.start(c)).filter(x => x.ok).length === 0); const s = C.solve(c); if (!s) { t('要件 解なし ' + lv + '-' + q + JSON.stringify(c.R.map(x => x.v || x.k)), false); continue; } const b = C.check(c, s).filter(x => !x.ok); t('要件 ' + lv + '-' + q + ' ' + b.map(x => x.t + '：' + x.why), !b.length); }
 if (!only || only === 'lesson') C.TPL.forEach(([n, f], i) => { const s = f(); if (i) t('ひな形 ' + n + ' ' + E.accept(s).filter(x => !x.ok).map(x => x.t), L.pass(s)); });

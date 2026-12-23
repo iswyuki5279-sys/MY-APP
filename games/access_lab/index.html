@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>ACCESS LAB | 入退室管理シミュレータ</title>
-<link rel="stylesheet" href="./access.css?v=2.0">
+<link rel="stylesheet" href="./access.css?v=2.1">
 </head>
 <body>
 <header id="bar">
@@ -18,6 +18,7 @@
   <section id="work">
     <div id="inv"><div id="invtabs"></div><div id="invcards"></div></div>
     <div id="card"></div>
+    <div id="legend" hidden></div>
     <div id="box">
       <svg id="stage" role="application" aria-label="構成図"><g id="world"><g id="gc"></g><g id="gd"></g><g id="gm"></g></g></svg>
       <div id="hint" role="status" hidden></div>
@@ -25,7 +26,7 @@
       <div id="layers"></div>
       <div id="zoom"><button data-a="zoom:1.25" aria-label="拡大">＋</button><button data-a="zoom:.8" aria-label="縮小">−</button><button data-a="fit" aria-label="全体を表示">⛶</button></div>
     </div>
-    <div id="flow" aria-label="情報の流れ"></div>
+    <div id="dock"><div id="dtabs"></div><div id="flow" aria-label="情報の流れ"></div><div id="dpane" hidden></div></div>
   </section>
   <aside id="side">
     <div id="sim"><div id="simh"><b>扉のようす</b><span id="sims"></span><span id="simd"></span><span class="seg" id="simv"><button data-a="view:out">室外</button><button data-a="view:in">室内</button><button data-a="view:lock">錠</button></span><button data-a="simfold" id="simf" aria-label="たたむ">▾</button></div><canvas id="cv" aria-label="扉の 3D 表示"></canvas><div id="simb"></div></div>
@@ -35,12 +36,13 @@
 <button id="jump" data-a="jump" hidden></button>
 <div id="dlg" hidden></div>
 <script src="./vendor/three.min.js?v=0.188"></script>
-<script src="./catalog.js?v=2.0"></script>
-<script src="./engine.js?v=2.0"></script>
-<script src="./lessons.js?v=2.0"></script>
-<script src="./cases.js?v=2.0"></script>
-<script src="./art.js?v=2.0"></script>
-<script src="./sim3d.js?v=2.0"></script>
-<script src="./ui.js?v=2.0"></script>
+<script src="./catalog.js?v=2.1"></script>
+<script src="./engine.js?v=2.1"></script>
+<script src="./lessons.js?v=2.1"></script>
+<script src="./cases.js?v=2.1"></script>
+<script src="./art.js?v=2.1"></script>
+<script src="./single.js?v=2.1"></script>
+<script src="./sim3d.js?v=2.1"></script>
+<script src="./ui.js?v=2.1"></script>
 </body>
 </html>

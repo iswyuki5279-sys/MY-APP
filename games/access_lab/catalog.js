@@ -45,8 +45,8 @@ unit('cs20', 'CoreStation 20', { cat: 'ctrl', host: true, slave: false, lan: tru
 
 const add = (id, n, cat, o) => { T[id] = Object.assign({ id, n, cat, terms: [], w: 70, h: 60, vars: [['標準', {}]] }, o); };
 const lockT = [['S+', 'ソレノイド＋', '青', '錠を動かす'], ['S-', 'ソレノイド−', '茶', '錠を動かす'], ['D1', '開閉信号', '橙', '扉の開閉（閉で導通）'], ['D2', '開閉信号', '白', '扉の開閉（閉で導通）'], ['L1', '施錠信号', '赤', '施錠の確認（施錠で導通）'], ['L2', '施錠信号', '黒', '施錠の確認（施錠で導通）']];
-add('door', '扉', 'door', { w: 96, h: 150, art: 'door', note: '錠・センサー・ボタンは、近くの扉に取り付けられる。' });
-add('lock', '電気錠（切替型）', 'door', { lock: 'sw', ohm: 80, vmin: 21.6, amp: .3, w: 54, h: 92, art: 'lock', terms: lockT, note: '前面のスイッチで「通電で解錠」「通電で施錠」を選べる。' });
+add('door', '扉', 'door', { w: 150, h: 200, art: 'door', note: '電気錠をドラッグして、扉にはめる。' });
+add('lock', '電気錠（切替型）', 'door', { lock: 'sw', ohm: 80, vmin: 21.6, amp: .3, w: 54, h: 92, art: 'lock', terms: lockT, note: 'フロント板の奥のスイッチで、停電したときの動きを選べる。' });
 add('lockp', '電気錠（瞬時通電型）', 'door', { lock: 'pulse', ohm: 40, vmin: 20, amp: .6, w: 54, h: 92, art: 'lock', terms: lockT, note: '動かす瞬間だけ通電する。停電したら直前の状態のまま。電気錠制御盤で動かす。' });
 add('lockm', '電磁ロック', 'door', { lock: 'mag', ohm: 96, vmin: 21.6, amp: .25, w: 86, h: 36, art: 'mag', terms: [['S+', '＋', '赤', '錠を動かす'], ['S-', '−', '黒', '錠を動かす']], note: '通電中だけ磁石で吸いつく。鍵もサムターンもない。' });
 add('sen', 'ドアセンサー', 'door', { w: 62, h: 30, art: 'sensor', terms: [['1', '接点', '白', '接点（閉扉で導通）'], ['2', '接点', '白', '接点（閉扉で導通）']], note: '扉が閉まると接点が閉じる。' });
@@ -61,8 +61,14 @@ add('poe', 'PoE ハブ', 'net', { sw: 8, pse: 'at', w: 108, h: 40, art: 'hub', v
 add('router', 'ルーター', 'net', { rt: 2, w: 90, h: 44, art: 'router', note: '2 つのネットワークをつなぐ。DHCP で IP を配れる。' });
 add('pc', 'サーバー（BioStar X）', 'net', { lan: true, one: true, w: 92, h: 78, art: 'pc', note: 'BioStar X が動く PC。端末の登録・設定・記録をする。' });
 
-const CPEV = { 0.65: 56.8, 0.9: 29.2, 1.2: 16.5 }, PAIR = ['青', '黄', '緑', '赤', '紫'];
+/* 電線（SPEC §3.2）。r：導体 1 本の抵抗 Ω/km、d：選べる太さ、p：選べる対数（c なら芯数で表す） */
+const WIRE = {
+  pw: { n: '電源ケーブル', use: '端末・入出力の電源', d: [16, 18, 20], r: { 16: 13.2, 18: 21, 20: 33.3 }, p: [1], c: true, d0: 18, p0: 1, core: ['赤', '黒'] },
+  tp: { n: 'RS-485 用ツイストペア', use: '端末 ⇄ 子機（120 Ω）', d: [24], r: { 24: 84.2 }, p: [1, 2], sh: true, d0: 24, p0: 2 },
+  cpev: { n: 'CPEV', use: '電気錠・ボタン・センサー', d: [.65, .9, 1.2], r: { 0.65: 56.8, 0.9: 29.2, 1.2: 16.5 }, p: [1, 2, 3, 5], sh: true, d0: .9, p0: 1 },
+  ae: { n: '警報用ケーブル AE', use: '火災報知の接点', d: [.9, 1.2], r: { 0.9: 29.2, 1.2: 16.5 }, p: [1, 2], c: true, d0: .9, p0: 1, core: ['赤', '白', '青', '黒'] }
+}, PAIR = ['青', '黄', '緑', '赤', '紫'];
 const CATS = [['reader', '認証端末'], ['ctrl', '制御盤'], ['unit', '入出力'], ['door', '扉まわり'], ['power', '電源・火報'], ['net', 'ネットワーク'], ['cable', 'ケーブル']];
 const CRED = { face: '顔', finger: '指紋', card: 'カード', mobile: 'スマホ', qr: 'QR', pin: 'PIN' };
-return { T, COL, CPEV, PAIR, CATS, CRED };
+return { T, COL, WIRE, PAIR, CATS, CRED };
 });
