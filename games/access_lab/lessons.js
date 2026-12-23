@@ -67,7 +67,7 @@ B('w10', '増設：退室側にも認証機を付ける', '子機は「かざす
   ['Secure I/O 2 から RS-485 を数珠つなぎにする', 'D＋ → TRXP、D− → TRXN。XPass D2 に RS-485 の GND 端子はない。', s => E.link(s, d(s, 'rd'), d(s, 'r2')).ok, ['sio', 'r2']],
   ['終端抵抗を、新しい両端に付け直す', '真ん中になった Secure I/O 2 は切、XPass D2 は入。', s => !d(s, 'sio').term && d(s, 'r2').term && d(s, 'rd').term, ['sio', 'r2']],
   ['子機に追加し、退室デバイスにして「適用」', '「BioStar X」→ デバイス → 子機を検索。次にドア。', s => d(s, 'rd').doors.some(q => q.exit === s.I.r2), ['pc']],
-  ['退室側でカードをかざして解錠する', '「認証」→ 佐藤のカード → XPass D2 をタップ。', s => s.ev.some(e => /退室認証/.test(e.m)), ['r2']]], '入室と退室の両方を記録できる。だれが中にいるかがわかる。', { start: () => { const s = stage(9); s.I.r2 = E.add(s, 'xpd2', 760, 600, { side: 'in', door: s.I.door }); s.I.p2 = E.add(s, 'psu12', 560, 620); return s; } });
+  ['退室側でカードをかざして解錠する', '「認証」→ 佐藤のカード → XPass D2 をタップ。', s => s.ev.some(e => /退室認証/.test(e.m)), ['r2']]], '入室と退室の両方を記録できる。だれが中にいるかがわかる。', { start: () => { const s = stage(9); s.I.r2 = E.add(s, 'xpd2', 900, 640, { side: 'in', door: s.I.door }); s.I.p2 = E.add(s, 'psu12', 700, 640); return s; } });
 const O = (id, t, goal, start, steps, end, watch) => L.push({ g: 'うごかす', id, t, goal, start, steps, end, watch });
 O('o1', '通す・断る・警報', '画面の「流れ」を見ながら動かす。', () => E.sample({ fire: false }), [
   ['来客（高橋）のカードをかざす → 断られる', '「認証」で選び、端末をタップ。', see('deny'), ['rd']], ['社員のカードで解錠し、扉を開けて閉める', '扉は 3D の窓か、扉をタップして動かす。', see('pass'), ['rd', 'door']],

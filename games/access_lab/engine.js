@@ -38,7 +38,7 @@ function add(s, type, x, y, o) {
   s.dev[id] = Object.assign(d, o); if (mount(t) && d.door) { const q = d.door; d.door = null; fit(s, id, q); } return id;
 }
 /* 錠とドアセンサーを扉に付ける・外す。はまっている錠だけが扉を押さえる。位置は扉に合わせる */
-const SLOT = { sw: [31, 0], pulse: [31, 0], mag: [28, -84], sen: [-40, -86] }, mount = t => !!(t.lock || t.mount), slot = d => ty(d).lock || 'sen', overDoor = (q, x, y) => Math.abs(q.x - x) < T.door.w / 2 + 6 && Math.abs(q.y - y) < T.door.h / 2 + 12;
+const SLOT = { sw: [30, 0], pulse: [30, 0], mag: [30, -85], sen: [-40, -85] }, mount = t => !!(t.lock || t.mount), slot = d => ty(d).lock || 'sen', overDoor = (q, x, y) => Math.abs(q.x - x) < T.door.w / 2 + 6 && Math.abs(q.y - y) < T.door.h / 2 + 12;
 function seat(s) { for (const l of list(s, d => mount(ty(d)) && d.door)) { const q = D(s, l.door); if (!q) { l.door = null; continue; } const o = SLOT[slot(l)]; l.x = q.x + o[0]; l.y = q.y + o[1]; } return s; }
 function fit(s, id, dr) {
   const l = D(s, id), q = dr && D(s, dr), m = x => slot(x) === 'mag' ? 1 : slot(x) === 'sen' ? 2 : 0; if (!q) { if (l.door) ev(s, l.n + 'を扉から外した', '', id); l.door = null; if (ty(l).lock) l.bolt = false; return ''; }
@@ -432,8 +432,8 @@ function accept(s0, only) {
 function sample(o) {
   o = Object.assign({ fn: 'ue', lock: 'lock', reader: 'bs3', n: 9, remote: false }, o); const s = fresh(), I = {}, n = o.n, L = (a, b, x) => { const r = lay(s, a, b, Object.assign({ k: 'lan', len: 10 }, x)); if (r.err) throw Error(r.err); };
   const P = (k, t, x, y, q) => { I[k] = add(s, t, x, y, q); };
-  P('door', 'door', 1050, 330); P('rd', o.reader, 480, 330, { side: 'out' }); P('sio', 'sio2', 760, 330); P('lock', o.lock, 0, 0, { fn: o.fn, door: I.door }); P('sen', 'sen', 0, 0, { door: I.door }); P('btn', 'btn', 890, 500);
-  P('pt', T[o.reader].v[0] > 20 ? 'psu24' : 'psu12', 300, 330); P('ps', 'psu12', 640, 480); P('pl', 'psu24', 720, 190); P('hub', 'hub', 400, 140); P('rt', 'router', 250, 140); P('pc', 'pc', 100, 140); P('fire', 'fire', 300, 480);
+  P('door', 'door', 1050, 330); P('rd', o.reader, 480, 330, { side: 'out' }); P('sio', 'sio2', 760, 330); P('lock', o.lock, 0, 0, { fn: o.fn, door: I.door }); P('sen', 'sen', 0, 0, { door: I.door }); P('btn', 'btn', 1050, 50);
+  P('pt', T[o.reader].v[0] > 20 ? 'psu24' : 'psu12', 300, 330); P('ps', 'psu12', 640, 160); P('pl', 'psu24', 800, 500); P('hub', 'hub', 400, 140); P('rt', 'router', 250, 140); P('pc', 'pc', 100, 140); P('fire', 'fire', 300, 480);
   if (n >= 1) { wire(s, I.pt, I.rd, [['+', 'P+'], ['-', 'P-']], { len: 3 }); wire(s, I.ps, I.sio, [['+', 'P+'], ['-', 'P-']], { len: 3 }); D(s, I.pt).sw = D(s, I.ps).sw = true; }
   if (n >= 2) { wire(s, I.rd, I.sio, [['A0', 'A0'], ['B0', 'B0'], ['G0', 'G0']], { len: 20 }); D(s, I.rd).term = D(s, I.sio).term = true; }
   if (n >= 3) { const c = o.lock === 'lockm' || o.fn === 'us' ? 'NC0' : 'NO0'; wire(s, I.pl, I.lock, [['+', 'S+']]); wire(s, I.lock, I.sio, [['S-', c]]); wire(s, I.pl, I.sio, [['-', 'COM0']]); D(s, I.lock).dio = 'ok'; D(s, I.pl).sw = true; }
