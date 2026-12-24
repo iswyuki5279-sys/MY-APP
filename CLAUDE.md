@@ -37,7 +37,7 @@
 - 学習教材のため正確さを最優先する。数値・用語・挙動は SPEC.md §1 の一次資料（RFC・IEEE・JPNIC）で確認できたものだけを使い、簡略化した点は §1.1 と画面に明記する。
 
 ## 03 ACCESS LAB（games/access_lab）の仕様書
-- 正本仕様書は `games/access_lab/SPEC.md`。`catalog.js`・`engine.js`・`lessons.js`・`cases.js`・`ui.js`・`sim3d.js` などの改修は必ずこれに従い、変更した値・挙動・教材文は同じコミットで仕様書へ反映する（改訂履歴 §7 にも追記）。
+- 正本仕様書は `games/access_lab/SPEC.md`。`catalog.js`・`engine.js`・`lessons.js`・`guide.js`・`cases.js`・`ui.js`・`sim3d.js` などの改修は必ずこれに従い、変更した値・挙動・教材文は同じコミットで仕様書へ反映する（改訂履歴 §7 にも追記）。
 - 公開前に `sh games/access_lab/test.sh` と `node games/access_lab/e2e.test.js` を全合格させ、`games/access_lab/index.html` の `?v=` を上げる。
 - 電気錠の型番は教材・画面に出さない。機種の仕様は Suprema の公式文書で確認できたものだけを使い、推論は SPEC.md §3 に等級 C と書く。
 - 画面の文は短くする（1 手順 1 行、詳しい説明はヒントへ）。
