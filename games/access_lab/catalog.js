@@ -7,7 +7,7 @@ const COL = { 赤: '#d13b32', 黒: '#2b2f36', 白: '#f3f3ee', 青: '#2264c7', �
 const A = ['赤', '黒', '白', '青', '橙', '青', '黄', '黒', '赤', '黄', '橙', '黒'], F = ['赤', '黒', '灰', '緑', '橙', '青', '黄', '白', '紫', '茶', '橙', '灰'];
 function terms(c, o) {
   const t = [['P+', '電源＋', c[0], '電源'], ['P-', '電源−', c[1], '電源'], ['A0', 'TRXP', c[5], 'RS-485'], ['B0', 'TRXN', c[6], 'RS-485'], ['G0', 'GND', c[7], 'RS-485']];
-  for (let i = 0; i < o.ins; i++) t.push(['IN' + i, 'IN' + i, c[8 + i], '入力']); if (o.ins) t.push(['IG', 'GND', c[11], '入力']);
+  for (let i = 0; i < o.ins; i++) t.push(['IN' + i, 'IN' + i, c[8 + i], 'TTL 入力']); if (o.ins) t.push(['IG', 'GND', c[11], 'TTL 入力']);
   if (o.relays) t.push(['NC0', 'NC', c[4], 'リレー'], ['COM0', 'COM', c[3], 'リレー'], ['NO0', 'NO', c[2], 'リレー']);
   return t;
 }
@@ -35,7 +35,7 @@ T.xpd2.terms = T.xpd2.terms.filter(t => t[0] !== 'G0'); T.bew3.terms.forEach(t =
 const unit = (id, n, o) => { T[id] = Object.assign({ id, n, cat: 'unit', host: false, slave: true, lan: false, relays: 0, ins: 0, w: 96, h: 66, art: 'board', vars: [['標準', {}]] }, o); };
 const p = [['P+', '＋', '赤', '電源'], ['P-', '−', '黒', '電源']], rs = (i, l) => [['A' + i, 'D＋', '青', l], ['B' + i, 'D−', '黄', l], ['G' + i, 'GND', '黒', l]], rl = (i, l) => [['NC' + i, 'NC', '橙', l || 'リレー ' + i], ['COM' + i, 'COM', '青', l || 'リレー ' + i], ['NO' + i, 'NO', '白', l || 'リレー ' + i]];
 const inp = n => [...Array.from({ length: n }, (_, i) => ['IN' + i, 'IN' + i, '紫', '入力']), ['IG', 'GND', '黒', '入力']];
-unit('sio2', 'Secure I/O 2', { relays: 1, ins: 2, v: [9, 18], a: { 12: .5 }, rel: 1, w: 70, h: 62, art: 'sio', terms: [...p, ['IN0', 'IN0', '紫', '入力'], ['IG', 'GND', '黒', '入力'], ['IN1', 'IN1', '紫', '入力'], ...rs(0, 'RS-485'), ...rl(0, 'リレー')], note: '扉 1 枚分の入出力。扉の内側に置き、端末を外されても錠を動かせないようにする。', src: 'securemodule', init: true });
+unit('sio2', 'Secure I/O 2', { relays: 1, ins: 2, v: [9, 18], a: { 12: .5 }, rel: 1, w: 70, h: 62, art: 'sio', terms: [...p, ['IN0', 'IN0', '紫', 'TTL 入力'], ['IG', 'GND', '黒', 'TTL 入力'], ['IN1', 'IN1', '紫', 'TTL 入力'], ...rs(0, 'RS-485'), ...rl(0, 'リレー')], note: '扉 1 枚分の入出力。扉の内側に置き、端末を外されても錠を動かせないようにする。', src: 'securemodule', init: true });
 unit('dm20', 'Door Module DM-20', { relays: 4, ins: 4, v: V12, a: { 12: 3.1 }, rel: 1, terms: [...p, ...rs(0, 'RS-485'), ...inp(4), ...rl(0), ...rl(1), ...rl(2), ...rl(3)], note: '扉 2 枚分の入出力（リレー 4・入力 4）。', src: 'doormodule', init: true });
 unit('di24', 'Door Interface DI-24', { relays: 4, ins: 6, v: V1224, a: { 12: 2.8, 24: 1.4 }, rel: 5, terms: [...p, ...rs(0, 'RS-485'), ...inp(6), ...rl(0), ...rl(1), ...rl(2), ...rl(3)], note: 'CoreStation 20 の増設用。数珠つなぎで最大 34 扉。', src: 'doorinterface', init: true });
 unit('im120', 'Input Module IM-120', { relays: 2, ins: 12, v: V1224, a: { 12: .2, 24: .1 }, rel: 5, terms: [...p, ...rs(0, 'RS-485'), ...inp(12), ...rl(0), ...rl(1)], note: '入力を 12 点ふやす。', src: 'inputmodule', init: true });
@@ -54,6 +54,10 @@ add('btn', '退室ボタン', 'door', { w: 48, h: 60, art: 'button', terms: [['1
 add('psu12', '電源 12 V', 'power', { psu: 12, max: 4, w: 78, h: 56, art: 'psu', terms: [['+', '＋', '赤', '出力 DC12V'], ['-', '−', '黒', '出力 DC12V']], note: '直流 12 V・4 A。' });
 add('psu24', '電源 24 V', 'power', { psu: 24, max: 4, w: 78, h: 56, art: 'psu', terms: [['+', '＋', '赤', '出力 DC24V'], ['-', '−', '黒', '出力 DC24V']], note: '直流 24 V・4 A。電気錠はこちら。' });
 add('encr', '収納箱 ENCR-10', 'power', { psu: 13.8, max: 11.6, ups: 'ok', w: 96, h: 90, art: 'encr', terms: [['+', '＋', '赤', '出力 DC13.8V'], ['-', '−', '黒', '出力 DC13.8V']], note: 'CoreStation 40 などを納める箱。電源（13.8 V）と停電用の電池つき。', src: 'enclosure' });
+/* 電源盤：中に機器をしまう箱。主幹ブレーカを切ると、中の機器の交流 100 V がすべて切れる */
+add('panel', '電源盤', 'power', { box: true, w: 420, h: 300, art: 'panel', note: '電源・Secure I/O 2・端子台などを納める箱。ドラッグして中に入れる。' });
+/* 端子台：n 番の左右がつながっている。となりの番号とは短絡バーでつなぐ */
+add('tb', '端子台', 'power', { tb: 12, w: 196, h: 56, art: 'tb', terms: [...Array.from({ length: 12 }, (_, i) => ['a' + (i + 1), i + 1 + ' 左', '灰', '左の列']), ...Array.from({ length: 12 }, (_, i) => ['b' + (i + 1), i + 1 + ' 右', '灰', '右の列'])], note: '線と線をつなぐ中継点（12 極）。同じ番号の左右がつながっている。' });
 add('lcu', '電気錠制御盤', 'power', { lcu: true, w: 96, h: 74, art: 'lcu', terms: [['SOL+', '錠＋', '青', '電気錠へ'], ['SOL-', '錠−', '茶', '電気錠へ'], ['DR1', '開閉', '橙', '電気錠へ'], ['DR2', '開閉', '白', '電気錠へ'], ['LK1', '施錠', '赤', '電気錠へ'], ['LK2', '施錠', '黒', '電気錠へ'], ['UN', '解錠入力', '紫', '解錠の指示を受ける'], ['UC', '共通', '黒', '解錠の指示を受ける'], ['FI', '火報入力', '赤', '火報'], ['FC', '共通', '黒', '火報']], note: '錠の種類に合わせて電気の流し方を変える盤。錠用の電源を内蔵。' });
 add('fire', '火災報知の接点', 'power', { w: 62, h: 56, art: 'fire', terms: [['1', '接点', '赤', '火報盤の接点'], ['2', '接点', '赤', '火報盤の接点']], note: '火災報知設備から借りる接点。' });
 add('hub', 'スイッチングハブ', 'net', { sw: 8, w: 108, h: 40, art: 'hub', note: '8 ポート。電気は送れない。' });
@@ -68,7 +72,9 @@ const WIRE = {
   cpev: { n: 'CPEV', use: '電気錠・ボタン・センサー', d: [.65, .9, 1.2], r: { 0.65: 56.8, 0.9: 29.2, 1.2: 16.5 }, p: [1, 2, 3, 5], sh: true, d0: .9, p0: 1 },
   ae: { n: '警報用ケーブル AE', use: '火災報知の接点', d: [.9, 1.2], r: { 0.9: 29.2, 1.2: 16.5 }, p: [1, 2], c: true, d0: .9, p0: 1, core: ['赤', '白', '青', '黒'] }
 }, PAIR = ['青', '黄', '緑', '赤', '紫'];
-const CATS = [['reader', '認証端末'], ['ctrl', '制御盤'], ['unit', '入出力'], ['door', '扉まわり'], ['power', '電源・火報'], ['net', 'ネットワーク'], ['cable', 'ケーブル']];
+/* 教材ではつながない端子（SPEC §3.1。公式の製品仕様にあるものだけ）：w Wiegand、u USB、f USB（更新用）、t タンパー、x AUX 入力、o 信号の出力、s 監視付き入力 */
+Object.entries({ bs3: 'wut', bs3m: 'wut', bew3: 'wft', fsf2: 'wut', fs2: 'wut', bs2a: 'wut', bew2: 'wt', bep2: 'wt', ber2: 't', bln2: 'wt', xs2: 'wut', xp2: 'wt', xpq2: 'wft', xps2: 'wt', xpd2: 'wt', dm20: 'wos', di24: 'wxos', im120: 'xts', om120: 'x', cs40: 'wxos', cs20: 'wxos' }).forEach(([k, v]) => { T[k].more = v; });
+const CATS = [['reader', '認証端末'], ['ctrl', '制御盤'], ['unit', '入出力'], ['door', '扉まわり'], ['power', '電源・盤・火報'], ['net', 'ネットワーク'], ['cable', 'ケーブル']];
 const CRED = { face: '顔', finger: '指紋', card: 'カード', mobile: 'スマホ', qr: 'QR', pin: 'PIN' };
 return { T, COL, WIRE, PAIR, CATS, CRED };
 });

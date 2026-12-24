@@ -48,7 +48,14 @@ function solve(c) {
   s.srv.users.find(u => u.id === 3).acc = need.includes('qr'); if (has(c, 'deny')) s.srv.users.find(u => u.id === 2).acc = [s.srv.doors[0].id]; Object.keys(s.srv.dev).forEach(id => E.sync(s, id)); E.run(s, 3); return s;
 }
 /* シミュレータのひな形 */
-const TPL = [['空の現場', () => E.fresh()], ['扉 1 枚（端末＋Secure I/O 2）', () => tpl(1, {})], ['扉 1 枚・入退室とも認証', () => tpl(1, { exit: 'auth' })], ['扉 2 枚・PoE・火報つき', () => tpl(2, { poe: true, va: 1, fire: true })], ['制御盤 CoreStation 40・扉 1 枚', () => core()]];
+const TPL = [['空の現場', () => E.fresh()], ['扉 1 枚（端末＋Secure I/O 2）', () => tpl(1, {})], ['扉 1 枚・入退室とも認証', () => tpl(1, { exit: 'auth' })], ['扉 2 枚・PoE・火報つき', () => tpl(2, { poe: true, va: 1, fire: true })], ['制御盤 CoreStation 40・扉 1 枚', () => core()], ['電源盤と端子台つき・扉 1 枚', () => boxed()]];
+/* 電源と Secure I/O 2 を盤に納め、扉へ行く線をすべて端子台に通す */
+function boxed() {
+  const s = tpl(1, {}), f = t => E.list(s, d => d.ty === t), [ps, pt] = f('psu12').map(d => d.id), pl = f('psu24')[0].id, sio = f('sio2')[0].id, rd = f('bs3')[0].id, lock = f('lock')[0].id, btn = f('btn')[0].id, sen = f('sen')[0].id; s.cab = s.cab.filter(c => c.k === 'lan');
+  const box = E.add(s, 'panel', 640, 560); D(s, pt).n = '端末用 12 V'; D(s, ps).n = 'I/O 用 12 V'; D(s, pl).n = '錠用 24 V'; for (const [id, x, y] of [[pt, 500, 480], [ps, 590, 480], [pl, 680, 480], [sio, 800, 480]]) { Object.assign(D(s, id), { x, y }); const e = E.stow(s, id, box); if (e) throw Error(e); } const tb = E.add(s, 'tb', 640, 640); D(s, tb).bar[4] = true;
+  const w = (a, b, p, o) => E.wire(s, a, b, p, o), P2 = [['+', 'P+'], ['-', 'P-']]; w(ps, sio, P2, { len: 1 }); w(pl, tb, [['+', 'a1']], { len: 1 }); w(sio, tb, [['NO0', 'a2']], { len: 1 }); w(sio, pl, [['COM0', '-']], { len: 1 }); w(sio, tb, [['IN0', 'a3'], ['IN1', 'a4'], ['IG', 'a5']], { len: 1, m: 'cpev', p: 2 }); w(pt, tb, [['+', 'a7'], ['-', 'a8']], { len: 1 }); w(sio, tb, [['A0', 'a9'], ['B0', 'a10'], ['G0', 'a11']], { len: 1, m: 'tp', p: 2 });
+  w(tb, lock, [['b1', 'S+'], ['b2', 'S-']]); w(tb, btn, [['b3', '1'], ['b5', '2']]); w(tb, sen, [['b4', '1'], ['b6', '2']]); w(tb, rd, [['b7', 'P+'], ['b8', 'P-']], { len: 20 }); w(tb, rd, [['b9', 'A0'], ['b10', 'B0'], ['b11', 'G0']], { len: 20, m: 'tp', p: 2 }); E.run(s, 5); s.ev = []; s.flow = []; return s;
+}
 function tpl(n, o) { const s = E.fresh(), ds = []; for (let i = 0; i < n; i++) ds.push(E.add(s, 'door', 1040, 300 + i * 480)); const hub = site(s, o), fire = o.fire ? E.add(s, 'fire', 300, 430) : false; ds.forEach((d, i) => buildDoor(s, d, Object.assign({}, o, { hub, fire, ip: '192.168.10.' + (51 + i) }))); Object.keys(s.srv.dev).forEach(id => E.sync(s, id)); E.run(s, 3); s.ev = []; s.flow = []; return s; }
 function core() {
   const s = E.fresh(), door = E.add(s, 'door', 1040, 330), hub = site(s, {}), c = E.add(s, 'cs40', 660, 330), en = E.add(s, 'encr', 560, 150, { sw: true }), rd = E.add(s, 'fs2', 400, 330, { side: 'out', rs: 'slave', term: true }), pt = E.add(s, 'psu24', 230, 330, { sw: true }), lock = E.add(s, 'lock', 890, 250, { dio: 'ok', door }), pl = E.add(s, 'psu24', 800, 500, { sw: true }), sen = E.add(s, 'sen', 890, 410, { door }), btn = E.add(s, 'btn', 1050, 50);
