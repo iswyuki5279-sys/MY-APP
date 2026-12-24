@@ -62,7 +62,7 @@ add('lcu', '電気錠制御盤', 'power', { lcu: true, w: 96, h: 74, art: 'lcu',
 add('fire', '火災報知の接点', 'power', { w: 62, h: 56, art: 'fire', terms: [['1', '接点', '赤', '火報盤の接点'], ['2', '接点', '赤', '火報盤の接点']], note: '火災報知設備から借りる接点。' });
 add('hub', 'スイッチングハブ', 'net', { sw: 8, w: 108, h: 40, art: 'hub', note: '8 ポート。電気は送れない。' });
 add('poe', 'PoE ハブ', 'net', { sw: 8, pse: 'at', w: 108, h: 40, art: 'hub', vars: [['PoE＋（30 W）', { pse: 'at' }], ['PoE（15.4 W）', { pse: 'af' }]], note: 'LAN ケーブルで端末に電気も送る。' });
-add('router', 'ルーター', 'net', { rt: 2, w: 90, h: 44, art: 'router', note: '2 つのネットワークをつなぐ。DHCP で IP を配れる。' });
+add('router', 'ルーター', 'net', { rt: 2, w: 90, h: 44, art: 'router', note: '2 つのネットワーク（町）の間の門。町の中だけなら、ハブで足りる。' });
 add('pc', 'サーバー（BioStar X）', 'net', { lan: true, one: true, w: 92, h: 78, art: 'pc', note: 'BioStar X が動く PC。端末の登録・設定・記録をする。' });
 
 /* 電線（SPEC §3.2）。r：導体 1 本の抵抗 Ω/km、d：選べる太さ、p：選べる対数（c なら芯数で表す） */
