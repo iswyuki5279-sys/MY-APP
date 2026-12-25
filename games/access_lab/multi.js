@@ -1,5 +1,5 @@
 /* ACCESS LAB 複線図（SPEC §4）。芯を 1 本ずつ描き、端子・接点・コイルのいまの状態を重ねる。
-   状態はすべて engine.js の計算結果。ここでは判定しない。配置と配線の道は自動で決める */
+   状態はすべて engine.js の計算結果。ここでは判定しない。配置は構成図と連動しない。置き場所と配線の道は自動で決める */
 (function () {
 'use strict';
 const E = window.ENG, T = CAT.T, G = 12, ROW = 24, HEAD = 48, D = (s, id) => s.dev[id], esc = x => String(x).replace(/[&<>"]/g, m => '&#' + m.charCodeAt(0) + ';');
@@ -12,26 +12,52 @@ function panel(d) {
   const L = gs.filter(g => LEFT(t, g.g)), R = gs.filter(g => !L.includes(g)), n = l => l.reduce((z, g) => z + g.l.length, 0) + Math.max(0, l.length - 1) * .5; while (R.length > 8 && n(R) - n(L) > 6) L.push(R.shift()); const up = v => Math.ceil(v / G) * G;
   return { id: d.id, L, R, w: up(Math.max(204, SIDE * ((L.length ? 1 : 0) + (R.length ? 1 : 0)) + (L.length && R.length ? 0 : t.psu || d.ty === 'btn' ? 60 : 34))), h: up(HEAD + Math.ceil(Math.max(n(L), n(R), 1)) * ROW + 12) };
 }
-/* ---- 配置：構成図・単線結線図と同じ位置関係。機器が大きいぶんだけ、重ならないように間を広げる。
-   pin：ドラッグ中の機器 [id, x, y] は、指の位置に置く ---- */
-const SX = 1.3, SY = 1.45, rd = v => Math.round(v / G) * G, own = (s, id) => { const d = D(s, id); return E.mount(T[d.ty]) && d.door && D(s, d.door) ? d.door : d.box && D(s, d.box) ? d.box : id; };
-function spread(s, top, face, cnt, pin) {
-  for (const b of top) { const d = D(s, b.id); b.mx = d.x; b.my = d.y; b.cx = d.x * SX; b.cy = d.y * SY; b.m = 1; if (pin && pin[0] === b.id) { b.cx = pin[1]; b.cy = pin[2]; b.m = 0; } }
-  /* 2 台ごとに、左右か上下のどちらで離すかを、元の図の位置関係で決める */
-  const K = []; for (let i = 0; i < top.length; i++) for (let j = 0; j < i; j++) { const a = top[i], b = top[j], dx = b.mx - a.mx, dy = b.my - a.my, f = dx > 0 ? face[a.id + '>' + b.id] : face[b.id + '>' + a.id], u = Math.abs(dx) * SX * (f ? 2.6 : 1) / ((a.w + b.w) / 2), v = Math.abs(dy) * SY / ((a.h + b.h) / 2); if (u >= v) K.push([dx >= 0 ? a : b, dx >= 0 ? b : a, 0, (a.w + b.w) / 2 + Math.min(200, 60 + 9 * Math.min(14, Math.max(cnt[a.id] || 0, cnt[b.id] || 0) * (f ? 1 : .4)))]); else K.push([dy >= 0 ? a : b, dy >= 0 ? b : a, 1, (a.h + b.h) / 2 + 48 + 4 * Math.min(10, Math.min(cnt[a.id] || 0, cnt[b.id] || 0))]); }
-  for (let it = 0; it < 400; it++) { let mv = 0; for (const [a, b, ax, need] of K) { const k = ax ? 'cy' : 'cx', gap = need - (b[k] - a[k]); if (gap > .5) { const w = a.m + b.m || 1; a[k] -= gap * a.m / w; b[k] += gap * b.m / w; mv = Math.max(mv, gap); } } if (mv < 1) break; }
-  for (const b of top) { b.x = rd(b.cx - b.w / 2); b.y = rd(b.cy - b.h / 2); }
+/* ---- 配置：構成図とは別。電気と知らせが左から右へ流れる列に分け、つながる端子の高さをそろえて、線をまっすぐにする ----
+   端子の並びは変えない。人が動かした機器（d.mp＝中心の位置）は、その場所に置く */
+const rd = v => Math.round(v / G) * G, own = (s, id) => { const d = D(s, id); return E.mount(T[d.ty]) && d.door && D(s, d.door) ? d.door : d.box && D(s, d.box) ? d.box : id; };
+const PRI = t => t.id === 'door' || t.lock ? 3 : t.id === 'btn' || t.id === 'sen' || t.tb ? 3 : t.sw || t.rt || t.id === 'pc' ? 0 : t.id === 'psu24' ? 2 : t.reader || t.psu || t.id === 'fire' ? 1 : 2, GAP = 36;
+/* 箱の中の、端子ごとの高さと向き */
+const ports = b => { const o = {}; for (const [l, dir] of [[b.L, -1], [b.R, 1]]) { let y = HEAD + ROW / 2; l.forEach((g, i) => { if (i) y += ROW / 2; g.l.forEach(q => { o[q.k] = [y, dir]; y += ROW; }); }); } return o; };
+/* U：[{id, w, h, p 好ましい列}]、W：[{a, b, ya, yb, da, db}]（高さは箱の上端から、d は端子の向き）→ {id: [x, y]} */
+function arrange(U, W) {
+  const n = U.length, ix = {}; U.forEach((u, i) => { ix[u.id] = i; }); W = W.filter(w => w.a !== w.b).map(w => { let q = { a: ix[w.a], b: ix[w.b], ya: w.ya, yb: w.yb, da: w.da, db: w.db }; if (q.da < 0 && q.db > 0) q = { a: q.b, b: q.a, ya: q.yb, yb: q.ya, da: 1, db: -1 }; return q; });
+  /* 1. 列を決める。右の端子から左の端子へは次の列、同じ向きの端子どうしは同じ列が、いちばん短い */
+  const cw = (w, c) => { const d = c[w.b] - c[w.a]; if (w.da !== w.db) return d === 1 ? 0 : d > 1 ? 3 * (d - 1) : 9 - 3 * d; return d ? 5 + 2 * Math.abs(d) : 0; }, cc = c => { let v = 0; for (const w of W) v += cw(w, c); U.forEach((u, i) => { v += .35 * Math.abs(c[i] - u.p); }); return v; };
+  let col = U.map(u => u.p), cv = cc(col); const pairs = [...new Set(W.map(w => w.a + ',' + w.b))].map(q => q.split(',').map(Number)), sets = U.map((u, i) => [i]).concat(pairs, pairs.map(([a, b]) => [...new Set([a, b].concat(...pairs.filter(q => q.includes(a) || q.includes(b))))]));
+  for (let mv = true, k = 0; mv && k < 30; k++) { mv = false; for (const S of sets) for (const d of [-3, -2, -1, 1, 2, 3]) { const c = col.slice(); S.forEach(i => { c[i] += d; }); const v = cc(c); if (v < cv - 1e-6) { col = c; cv = v; mv = true; } } for (let i = 0; i < n; i++) for (const q of [...new Set(col)]) { const c = col.slice(); c[i] = q; const v = cc(c); if (v < cv - 1e-6) { col = c; cv = v; mv = true; } } }
+  const cols = [...new Set(col)].sort((a, b) => a - b); col = col.map(c => cols.indexOf(c)); const nc = cols.length;
+  /* 2. 列の中の順番と高さ。順番を入れ替えて、曲がりと交差がいちばん少ないものを残す */
+  const ends = U.map(() => []); W.forEach(w => { ends[w.a].push([w.ya, w.b, w.yb, w.da !== w.db]); ends[w.b].push([w.yb, w.a, w.ya, w.da !== w.db]); });
+  const heights = (O, y0) => { const y = y0 ? y0.slice() : []; if (!y0) O.forEach(l => { let h = 0; l.forEach(i => { y[i] = h; h += U[i].h + GAP; }); });
+    const fix = l => { const off = []; let h = 0; const B = []; l.forEach((i, k) => { off[k] = h; h += U[i].h + GAP; const v = ends[i].filter(e => e[3] && col[e[1]] !== col[i]).map(e => y[e[1]] + e[2] - e[0]), m = {}; v.forEach(q => { const z = Math.round(q); m[z] = (m[z] || 0) + 1; }); const best = Object.keys(m).sort((a, b) => m[b] - m[a] || a - b)[0], nb = ends[i].filter(e => col[e[1]] === col[i]).map(e => y[e[1]] + e[2] - e[0]), want = best !== undefined ? +best : nb.length ? nb.reduce((a, b) => a + b, 0) / nb.length : y[i]; let b = { v: [[want - off[k], best !== undefined ? m[best] : .1]], from: k, to: k }; const med = q => { const s = q.slice().sort((a, b) => a[0] - b[0]), t = s.reduce((a, z) => a + z[1], 0) / 2; let c = 0; for (const z of s) { c += z[1]; if (c >= t) return z[0]; } return s[0][0]; }; b.z = med(b.v); while (B.length && B[B.length - 1].z > b.z) { const p = B.pop(); b = { v: p.v.concat(b.v), from: p.from, to: b.to }; b.z = med(b.v); } B.push(b); }); B.forEach(b => { for (let k = b.from; k <= b.to; k++) y[l[k]] = b.z + off[k]; }); };
+    for (let k = 0; k < 3; k++) { for (let c = 0; c < nc; c++) fix(O[c]); for (let c = nc - 1; c >= 0; c--) fix(O[c]); } return y; };
+  /* 途中の列を通り抜ける高さ：機器の無い所で、いちばん近い所 */
+  const thru = (l, y, t) => { let r = t, z = 1e9; const free = v => l.every(i => v < y[i] - 12 || v > y[i] + U[i].h + 12); if (free(t)) return t; for (const i of l) for (const v of [y[i] - 18, y[i] + U[i].h + 18]) if (free(v) && Math.abs(v - t) < z) { z = Math.abs(v - t); r = v; } return r; };
+  const score = (O, y, bend) => { let v = 0; const gs = Array.from({ length: nc + 1 }, () => []); W.forEach((w, k) => { const a = y[w.a] + w.ya, b = y[w.b] + w.yb, p = col[w.a], q = col[w.b]; let g; if (w.da !== w.db && q > p) { let h = a; for (let c = p + 1; c <= q; c++) { const e = c === q ? b : thru(O[c], y, Math.abs(h - b) < 1 ? b : h); g = gs[c]; g.push([0, h, 1, e, k]); if (Math.abs(h - e) > .6) { v += 3 + Math.abs(h - e) / 120; if (bend) bend[c]++; } h = e; } } else if (w.da === w.db) { const c = w.da > 0 ? Math.max(p, q) + 1 : Math.min(p, q), z = w.da > 0 ? 0 : 1; v += (p === q ? 3 : 14) + Math.abs(a - b) / 120; gs[c].push([z, a, z, b, k]); if (bend) bend[c]++; } else { v += 22; gs[p + 1].push([0, a, 0, a + 400, k]); gs[q].push([1, b, 1, b + 400, k]); if (bend) { bend[p + 1]++; bend[q]++; } } });
+    for (const g of gs) for (let i = 0; i < g.length; i++) { const A = g[i], f = (z, h) => z ? 2e5 - h : h, a0 = f(A[0], A[1]), a1 = f(A[2], A[3]), lo = Math.min(a0, a1), hi = Math.max(a0, a1); for (let j = 0; j < i; j++) { const B = g[j], b0 = f(B[0], B[1]), b1 = f(B[2], B[3]); if ([b0, b1].some(z => Math.abs(z - lo) < 1 || Math.abs(z - hi) < 1)) continue; if ((b0 > lo && b0 < hi) !== (b1 > lo && b1 < hi)) v += 4; } }
+    let t = 1e9, u = -1e9; U.forEach((q, i) => { t = Math.min(t, y[i]); u = Math.max(u, y[i] + q.h); }); return v + (u - t) / 250; };
+  const try1 = O => { const y = heights(O); return [score(O, y), O, y]; }; let best = null;
+  const seeds = [(a, b) => a - b, (a, b) => U[b].p - U[a].p || a - b, (a, b) => b - a];
+  for (const f of seeds) { let now = try1(Array.from({ length: nc }, (q, c) => U.map((u, i) => i).filter(i => col[i] === c).sort(f))); for (let mv = true, k = 0; mv && k < 12; k++) { mv = false; for (let i = 0; i < n; i++) { const c = col[i], l = now[1][c]; for (let p = 0; p < l.length; p++) { if (now[1][c][p] === i) continue; const O = now[1].slice(); O[c] = O[c].filter(q => q !== i); O[c].splice(p, 0, i); const z = try1(O); if (z[0] < now[0] - 1e-6) { now = z; mv = true; } } } } if (!best || now[0] < best[0] - 1e-6) best = now; }
+  const [, O, y] = best, bend = new Array(nc + 1).fill(0); score(O, y, bend); const out = {}; let x = 0; O.forEach((l, c) => { const w = Math.max(...l.map(i => U[i].w)); if (c) x += 60 + G * Math.min(22, bend[c]); l.forEach(i => { const right = W.some(q => (q.a === i && q.da > 0) || (q.b === i && q.db > 0)), left = W.some(q => (q.a === i && q.da < 0) || (q.b === i && q.db < 0)); out[U[i].id] = [rd(x + (right && !left ? w - U[i].w : left && !right ? 0 : (w - U[i].w) / 2)), rd(y[i])]; }); x += w; }); return out;
 }
+const hits = (a, b, m) => a.x < b.x + b.w + m && a.x + a.w + m > b.x && a.y < b.y + b.h + m && a.y + a.h + m > b.y;
+/* hold：いま見ている並び。線をつないでも機器が動かないように覚えておき、「整列」か図を開き直したときに並べ直す */
+let hold = null; const tidy = () => { hold = null; memo = ['', null]; };
 function place(s, pin) {
   const dv = Object.values(s.dev), box = {}; dv.forEach(d => { if (d.ty !== 'door' && !T[d.ty].box) box[d.id] = panel(d); }); for (const c of s.cab) for (const [a, x, b, y] of side(c)) for (const [i, k, o] of [[a, x, b], [b, y, a]]) for (const g of box[i].L.concat(box[i].R)) for (const q of g.l) if (q.k === k) (q.u = q.u || []).push(o); Object.values(box).forEach(b => b.L.concat(b.R).forEach(g => g.l.forEach(q => { q.u = q.u || []; })));
-  for (const d of dv) if (d.ty === 'door') { const k = kids(s, d.id).sort((a, b) => a.y - b.y); let h = 60; for (const q of k) { box[q.id].in = [12, h, d.id]; h += box[q.id].h + 24; } box[d.id] = { id: d.id, door: true, L: [], R: [], w: Math.ceil((Math.max(204, ...k.map(q => box[q.id].w)) + 132) / G) * G, h: Math.ceil(Math.max(h, 252) / G) * G }; }
-  const face = {}, cnt = {}, chain = id => { const k = E.mount(T[D(s, id).ty]) && D(s, id).door && D(s, D(s, id).door) ? D(s, id).door : id, q = D(s, k).box; return q && box[q] ? [k, q] : [k]; };
+  for (const d of dv) if (d.ty === 'door') { const k = kids(s, d.id).sort((a, b) => (b.ty === 'sen') - (a.ty === 'sen')); let h = 60; for (const q of k) { box[q.id].in = [12, h, d.id]; h += box[q.id].h + 24; } box[d.id] = { id: d.id, door: true, L: [], R: [], w: Math.ceil((Math.max(204, ...k.map(q => box[q.id].w)) + 132) / G) * G, h: Math.ceil(Math.max(h, 252) / G) * G }; }
   for (const d of dv) if (T[d.ty].box) box[d.id] = { id: d.id, panel: true, L: [], R: [], w: 420, h: 264 };
-  for (const c of s.cab) for (const [a, x, b, y] of side(c)) { const A = chain(a), B = chain(b), ra = box[a].R.some(g => g.l.some(q => q.k === x)), rb = box[b].R.some(g => g.l.some(q => q.k === y)); A.concat(B).forEach(k => { cnt[k] = (cnt[k] || 0) + 1; }); for (const p of A) for (const q of B) { if (p === q) continue; if (ra && !rb) face[p + '>' + q] = 1; if (rb && !ra) face[q + '>' + p] = 1; } }
+  const pt = {}; for (const b of Object.values(box)) pt[b.id] = ports(b); const all = s.cab.flatMap(side).map(([a, x, b, y]) => ({ a, b, p: pt[a][x], q: pt[b][y] })).filter(w => w.p && w.q), top = Object.values(box).filter(b => !b.in && !(D(s, b.id).box && box[D(s, b.id).box]));
+  const run = (l, up) => arrange(l.map(b => ({ id: b.id, w: b.w, h: b.h, p: b.panel ? 2 : PRI(T[D(s, b.id).ty]) })), all.map(w => { const [a, ya] = up(w.a), [b, yb] = up(w.b); return { a, b, ya: ya + w.p[0], yb: yb + w.q[0], da: w.p[1], db: w.q[1] }; }).filter(w => l.some(b => b.id === w.a) && l.some(b => b.id === w.b))), H = hold || {}, next = {}, held = (l, z, f) => { const o = l.every(b => H[z + b.id] || (!z && D(s, b.id).mp)) ? Object.fromEntries(l.map(b => [b.id, H[z + b.id]])) : f(); for (const k in o) if (o[k]) next[z + k] = o[k]; return o; };
   /* 電源盤は 2 段：中の機器を並べて盤の大きさを決め、次に盤を 1 台として全体に並べる */
-  for (const p of Object.values(box)) if (p.panel) { const k = Object.values(box).filter(b => D(s, b.id).box === p.id); if (!k.length) continue; spread(s, k, face, cnt); const x0 = Math.min(...k.map(b => b.x)) - 72, y0 = Math.min(...k.map(b => b.y)) - 72; k.forEach(b => { b.in = [b.x - x0, b.y - y0, p.id]; }); p.w = Math.max(420, Math.max(...k.map(b => b.in[0] + b.w)) + 72); p.h = Math.max(...k.map(b => b.in[1] + b.h)) + 60; }
-  spread(s, Object.values(box).filter(b => !b.in), face, cnt, pin); for (const b of Object.values(box)) if (b.in) { const p = box[b.in[2]]; b.x = p.x + b.in[0]; b.y = p.y + b.in[1]; }
-  const term = {}; for (const b of Object.values(box)) for (const [l, dir] of [[b.L, -1], [b.R, 1]]) { let y = b.y + HEAD + ROW / 2; l.forEach((g, i) => { if (i) y += ROW / 2; g.l.forEach(q => { q.y = y; q.x = dir < 0 ? b.x : b.x + b.w; q.dir = dir; term[b.id + '.' + q.k] = q; y += ROW; }); }); }
+  for (const p of Object.values(box)) if (p.panel) { const k = Object.values(box).filter(b => D(s, b.id).box === p.id && !b.in); if (!k.length) continue; const o = held(k, '盤', () => run(k, id => [id, 0])); k.forEach(b => { [b.x, b.y] = o[b.id]; }); const x0 = Math.min(...k.map(b => b.x)) - 72, y0 = Math.min(...k.map(b => b.y)) - 72; k.forEach(b => { b.in = [b.x - x0, b.y - y0, p.id]; }); p.w = Math.max(420, Math.max(...k.map(b => b.in[0] + b.w)) + 72); p.h = Math.max(...k.map(b => b.in[1] + b.h)) + 60; }
+  if (top.length) { const o = held(top, '', () => run(top, id => { const b = box[id]; return b.in ? [b.in[2], b.in[1]] : [id, 0]; })), done = []; for (const b of top) [b.x, b.y] = o[b.id] || [0, 0];
+    const mine = b => pin && pin[0] === b.id ? [pin[1], pin[2]] : D(s, b.id).mp; for (const b of top) { const m = mine(b); if (m) { b.x = rd(m[0] - b.w / 2); b.y = rd(m[1] - b.h / 2); } }
+    /* 重なったら、いちばん近い空いた所へずらす */
+    for (const b of top.filter(b => !mine(b)).concat(top.filter(mine))) { if (!(pin && pin[0] === b.id)) { const x = b.x, y = b.y; for (let r = 0; r < 200 && done.some(q => hits(b, q, 24)); r++) { let z = 1e9, p = null; for (let i = -r; i <= r; i++) for (const [u, v] of [[i, -r], [i, r], [-r, i], [r, i]]) { b.x = x + u * 24; b.y = y + v * 24; const e = u * u + v * v; if (e < z && !done.some(q => hits(b, q, 24))) { z = e; p = [b.x, b.y]; } } if (p) { [b.x, b.y] = p; break; } } } done.push(b); } }
+  hold = next; for (const b of Object.values(box)) if (b.in) { const p = box[b.in[2]]; b.x = p.x + b.in[0]; b.y = p.y + b.in[1]; }
+  const term = {}; for (const b of Object.values(box)) for (const [l, dir] of [[b.L, -1], [b.R, 1]]) l.forEach(g => g.l.forEach(q => { q.y = b.y + pt[b.id][q.k][0]; q.x = dir < 0 ? b.x : b.x + b.w; q.dir = dir; term[b.id + '.' + q.k] = q; }));
   return { box, term };
 }
 
@@ -41,20 +67,13 @@ function route(s, P, quick) {
   for (const c of s.cab) side(c).forEach((q, i) => { const a = P.term[q[0] + '.' + q[1]], b = P.term[q[2] + '.' + q[3]]; if (a && b) jobs.push({ c: c.id, i, core: q[4], a, b, l: Math.abs(a.x - b.x) + Math.abs(a.y - b.y) }); }); if (!jobs.length) return []; const len = {}; jobs.forEach(j => { len[j.c] = Math.min(len[j.c] || 1e9, j.l); }); jobs.sort((p, q) => len[p.c] - len[q.c] || (p.c < q.c ? -1 : p.c > q.c ? 1 : p.a.y - q.a.y));
   const e = q => [{ x: q.x + q.dir * G, y: q.y, h: 1, tx: q.x, ty: q.y }], v = ROUTER({ G, share: true, area: [Math.min(...B.map(b => b.x)), Math.min(...B.map(b => b.y)), Math.max(...B.map(b => b.x + b.w)), Math.max(...B.map(b => b.y + b.h))], hard, jobs: jobs.map(j => ({ a: e(j.a), b: e(j.b) })), pass: quick ? 0 : 8 }); jobs.forEach((j, n) => { j.v = v[n]; }); return jobs;
 }
-/* 複線図の位置（機器の中心）→ 構成図の位置。まわりの機器との位置関係から見積もり、実際に並べて、ずれを数回直す */
-function unmap(s, id, x, y) {
-  const P = place(s); let w = 0, X = 0, Y = 0; for (const b of Object.values(P.box)) if (!b.in && b.id !== id) { const d = D(s, b.id), cx = b.x + b.w / 2, cy = b.y + b.h / 2, k = 1 / (400 + (x - cx) ** 2 + (y - cy) ** 2) ** 1.5; w += k; X += k * (d.x + (x - cx) / 1.7); Y += k * (d.y + (y - cy) / 1.7); }
-  const ten = v => Math.round(v / 10) * 10; let q = w ? [ten(X / w), ten(Y / w)] : [ten(x / 1.7), ten(y / 1.7)]; const d = id && D(s, id); if (!d || !w) return q;
-  const was = [d.x, d.y]; let best = null, bz = 1e9; for (let i = 0; i < 8; i++) { d.x = q[0]; d.y = q[1]; const b = place(s).box[id], ex = x - b.x - b.w / 2, ey = y - b.y - b.h / 2, z = Math.hypot(ex, ey); if (z < bz) { bz = z; best = q; } if (z < 14) break; q = [ten(q[0] + ex / 2), ten(q[1] + ey / 2)]; if (q[0] === d.x && q[1] === d.y) break; }
-  d.x = was[0]; d.y = was[1]; return best;
-}
 /* その点にある扉 */
 const doorAt = (s, x, y) => { const b = Object.values(layout(s).box).find(q => q.door && x > q.x && x < q.x + q.w && y > q.y && y < q.y + q.h); return b ? b.id : null; };
 const boxAt = (s, x, y) => { const b = Object.values(layout(s).box).find(q => q.panel && x > q.x && x < q.x + q.w && y > q.y && y < q.y + q.h); return b ? b.id : null; };
 const mid = (s, id) => { const b = layout(s).box[id]; return b && [b.x + b.w / 2, b.y + b.h / 2]; };
 let memo = ['', null];
 let pinned = null;
-const layout = s => { const key = (pinned ? pinned.join() : '') + Object.values(s.dev).map(d => [d.id, d.ty, d.va, d.x, d.y, d.door, d.box, d.side].join()).join('|') + '/' + s.cab.map(c => c.id + c.a + c.b + c.pa + c.pb + c.k + (c.w || []).map(w => w.join('.')).join('-')).join('|'); if (memo[0] !== key) { const P = place(s, pinned); P.wires = route(s, P, !!pinned); memo = [key, P]; } return memo[1]; };
+const layout = s => { const key = (pinned ? pinned.join() : '') + Object.values(s.dev).map(d => [d.id, d.ty, d.va, d.mp, d.door, d.box].join()).join('|') + '/' + s.cab.map(c => c.id + c.a + c.b + c.pa + c.pb + c.k + (c.w || []).map(w => w.join('.')).join('-')).join('|'); if (memo[0] !== key) { const P = place(s, pinned); P.wires = route(s, P, !!pinned); memo = [key, P]; } return memo[1]; };
 const bounds = s => { const p = layout(s), X = [], Y = []; for (const b of Object.values(p.box)) { X.push(b.x, b.x + b.w); Y.push(b.y, b.y + b.h); } for (const j of p.wires) for (const q of j.v) { X.push(q[0]); Y.push(q[1]); } return X.length ? [Math.min(...X), Math.min(...Y), Math.max(...X), Math.max(...Y)] : null; };
 
 /* ---- 端子のまとまりごとの、いまの状態。[文字, 色, 図, 変化を見る鍵] ---- */
@@ -83,7 +102,7 @@ const path = v => 'M' + v.map(q => q[0] + ' ' + q[1]).join(' L');
 /* o：画面の側の関数と選択の状態 */
 function wires(s, o) {
   const P = layout(s); return P.wires.map(j => { const c = s.cab.find(q => q.id === j.c); if (!c) return ''; const w = c.k === 'lan' ? null : c.w[j.i], r = w ? o.role(c, w) : 'lan', dim = o.layer && o.layer !== r, dd = path(j.v), [cn, mate] = w ? E.coreCol(c, w[0]) : ['', false], cl = w ? CAT.COL[cn] : 'var(--lan)', I = w ? E.coreI(s, c, w) : 0, on = Math.abs(I) > (r === 'bus' ? 9 : .0004);
-    return `<g class="cab mw ${dim ? 'dim' : ''} ${o.cab === c.id ? 'sel' : ''} ${on ? 'live' : ''}" data-cab="${c.id}" data-i="${j.i}"><path class="hit" d="${dd}"/><path class="hl ${r}" d="${dd}"/><path class="edge" d="${dd}"/><path class="co" d="${dd}" style="stroke:${cl}" ${w ? '' : 'stroke-width="5"'}/>${mate ? `<path class="mt" d="${dd}"/>` : ''}${on ? `<path class="el ${r} ${I > 0 ? 'f' : 'r'} ${Math.abs(I) > .2 ? 'q' : ''}" d="${dd}"/>` : ''}</g>`; }).join('');
+    return `<g class="cab mw ${dim ? 'dim' : ''} ${o.cab === c.id ? 'sel' : ''} ${on ? 'live' : ''}" data-cab="${c.id}" data-i="${j.i}"><path class="hit" d="${dd}"/><path class="hl" d="${dd}"/><path class="co ${mate ? 'mt' : ''}" d="${dd}" style="stroke:${cl}"/>${on ? `<path class="el ${r} ${I > 0 ? 'f' : 'r'} ${Math.abs(I) > .2 ? 'q' : ''}" d="${dd}"/>` : ''}</g>`; }).join('');
 }
 function boxes(s, o, panels) {
   const P = layout(s); if (s.t < lastT || seen.size > 900) seen.clear(); lastT = s.t; const flash = (k, v) => { const q = seen.get(k); if (!q) { seen.set(k, [v, -9]); return false; } if (q[0] !== v) { q[0] = v; q[1] = s.t; } return s.t - q[1] < 1.2; };
@@ -100,5 +119,5 @@ function packets(s, al, o) {
   const P = layout(s), t = s.t + al, w = id => { const c = s.cab.find(q => q.id === id), l = c ? P.wires.filter(j => j.c === id) : []; return l.find(j => c.k !== 'lan' && (c.w[j.i] || []).slice(1).some(k => /^A\d/.test(k))) || l[0]; };
   return s.msgs.filter(m => m.path && m.path.length).map(m => { const f = Math.max(0, Math.min(.999, (t - m.t0) / (m.t1 - m.t0))) * m.path.length, i = Math.floor(f), j = w(m.path[i][0]); if (!j) return ''; const p = at(j.v, m.path[i][1] > 0 ? f - i : 1 - f + i), r = m.k === 'lan' ? 'lan' : 'bus', l = (r === 'lan' ? '✉ ' : '〰 ') + m.lab, wd = l.length * 13 + 14; return `<g class="pk ${r} ${o.layer && o.layer !== r ? 'dim' : ''}" transform="translate(${p[0].toFixed(1)} ${p[1].toFixed(1)})"><rect class="${r}" x="${-wd / 2}" y="-14" width="${wd}" height="28" rx="${r === 'lan' ? 4 : 14}"/><text y="5" style="font-size:14px">${esc(l)}</text></g>`; }).join('');
 }
-window.MULTI = { layout, bounds, wires, boxes, packets, unmap, doorAt, boxAt, mid, owner: own, pin: p => { pinned = p; } };
+window.MULTI = { layout, bounds, wires, boxes, packets, tidy, doorAt, boxAt, mid, owner: own, pin: p => { pinned = p; } };
 })();
