@@ -4,10 +4,10 @@
 'use strict';
 const T = CAT.T, clone = o => JSON.parse(JSON.stringify(o)), f1 = n => (Math.abs(n) < .05 ? 0 : n).toFixed(1);
 const PEOPLE = [
-  { id: 1, n: '佐藤', r: '社員', cred: ['face', 'finger', 'card', 'mobile', 'pin'], acc: true, exp: false },
-  { id: 2, n: '鈴木', r: '社員', cred: ['face', 'finger', 'card'], acc: true, exp: false },
-  { id: 3, n: '高橋', r: '来客', cred: ['qr', 'card'], acc: false, exp: false },
-  { id: 4, n: '田中', r: '退職者', cred: ['face', 'finger', 'card', 'pin'], acc: true, exp: true }
+  { id: 1, n: '佐藤', r: '社員', cred: ['face', 'finger', 'card', 'mobile', 'pin'], exp: false },
+  { id: 2, n: '鈴木', r: '社員', cred: ['face', 'finger', 'card'], exp: false },
+  { id: 3, n: '高橋', r: '来客', cred: ['qr', 'card'], exp: false },
+  { id: 4, n: '田中', r: '退職者', cred: ['face', 'finger', 'card', 'pin'], exp: true }
 ];
 const ANY = ['face', 'finger', 'card', 'mobile', 'qr', 'pin'];
 function fresh() { return AC.fill({ v: 2, t: 0, seq: 0, lat: .5, mains: true, dev: {}, cab: [], msgs: [], ev: [], flow: [], srv: { dev: {}, sl: {}, doors: [], users: clone(PEOPLE), dirty: {}, log: [] } }); }
@@ -266,22 +266,25 @@ const slOk = (s, m, id) => { const d = D(s, id); if (!d || d.owner !== m.id || !
 const group = (s, mid) => [mid, ...Object.keys(s.srv.sl).filter(k => s.srv.sl[k] === mid)];
 
 /* ---- ドア設定（サーバー側） ---- */
-function addDoor(s, entry) { const e = D(s, entry), id = 'D' + (++s.seq), d = { id, n: 'ドア ' + (s.srv.doors.length + 1), entry, exit: '', relay: '', btn: '', btnSw: 'NO', btnLog: false, sen: '', senSw: 'NO', open: 3, close: false, held: 10, heldA: true, forcedA: true, fire: '', fireSw: 'NO', fireAct: 'unlock' }; s.srv.doors.push(d); mark(s, d); return d; }
+/* bare＝画面の「ドアを追加」。アクセスレベルには入れない（本物と同じ）。ひな形・手本は、はじめのレベルに入れる */
+function addDoor(s, entry, bare) { const e = D(s, entry), id = 'D' + (++s.seq), d = { id, n: 'ドア ' + (s.srv.doors.length + 1), entry, exit: '', relay: '', btn: '', btnSw: 'NO', btnLog: false, sen: '', senSw: 'NO', open: 3, close: false, held: 10, heldA: true, forcedA: true }; s.srv.doors.push(d); mark(s, d); if (!bare && s.srv.lv[0]) s.srv.lv[0].items.push([id, 'always']); return d; }
 const mark = (s, d) => { const m = d.entry && D(s, d.entry) && masterOf(s, d.entry); if (m) s.srv.dirty[m.id] = true; };
 const doorsOf = (s, mid) => s.srv.doors.filter(d => d.entry && D(s, d.entry) && (masterOf(s, d.entry) || {}).id === mid);
 function sync(s, id) { const m = D(s, id); if (!online(s, m)) return m.n + 'と通信できないので送れない：' + (conn(s, m).why || ''); lanMsg(s, m, 'down', '設定', 'ドア設定とユーザー ' + s.srv.users.length + ' 人', { sync: { users: clone(s.srv.users), doors: clone(doorsOf(s, id)), ac: clone(AC.conf(s, id, doorsOf(s, id))) } }); s.srv.dirty[id] = false; return ''; }
 const syncAll = s => { const r = []; for (const id in s.srv.dev) if (s.srv.dirty[id] !== false && D(s, id)) { const e = sync(s, id); if (e) r.push(e); } return r.join('／'); };
-function command(s, doorId, op) { const d = s.srv.doors.find(x => x.id === doorId), m = d && D(s, d.entry) && masterOf(s, d.entry); if (!m) return '入室デバイスがない'; story(s, '遠隔操作'); if (!lanMsg(s, m, 'down', { unlock: '解錠保持', lock: '施錠保持', none: '通常', clear: '警報解除' }[op], d.n, { op, door: doorId })) return m.n + 'と通信できない'; return ''; }
+/* 遠隔操作（マニュアル：ドアの Unlock・Lock・Normalize・Clear Alarm） */
+const CMD = { once: '開放（1 回）', unlock: '開放（ずっと）', unlockT: '開放（時間指定）', lock: '施錠（ずっと）', lockT: '施錠（時間指定）', none: '通常に戻す', clear: '警報を解除' };
+function command(s, doorId, op, sec) { if (op === 'clear') s.srv.z.filter(z => z.k === 'fire' && z.on && z.scope === 'global' && z.doors.includes(doorId)).forEach(z => AC.op(s, z.id, 'clear')); const d = s.srv.doors.find(x => x.id === doorId), m = d && D(s, d.entry) && masterOf(s, d.entry); if (!m) return '入室デバイスがない'; story(s, '遠隔操作'); if (!lanMsg(s, m, 'down', CMD[op] + (/T$/.test(op) ? ' ' + sec + ' 秒' : ''), d.n, { op, door: doorId, sec: +sec || 10 })) return m.n + 'と通信できない'; return ''; }
 
 /* ---- ④ 端末の判断 ---- */
 const active = (v, sw) => (v <= 1) === (sw === 'NO');
-const RT = m => id => m.drt[id] || (m.drt[id] = { until: -1, opened: null, openAt: 0, was: false, op: 'none', al: {}, fire: false, btn: false, prev: false });
+const RT = m => id => m.drt[id] || (m.drt[id] = { until: -1, opened: null, openAt: 0, was: false, op: 'none', al: {}, btn: false, prev: false });
 function say(d, m, ok, t) { d.lcd = m; d.lcdOk = ok; d.lcdT = t; }
 function reason(s, m, d) {
-  const r = RT(m)(d.id); if (r.fire && d.fire) return { on: d.fireAct === 'unlock', why: '火災警報（最優先）' }; if (r.zf) return { on: r.zf.on, why: '火災警報（最優先）' }; if (r.op === 'lock') return { on: false, why: '管理者が施錠を保持' }; if (r.op === 'unlock') return { on: true, why: '管理者が解錠を保持' };
+  const r = RT(m)(d.id); if (r.zf) return { on: r.zf.on, why: '火災警報（最優先）' }; if (r.op === 'lock') return { on: false, why: '管理者が施錠中' }; if (r.op === 'unlock') return { on: true, why: '管理者が開放中' }; if (s.t < (r.once || -1)) return { on: true, why: '管理者が 1 回だけ開放' };
   const a = AC.hold(s, m, d); if (a) return a; if (s.t < r.until) return { on: true, why: '解錠時間 ' + d.open + ' 秒の間' }; return AC.hold2(s, m, d) || { on: false, why: '解錠の指示なし' };
 }
-function grant(s, m, d, txt, x) { const r = RT(m)(d.id); if (r.op === 'lock') { dlog(s, m, txt + '。施錠保持中なので解錠しない', 'ng'); fl(s, '⛔', '施錠保持中', false, m.id); return false; } r.until = s.t + d.open; r.was = false; dlog(s, m, txt + ' → 解錠', '', x); return true; }
+function grant(s, m, d, txt, x) { const r = RT(m)(d.id); if (r.op === 'lock') { dlog(s, m, txt + '。管理者が施錠中なので解錠しない', 'ng'); fl(s, '⛔', '管理者が施錠中', false, m.id); return false; } r.until = s.t + d.open; r.was = false; dlog(s, m, txt + ' → 解錠', '', x); return true; }
 /* どの認証情報を照合できるか */
 function canMatch(m, rd, c) {
   const M = ty(m); if (m === rd) return '';
@@ -314,7 +317,7 @@ function decide(s, m, rd, uid, c) {
 /* すべての関所を通ったあと：二重認証 → 開放の開始 → 解錠 → 記録 */
 function pass(s, m, rd, u, d, dir) {
   const r = RT(m)(d.id), x = { k: 'auth', u: u.id, rd: rd.id }, l = [x], w = (dir === 'in' ? '入室' : '退室') + '認証：', no = (a, t) => { say(rd, a, 0, s.t); dlog(s, m, t, 'ng'); fl(s, '✕', t, false, m.id); };
-  if (d.dual && d.dual !== 'none' && (d.dual === 'both' || d.dual === dir) && AC.sched(m.ac || {}, d.dualS || 'always', AC.wall(s))) { const q = r.dual; if (!q || s.t > q.t || q.dir !== dir) { r.dual = { u: u.id, n: u.n, t: s.t + (d.dualT || 15), dir, rd: rd.id }; say(rd, '2 人目を認証', 1, s.t); dlog(s, m, w + u.n + '（1 人目）'); return fl(s, '👥', '2 人目を待つ（' + (d.dualT || 15) + ' 秒）', true, m.id); } if (q.u === u.id) return no('別の人を', '二重認証：同じ人が 2 回。別の人が要る'); if (d.dualG && !AC.inG(m.ac, u, [d.dualG])) return no('承認者を', '二重認証：2 人目は、承認するグループの人だけ'); l.unshift({ k: 'auth', u: q.u, rd: q.rd }); r.dual = null; }
+  if (d.dual && d.dual !== 'none' && (d.dual === 'both' || d.dual === dir) && AC.sched(m.ac || {}, d.dualS || 'always', AC.wall(s))) { const q = r.dual; if (!q || s.t > q.t || q.dir !== dir) { r.dual = { u: u.id, n: u.n, t: s.t + (d.dualT || 15), dir, rd: rd.id }; say(rd, '2 人目を認証', 1, s.t); dlog(s, m, w + u.n + '（1 人目）'); return fl(s, '👥', '2 人目を待つ（' + (d.dualT || 15) + ' 秒）', true, m.id); } if (q.u === u.id) return no('別の人を', '二重認証：同じ人が 2 回。別の人が要る'); if (d.dualA === 'last' && d.dualG && !AC.inG(m.ac, u, [d.dualG])) return no('承認者を', '二重認証：2 人目は、承認するグループの人だけ'); l.unshift({ k: 'auth', u: q.u, rd: q.rd }); r.dual = null; }
   if (!grant(s, m, d, w + u.n, x)) return say(rd, '通行不可', 1, s.t); say(rd, 'どうぞ', 1, s.t); AC.starter(s, m, u, d); if (l[1]) dlog(s, m, '二重認証の 1 人目も記録', '', l[0]); l.forEach(q => AC.mark(s, m, q, 'auth')); r.pend = { l, t: s.t + d.open };
 }
 /* 扉が開いた：「扉が開いたとき」に数える設定の分を書く */
@@ -327,11 +330,10 @@ function logic(s, m) {
     for (let i = 0; i < ty(d).ins; i++) { const v = volt(s, id + '.IN' + i, id + '.IG'), q = 'IN' + i, b = v <= 1; if (d.sent[q] === undefined) { d.sent[q] = v; d.img[q] = b; } else if (d.img[q] !== b) { d.img[q] = b; send(s, '485', id, m.id, k.path.slice().reverse().map(p => [p[0], -p[1]]), q + (b ? ' 閉' : ' 開'), { txt: d.n + ' ' + q + ' の接点が' + (b ? '閉じた' : '開いた') }, { inp: [id, q, v], to: m.id }); } } }
   const want = {};
   for (const d of m.doors) {
-    const r = RT(m)(d.id), vb = d.btn ? readIn(s, m, d.btn) : null, vs = d.sen ? readIn(s, m, d.sen) : null, vf = d.fire ? readIn(s, m, d.fire) : null; r.vb = vb; r.vs = vs; r.vf = vf;
-    if (vf !== null && active(vf, d.fireSw) && !r.fire) { r.fire = true; dlog(s, m, d.n + ' 火災警報', 'al'); fl(s, '🔥', '火災警報 → ' + (d.fireAct === 'unlock' ? '解錠' : '施錠'), true, m.id); }
+    const r = RT(m)(d.id), vb = d.btn ? readIn(s, m, d.btn) : null, vs = d.sen ? readIn(s, m, d.sen) : null; r.vb = vb; r.vs = vs; if (r.opT && s.t >= r.opT) { r.op = 'none'; r.opT = 0; dlog(s, m, d.n + '：指定した時間が過ぎ、通常に戻った'); }
     if (vb !== null) { const a = active(vb, d.btnSw); if (a && !r.btn) { fl(s, '✋', '退室ボタンを検知', true, m.id); if (d.btnLog) dlog(s, m, '退室ボタン（記録だけの設定）'); else { const g = AC.gate(s, m, null, null, d, 'out'); if (g.no) { dlog(s, m, '退室ボタン：' + g.no[1], 'ng'); fl(s, '✕', g.no[1], false, m.id); } else grant(s, m, d, '退室ボタン'); } } r.btn = a; }
     const q = reason(s, m, d);
-    if (vs !== null) { const op = active(vs, d.senSw); if (r.opened === null) { r.opened = false; r.prev = r.prev || !op; } if (op && !r.opened) { r.openAt = s.t; r.was = true; walked(s, m, d, r); if (!q.on && !r.prev && d.forcedA) alarm(s, m, d, 'forced', '強制開放'); else dlog(s, m, d.n + ' 開扉'); } if (!op && r.opened) { dlog(s, m, d.n + ' 閉扉'); if (d.close && r.was) r.until = s.t; } r.opened = op; if (op && d.heldA && s.t - r.openAt > d.held && r.op !== 'unlock' && !q.keep && !r.fire && !r.zf) alarm(s, m, d, 'held', '長時間開放'); }
+    if (vs !== null) { const op = active(vs, d.senSw); if (r.opened === null) { r.opened = false; r.prev = r.prev || !op; } if (op && !r.opened) { r.openAt = s.t; r.was = true; walked(s, m, d, r); if (!q.on && !r.prev && d.forcedA) alarm(s, m, d, 'forced', '強制開放'); else dlog(s, m, d.n + ' 開扉'); } if (!op && r.opened) { dlog(s, m, d.n + ' 閉扉'); if (d.close && r.was) { r.until = s.t; r.once = -1; } } r.opened = op; if (op && d.heldA && s.t - r.openAt > d.held && r.op !== 'unlock' && !q.keep && !r.zf) alarm(s, m, d, 'held', '長時間開放'); }
     r.prev = reason(s, m, d).on || (r.prev && s.t - (r.lastOn || -9) < s.lat * 2 + .3); if (reason(s, m, d).on) r.lastOn = s.t;
     if (d.relay) want[d.relay] = want[d.relay] || reason(s, m, d).on;
   }
@@ -341,7 +343,7 @@ function logic(s, m) {
 function answer(s, m, r, n) { const w = m.wait; if (!w || w.n !== n) return; m.wait = null; const rd = D(s, w.rd), u = m.users.find(q => q.id === w.u), d = m.doors.find(q => q.id === w.d); if (!rd || !u || !d) return; let no = r ? (r.ok ? null : [r.lcd, r.txt]) : AC.offline(s, m, u, ((m.ac && m.ac.z) || []).filter(z => w.z.includes(z.id)), w.dir); if (no) { say(rd, no[0], 0, s.t); dlog(s, m, (w.dir === 'in' ? '入室' : '退室') + '拒否：' + no[1], 'ng'); return fl(s, '✕', no[1], false, m.id); } pass(s, m, rd, u, d, w.dir); }
 function deliver(s, g) {
   if (!g.act) return; const a = g.act;
-  if (g.k === 'lan') { const h = D(s, g.from) && ty(D(s, g.from)).host ? D(s, g.from) : D(s, g.to); if (!h || !conn(s, h).ok) { if (a.log && h && h.q) h.q.push(a.log); if (a.sync && h) s.srv.dirty[h.id] = true; return; } if (a.log) { s.srv.log.push(a.log); if (s.srv.log.length > 400) s.srv.log.shift(); fl(s, '🗒', 'BioStar X に記録', true, g.to); if (a.log.x) AC.tally(s, a.log.x, h.id); } if (a.ask) { const r = AC.judge(s, a.ask); fl(s, r.ok ? '✓' : '✕', 'サーバーの答え：' + (r.ok ? '通してよい' : r.lcd), r.ok, g.to); lanMsg(s, h, 'down', r.ok ? '許可' : '拒否', r.txt || '通してよい', { ans: { n: a.ask.n, r } }); return; } if (a.ans) { answer(s, h, a.ans.r, a.ans.n); return; } if (a.zop) { AC.zop(s, h, a.zop); return; } if (a.sync) { h.users = a.sync.users; h.doors = a.sync.doors; h.ac = a.sync.ac || { z: [] }; for (const k in h.drt) { const f = h.drt[k].zf; if (f && !h.ac.z.some(z => z.id === f.z)) h.drt[k].zf = null; } if (h.zs) for (const k in h.zs) if (!h.ac.z.some(z => z.id === k)) delete h.zs[k]; for (const k in h.drt) if (!h.doors.some(d => d.id === k)) delete h.drt[k]; h.synced = s.t; ev(s, h.n + 'が設定を受け取った', '', h.id); } if (a.op) { const r = RT(h)(a.door); if (a.op === 'clear') { r.al = {}; r.fire = false; if (r.zf) { AC.ST(h, r.zf.z).al = 0; for (const k in h.drt) if (h.drt[k] !== r && h.drt[k].zf && h.drt[k].zf.z === r.zf.z) h.drt[k].zf = null; r.zf = null; } r.openAt = s.t; } else r.op = a.op; dlog(s, h, '管理者の操作：' + g.lab); fl(s, '🖥', g.lab, true, h.id); } return; }
+  if (g.k === 'lan') { const h = D(s, g.from) && ty(D(s, g.from)).host ? D(s, g.from) : D(s, g.to); if (!h || !conn(s, h).ok) { if (a.log && h && h.q) h.q.push(a.log); if (a.sync && h) s.srv.dirty[h.id] = true; return; } if (a.log) { s.srv.log.push(a.log); if (s.srv.log.length > 400) s.srv.log.shift(); fl(s, '🗒', 'BioStar X に記録', true, g.to); if (a.log.x) AC.tally(s, a.log.x, h.id); } if (a.ask) { const r = AC.judge(s, a.ask); fl(s, r.ok ? '✓' : '✕', 'サーバーの答え：' + (r.ok ? '通してよい' : r.lcd), r.ok, g.to); lanMsg(s, h, 'down', r.ok ? '許可' : '拒否', r.txt || '通してよい', { ans: { n: a.ask.n, r } }); return; } if (a.ans) { answer(s, h, a.ans.r, a.ans.n); return; } if (a.zop) { AC.zop(s, h, a.zop); return; } if (a.sync) { h.users = a.sync.users; h.doors = a.sync.doors; h.ac = a.sync.ac || { z: [] }; for (const k in h.drt) { const f = h.drt[k].zf; if (f && !h.ac.z.some(z => z.id === f.z)) h.drt[k].zf = null; } if (h.zs) for (const k in h.zs) if (!h.ac.z.some(z => z.id === k)) delete h.zs[k]; for (const k in h.drt) if (!h.doors.some(d => d.id === k)) delete h.drt[k]; h.synced = s.t; ev(s, h.n + 'が設定を受け取った', '', h.id); } if (a.op) { const r = RT(h)(a.door); if (a.op === 'clear') { r.al = {}; if (r.zf) { AC.ST(h, r.zf.z).al = 0; for (const k in h.drt) if (h.drt[k] !== r && h.drt[k].zf && h.drt[k].zf.z === r.zf.z) h.drt[k].zf = null; r.zf = null; } r.openAt = s.t; } else if (a.op === 'once') { const dd = h.doors.find(q => q.id === a.door); r.once = s.t + (dd ? dd.open : 3); r.was = false; } else { r.op = a.op.replace('T', ''); r.opT = /T$/.test(a.op) ? s.t + a.sec : 0; if (a.op === 'none') r.once = -1; } dlog(s, h, '管理者の操作：' + g.lab); fl(s, '🖥', g.lab, true, h.id); } return; }
   const to = D(s, a.to), fr = D(s, g.from); if (!to || !fr) return; const m = a.rel ? fr : to, sl = a.rel ? to : fr, k = slOk(s, m, sl.id); if (!k.ok) return;
   if (a.au) decide(s, m, D(s, a.au[0]), a.au[1], a.au[2]); if (a.inp) sl.sent[a.inp[1]] = a.inp[2]; if (a.rel) { to.relay[a.rel[1]] = a.rel[2]; if (a.rel[2]) fl(s, '🔀', to.n + ' のリレーが動いた', true, to.id); }
 }
@@ -444,7 +446,7 @@ function inspect(s) {
   const seen = new Set(); for (const m of list(s, q => ty(q).host)) for (let i = 0; i < (ty(m).ports || 1); i++) { const n = net(s, m.id + '.A' + i).seen, ids = [...new Set(Object.keys(n).map(x => split(x)[0]))]; if (ids.length < 2 || seen.has(m.id + i)) continue; if (ty(m).reader && m.rs === 'slave') continue; seen.add(m.id + i); const c = ids.filter(x => D(s, x).term).length; P(c === 2 ? 'ok' : 'warn', '終端抵抗（' + m.n + '）', c === 2 ? '両端に 2 つ' : c + ' 個。バスの両端に 1 つずつ付ける', m.id); }
   for (const c of s.cab) { if (c.k === 'lan' && c.len > 100) P('ng', 'LAN ケーブルが 100 m を超えている', nm(s, c.a) + '–' + nm(s, c.b), c.a); if (c.k === 'cpev' && !c.w.length) P('warn', '芯をつないでいないケーブル', nm(s, c.a) + '–' + nm(s, c.b), c.a); }
   for (const c of s.cab) if (c.k === 'cpev') { const bus = c.w.some(w => /^A\d/.test(w[1]) || /^A\d/.test(w[2])), pw = c.w.some(w => /^(P\+|\+|S\+)$/.test(w[1]) || /^(P\+|\+|S\+)$/.test(w[2])); if (bus && c.m !== 'tp') P('warn', 'RS-485 に ' + spec(c) + ' を使用', '指定は AWG24 のツイストペア・120 Ω', c.a); if (pw && c.m === 'tp') P('warn', '通信用の細い線で電気を送っている', nm(s, c.a) + '–' + nm(s, c.b), c.a); }
-  for (const d of s.srv.doors) { const m = D(s, d.entry) && masterOf(s, d.entry); if (!d.relay) P('ng', d.n + '：ドアリレーが未設定'); if (m && s.srv.dirty[m.id]) P('ng', '未送信の設定がある', m.n + 'に「適用」で送る', m.id); if (m && ty(m).reader && d.relay === m.id + '.0' && m.side === 'out') P('warn', d.n + '：室外の端末のリレーで錠を動かしている', '端末を外されると開けられる。Secure I/O 2 を室内側に置く', m.id); }
+  for (const d of s.srv.doors) { const m = D(s, d.entry) && masterOf(s, d.entry); if (!s.srv.lv.some(l => l.items.some(q => q[0] === d.id) && s.srv.ag.some(g => g.lv.includes(l.id) && g.us.length + g.ug.length))) P('ng', d.n + '：だれも通れない', 'アクセスレベルにドアを入れ、グループにつなぐ'); if (!d.relay) P('ng', d.n + '：ドアリレーが未設定'); if (m && s.srv.dirty[m.id]) P('ng', '未送信の設定がある', m.n + 'に「適用」で送る', m.id); if (m && ty(m).reader && d.relay === m.id + '.0' && m.side === 'out') P('warn', d.n + '：室外の端末のリレーで錠を動かしている', '端末を外されると開けられる。Secure I/O 2 を室内側に置く', m.id); }
   for (const q of list(s, d => d.ty === 'door')) { const l = locksOf(s, q.id)[0]; if (l && ty(l).lock === 'mag') P('warn', q.n + '：電磁ロックは手で開けられない', '避難経路では、停電・火災・ボタンで開くことを確認', q.id); } return o;
 }
 /* ---- 通電前の確認：電源を入れたらどうなるかを、複製で先に調べる（現場ではテスターで測る） ---- */
@@ -457,7 +459,7 @@ function precheck(s0) {
   for (const c of s.cab) if (c.k === 'cpev' && !c.w.length) add('芯をつないでいないケーブルがない', false, nm(s, c.a) + '–' + nm(s, c.b), c.a); return o;
 }
 /* ---- 受入試験：複製を実際に動かす ---- */
-function tester(s0) { const s = clone(s0); s.lat = .1; s.mains = true; s.msgs = []; list(s, d => d.ty === 'fire').forEach(d => { d.on = false; }); list(s, d => d.ty === 'btn').forEach(d => { d.press = 0; }); list(s, d => d.ty === 'door').forEach(d => closeDoor(s, d.id)); list(s, d => ty(d).lock).forEach(d => { d.man = false; }); list(s, d => d.drt).forEach(m => { for (const k in m.drt) Object.assign(m.drt[k], { op: 'none', fire: false, zf: null, dual: null, pend: null, al: {}, until: -1 }); m.zs = {}; m.wait = null; }); s.srv.zs = {}; run(s, 4); return s; }
+function tester(s0) { const s = clone(s0); s.lat = .1; s.mains = true; s.msgs = []; list(s, d => d.ty === 'fire').forEach(d => { d.on = false; }); list(s, d => d.ty === 'btn').forEach(d => { d.press = 0; }); list(s, d => d.ty === 'door').forEach(d => closeDoor(s, d.id)); list(s, d => ty(d).lock).forEach(d => { d.man = false; }); list(s, d => d.drt).forEach(m => { for (const k in m.drt) Object.assign(m.drt[k], { op: 'none', opT: 0, once: -1, zf: null, dual: null, pend: null, al: {}, until: -1 }); m.zs = {}; m.wait = null; }); s.srv.zs = {}; run(s, 4); return s; }
 /* 物理の扉：ドア設定のリレーが動かす錠の付いた扉。実際に動かさず、結線をたどって求める */
 function physDoor(s, d) { if (!d.relay) return null; const [id, i] = split(d.relay), q = ['NC', 'NO', 'COM'].map(k => id + '.' + k + i), seen = new Set(); while (q.length) { const t = q.pop(); if (seen.has(t)) continue; seen.add(t); const [x, k] = split(t), dv = D(s, x); if (!dv) continue; if (ty(dv).lock) return dv.door; if (ty(dv).lcu) { if (!/^SOL/.test(k)) ['SOL+', 'SOL-'].forEach(z => q.push(x + '.' + z)); } if (ty(dv).psu) continue; Object.keys(net(s, t).seen).forEach(z => q.push(z)); } return null; }
 const TRY = [[1, 'card'], [1, 'face'], [1, 'finger'], [3, 'qr'], [1, 'pin'], [1, 'mobile'], [2, 'card']];
@@ -471,6 +473,8 @@ function accept(s0, only) {
     run(s, 2); add(N + '記録が BioStar X に届く', s.srv.log.some(x => /認証/.test(x.m) && x.t > base.t)); } return o;
 }
 
+/* 火災警報（高度な制御）を 1 つ足す。ひな形・手本用 */
+function fireIn(s, doors, refs) { const z = AC.add(s, 'fire'); z.doors = doors.map(d => d.id); z.ins = refs.map(r => [r, 'NO']); return z; }
 /* ---- 手本の構成 ---- */
 function sample(o) {
   o = Object.assign({ fn: 'ue', lock: 'lock', reader: 'bs3', n: 9, remote: false }, o); const s = fresh(), I = {}, n = o.n, L = (a, b, x) => { const r = lay(s, a, b, Object.assign({ k: 'lan', len: 10 }, x)); if (r.err) throw Error(r.err); };
@@ -483,9 +487,9 @@ function sample(o) {
   if (n >= 4) { wire(s, I.btn, I.sio, [['1', 'IN0'], ['2', 'IG']]); wire(s, I.sen, I.sio, [['1', 'IN1'], ['2', 'IG']]); }
   if (n >= 5) { L(I.rd, I.hub); L(I.rt, I.hub, { pa: 'A' }); if (o.remote) L(I.pc, I.rt, { pb: 'B' }); else L(I.pc, I.hub); Object.assign(D(s, I.rd).net, { dhcp: false, ip: '192.168.10.50' }); }
   run(s, 3); s.I = I; if (n >= 6 && !o.remote) { let e = register(s, I.rd, '192.168.10.50', 51211) || addSlave(s, I.rd, I.sio); if (e) throw Error(e); }
-  if (n >= 7) { const d = addDoor(s, I.rd); Object.assign(d, { relay: I.sio + '.0', btn: I.sio + '.IN0', sen: I.sio + '.IN1', senSw: 'NC' }); if (o.fire !== false) { wire(s, I.fire, I.rd, [['1', 'IN0'], ['2', 'IG']]); d.fire = I.rd + '.IN0'; } else { remove(s, I.fire); delete I.fire; } sync(s, I.rd); run(s, 2); }
+  if (n >= 7) { const d = addDoor(s, I.rd); Object.assign(d, { relay: I.sio + '.0', btn: I.sio + '.IN0', sen: I.sio + '.IN1', senSw: 'NC' }); if (o.fire !== false) { wire(s, I.fire, I.rd, [['1', 'IN0'], ['2', 'IG']]); fireIn(s, [d], [I.rd + '.IN0']); } else { remove(s, I.fire); delete I.fire; } sync(s, I.rd); run(s, 2); }
   s.ev = []; s.flow = []; s.srv.log = []; return s;
 }
 const AC = ACC({ D, ty, split, list, volt, active, dlog, fl, ev, lanMsg, online, masterOf, readIn, RT, reason: (...a) => reason(...a), acOk, pcOf });
-return { AC, dead, boxable, inBox, stow, jump, brk, T, PEOPLE, fresh, ty, vr, D, list, credOf, poeOf, nm, split, add, remove, lay, join, cut, plan, relFree, wire, lanPorts, usedPort, freePort, ev, story, fl, acOk, psuLive, poeSrc, solve, volt, coreI, net, l2, ipn, maskOk, ipOf, pcOf, reach, conn, online, search, register, registerIp, waiting, addWaiting, unregister, link, compat, searchSlave, addSlave, removeSlave, masterOf, slOk, group, addDoor, mark, doorsOf, sync, syncAll, command, active, reason, RT, canMatch, auth, locksOf, locked, openDoor, force, closeDoor, turn, lockWork, lockLive, mount, readIn, fit, seat, overDoor, spec, coreCol, wireOf, suit, step, run, press, setMains, setFire, why, inspect, precheck, accept, tester, physDoor, goodCred, hop, rtIfs, sample, clone, wiresKey, f1, up };
+return { AC, dead, boxable, inBox, stow, jump, brk, T, PEOPLE, fresh, ty, vr, D, list, credOf, poeOf, nm, split, add, remove, lay, join, cut, plan, relFree, wire, lanPorts, usedPort, freePort, ev, story, fl, acOk, psuLive, poeSrc, solve, volt, coreI, net, l2, ipn, maskOk, ipOf, pcOf, reach, conn, online, search, register, registerIp, waiting, addWaiting, unregister, link, compat, searchSlave, addSlave, removeSlave, masterOf, slOk, group, addDoor, mark, doorsOf, sync, syncAll, command, CMD, fireIn, active, reason, RT, canMatch, auth, locksOf, locked, openDoor, force, closeDoor, turn, lockWork, lockLive, mount, readIn, fit, seat, overDoor, spec, coreCol, wireOf, suit, step, run, press, setMains, setFire, why, inspect, precheck, accept, tester, physDoor, goodCred, hop, rtIfs, sample, clone, wiresKey, f1, up };
 });

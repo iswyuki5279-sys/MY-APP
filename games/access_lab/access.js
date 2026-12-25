@@ -1,4 +1,4 @@
-/* ACCESS LAB アクセス制御部（SPEC §2.6）。入退室グループ・スケジュール・高度な入退室制御。
+/* ACCESS LAB アクセス制御部（SPEC §2.6）。アクセスグループ・スケジュール・高度な入退室制御。
    Local は端末（親機）、Global は BioStar X サーバーが判断する。engine.js から呼ばれ、画面には依存しない */
 (function (root, make) { if (typeof module === 'object' && module.exports) module.exports = make; else root.ACC = make; })(this, function (h) {
 'use strict';
@@ -33,15 +33,29 @@ const schN = (cf, id) => id === 'always' ? 'いつも' : ((cf.sch || []).find(z 
 const ptxt = l => l.length ? l.map(p => hm(p[0]) + '〜' + hm(p[1])).join('、') : 'なし';
 
 /* ---- 初めの状態・送る設定 ---- */
-const init = () => ({ acg: false, sch: [{ id: 's1', n: '平日の昼', kind: 'week', w: [0, 1, 2, 3, 4, 5, 6].map(i => i < 5 ? [[540, 1080]] : []), hol: [], start: 0, days: [[[540, 1080]]] }], hols: [], ug: [{ id: 'g1', n: '社員' }, { id: 'g2', n: '来客' }], lv: [], ag: [], z: [], zs: {} });
-function fill(s) { if (s.clk === undefined) s.clk = 600; const q = init(); for (const k in q) if (s.srv[k] === undefined) s.srv[k] = q[k]; s.srv.users.forEach(u => { if (!u.g) u.g = u.id === 3 ? 'g2' : 'g1'; }); return s; }
+/* 権限の初めの状態：グループとアクセスレベルは 1 つずつ用意してあるが、ドアはまだ入っていない（練習用のデータ） */
+const init = () => ({ sch: [{ id: 's1', n: '平日の昼', kind: 'week', w: [0, 1, 2, 3, 4, 5, 6].map(i => i < 5 ? [[540, 1080]] : []), hol: [], start: 0, days: [[[540, 1080]]] }], hols: [], ug: [{ id: 'g1', n: '社員' }, { id: 'g2', n: '来客' }], lv: [{ id: 'L1', n: '社員が通るドア', items: [] }], ag: [{ id: 'G1', n: '社員のグループ', lv: ['L1'], ug: [], us: [1, 2, 4] }], z: [], zs: {} });
+function fill(s) { if (s.clk === undefined) s.clk = 600; const q = init(); for (const k in q) if (s.srv[k] === undefined) s.srv[k] = q[k]; s.srv.users.forEach(u => { if (!u.g) u.g = u.id === 3 ? 'g2' : 'g1'; }); return old(s); }
+/* 人ごとの許可 { 人の番号: 'すべて'なら true、またはドアの番号の並び } から、同じ意味のレベルとグループを作る */
+function permit(doors, by) {
+  const all = {}, lv = [], ag = []; Object.keys(by).forEach(u => { const l = by[u] === true ? doors : doors.filter(d => (by[u] || []).includes(d.id)); if (l.length) (all[l.map(d => d.id).join()] = all[l.map(d => d.id).join()] || []).push(+u); });
+  Object.keys(all).forEach((k, i) => { const ds = k.split(','), f = ds.length === doors.length; lv.push({ id: 'L' + (i + 1), n: f ? '社員が通るドア' : ds.map(q => doors.find(d => d.id === q).n).join('・'), items: ds.map(q => [q, 'always']) }); ag.push({ id: 'G' + (i + 1), n: f ? '社員のグループ' : 'グループ ' + (i + 1), lv: ['L' + (i + 1)], ug: [], us: all[k] }); }); return { lv, ag };
+}
+/* 3.0 より前の保存を直す：人ごとの権限 → グループ、ドアの火災の入力 → 火災警報、ドアの APB 1 つ → 2 種類 */
+function old(s) {
+  const v = s.srv, was = v.users.some(u => u.acc !== undefined), by = l => Object.fromEntries(l.map(u => [u.id, u.acc])), hs = list(s, d => d.users && d.doors), D1 = d => { if (d.apb === 'timed') { d.apb = 'none'; d.tapb = d.exit ? 'both' : 'in'; } if (d.dualG && !d.dualA) d.dualA = 'last'; };
+  if (was) { if (v.acg !== true) Object.assign(v, permit(v.doors, by(v.users))); hs.forEach(m => { if (m.ac && m.ac.g) return; m.ac = Object.assign({ z: [], sch: v.sch, hols: v.hols }, m.ac, permit(m.doors, by(m.users))); }); v.users.concat(...hs.map(m => m.users)).forEach(u => { delete u.acc; }); }
+  delete v.acg; v.doors.concat(...hs.map(m => m.doors)).forEach(D1);
+  const conv = (doors, z, on) => { const g = {}; doors.forEach(d => { if (d.fire) { const m = on || (mOf(s, d.id) || {}).id, k = [d.fire, d.fireSw, d.fireAct, m].join(); (g[k] = g[k] || []).push(d); } }); Object.keys(g).forEach(k => { const a = g[k], d = a[0], id = 'F' + a[0].id; if (!z.some(q => q.id === id)) z.push({ id, k: 'fire', n: KIND.fire[0] + (Object.keys(g).length > 1 ? '（' + a.map(q => q.n).join('・') + '）' : ''), on: true, scope: 'local', doors: a.map(q => q.id), ins: [[d.fire, d.fireSw || 'NO']], act: d.fireAct || 'unlock' }); }); doors.forEach(d => { delete d.fire; delete d.fireSw; delete d.fireAct; }); };
+  hs.forEach(m => { const F = m.doors.filter(d => d.fire).map(d => [d.id, d.fireAct !== 'lock']); m.ac = m.ac || { z: [] }; m.ac.z = m.ac.z || []; conv(m.doors, m.ac.z, m.id); F.forEach(([i, on]) => { const r = m.drt && m.drt[i], z = m.ac.z.find(q => q.k === 'fire' && q.doors.includes(i)); if (r && r.fire && z) { r.zf = { on, z: z.id }; ST(m, z.id).al = wall(s) || 1; } }); for (const i in m.drt || {}) delete m.drt[i].fire; }); conv(v.doors, v.z, ''); return s;
+}
 const markAll = s => { for (const k in s.srv.dev) s.srv.dirty[k] = true; }, nid = (s, p) => p + (++s.seq);
 const devsOf = z => [...(z.en || []), ...(z.ex || [])], doorOf = (s, id) => s.srv.doors.find(d => d.id === id), mOf = (s, door) => { const d = doorOf(s, door), e = d && d.entry && D(s, d.entry); return e ? masterOf(s, d.entry) : null; };
 /* この設定に関わる親機 */
 function hosts(s, z) { const o = new Set(), a = m => m && o.add(m.id); (z.doors || []).forEach(d => a(mOf(s, d))); devsOf(z).concat(z.arm || []).forEach(d => D(s, d) && a(masterOf(s, d))); (z.ins || []).forEach(q => D(s, split(q[0])[0]) && a(masterOf(s, split(q[0])[0]))); return [...o]; }
 /* ドアごとのアンチパスバックも、同じ判断を使う（SDK：ゾーン番号＝ドア番号） */
-function doorZones(d) { const o = []; if (d.apb && d.apb !== 'none' && d.exit && d.entry) o.push(d.apb === 'timed' ? { id: 'T' + d.id, k: 'tapb', n: d.n, scope: 'local', en: [d.entry], ex: [d.exit], reset: d.apbT || 10, hard: true, by: [], cf: 'auth', door: d.id } : { id: 'A' + d.id, k: 'apb', n: d.n, scope: 'local', en: [d.entry], ex: [d.exit], reset: d.apbR || 0, hard: d.apb === 'hard', by: [], cf: d.apbS ? 'door' : 'auth', door: d.id }); else if (d.apb === 'timed' && d.entry) o.push({ id: 'T' + d.id, k: 'tapb', n: d.n, scope: 'local', en: [d.entry], ex: [], reset: d.apbT || 10, hard: true, by: [], cf: 'auth', door: d.id }); return o; }
-const conf = (s, mid, doors) => ({ g: s.srv.acg, sch: s.srv.sch, hols: s.srv.hols, lv: s.srv.lv, ag: s.srv.ag, z: s.srv.z.filter(z => z.on && !bad(s, z).length && hosts(s, z).includes(mid)).concat(...doors.map(doorZones)) });
+function doorZones(d) { const o = [], T = d.tapb || 'none'; if (T !== 'none') { const en = d.entry && T !== 'out' ? [d.entry] : [], ex = d.exit && T !== 'in' ? [d.exit] : []; if (en.length + ex.length) o.push({ id: 'T' + d.id, k: 'tapb', n: d.n, scope: 'local', en, ex, reset: d.apbT || 10, hard: true, by: d.tapbG ? [d.tapbG] : [], cf: 'auth', door: d.id }); } else if (/soft|hard/.test(d.apb) && d.exit && d.entry) o.push({ id: 'A' + d.id, k: 'apb', n: d.n, scope: 'local', en: [d.entry], ex: [d.exit], reset: d.apbR || 0, hard: d.apb === 'hard', by: [], cf: d.apbS && d.sen ? 'door' : 'auth', door: d.id }); return o; }
+const conf = (s, mid, doors) => ({ sch: s.srv.sch, hols: s.srv.hols, lv: s.srv.lv, ag: s.srv.ag, z: s.srv.z.filter(z => z.on && !bad(s, z).length && hosts(s, z).includes(mid)).concat(...doors.map(doorZones)) });
 
 /* ---- 設定のまちがい（1 つでもあれば、送らない） ---- */
 function bad(s, z) {
@@ -53,20 +67,16 @@ function bad(s, z) {
   if (z.k === 'inter') { if (ds.length < 2 || ds.length > 4) P('ドアを 2〜4 枚選ぶ'); H.forEach(i => { if (!ty(D(s, i)).ctrl) P(D(s, i).n + 'では使えない。CoreStation につないだドアだけ'); }); ds.filter(i => !doorOf(s, i).sen).forEach(i => P(nd(i) + 'にドアセンサーがない')); s.srv.z.filter(q => q !== z && q.on && q.k !== 'fire' && ((q.doors || []).some(i => ds.includes(i)) || devsOf(q).some(i => ds.some(k => [doorOf(s, k).entry, doorOf(s, k).exit].includes(i))))).forEach(q => P('「' + q.n + '」と同じドアは使えない')); }
   if (z.k === 'limit') { en.concat(ex).filter(i => !LIMIT_OK.includes(D(s, i).ty)).forEach(i => P(D(s, i).n + 'は対応していない。FaceStation F2 か FaceStation 2 を使う')); if (s.srv.doors.some(d => d.dual && d.dual !== 'none' && [d.entry, d.exit].some(i => i && en.concat(ex).includes(i)))) P('二重認証のドアの端末は使えない'); if (z.lim && z.al1 && z.al1 >= z.lim) P('お知らせの人数は、定員より小さくする'); }
   if (z.k === 'apb' && z.cf === 'door') s.srv.doors.filter(d => devsOf(z).some(i => i === d.entry || i === d.exit) && !d.sen).forEach(d => P(d.n + 'にドアセンサーがないので、「扉が開いたとき」に数えられない'));
-  if (z.k === 'muster' && !(z.by || []).length) P('集まる人の入退室グループを選ぶ'); if (z.k === 'roll' && !(z.us || []).length) P('名簿の人を選ぶ'); return [...new Set(o)];
+  if (z.k === 'muster' && !(z.by || []).length) P('集まる人のアクセスグループを選ぶ'); if (z.k === 'roll' && !(z.us || []).length) P('名簿の人を選ぶ'); return [...new Set(o)];
 }
 function add(s, k) {
   const z = { id: nid(s, 'Z'), k, n: KIND[k][0] + (s.srv.z.filter(q => q.k === k).length ? ' ' + (s.srv.z.filter(q => q.k === k).length + 1) : ''), on: true, scope: KIND[k][2][0] }, d0 = s.srv.doors[0], one = d0 ? [d0.id] : [];
   Object.assign(z, { apb: { en: d0 && d0.entry ? [d0.entry] : [], ex: d0 && d0.exit ? [d0.exit] : [], hard: true, reset: 0, cf: 'auth', nf: 'auth', by: [] }, fire: { doors: s.srv.doors.map(d => d.id), ins: [['', 'NO']], act: 'unlock' }, lock: { doors: one, sch: '', dir: 'in', by: [] }, unlock: { doors: one, sch: 's1', ua: false, by: [] }, intr: { doors: one, arm: d0 && d0.entry ? [d0.entry] : [], how: 'card', by: [], ad: 5, ld: 5 }, inter: { doors: s.srv.doors.slice(0, 4).map(d => d.id), occ: ['', 'NO'] }, muster: { en: [], ex: [], by: s.srv.ag.map(g => g.id), max: 0 }, limit: { en: s.srv.doors.map(d => d.entry).filter(i => D(s, i) && LIMIT_OK.includes(D(s, i).ty)), ex: s.srv.doors.map(d => d.exit).filter(i => D(s, i) && LIMIT_OK.includes(D(s, i).ty)), lim: 2, al1: 0, rst: '', nf: 'open', by: [] }, roll: { en: [], ex: [], us: s.srv.users.filter(u => !u.exp).map(u => u.id), site: false } }[k]); s.srv.z.push(z); markAll(s); return z;
 }
-/* 人ごとの権限から、同じ意味のグループを作る */
-function group(s) { const v = s.srv; v.acg = true; if (!v.lv.length && v.doors.length) { const sig = u => u.acc === true ? '*' : (u.acc || []).filter(i => doorOf(s, i)).join(), by = {}; v.users.forEach(u => { const k = sig(u); if (k) (by[k] = by[k] || []).push(u.id); }); Object.keys(by).forEach((k, i) => { const ds = k === '*' ? v.doors.map(d => d.id) : k.split(','), l = { id: nid(s, 'L'), n: k === '*' ? 'すべてのドア' : ds.map(i => doorOf(s, i).n).join('・'), items: ds.map(i => [i, 'always']) }; v.lv.push(l); v.ag.push({ id: nid(s, 'G'), n: k === '*' ? '社員のグループ' : 'グループ ' + (i + 1), lv: [l.id], ug: [], us: by[k] }); }); } markAll(s); }
-
 /* ---- だれが・どこを・いつ ---- */
 const inG = (cf, u, ids) => (cf.ag || []).some(g => ids.includes(g.id) && (g.us.includes(u.id) || g.ug.includes(u.g)));
 function allow(cf, u, door, w) {
-  if (!cf || !cf.g) return u.acc === true || (Array.isArray(u.acc) && u.acc.includes(door)) ? { ok: true } : { ok: false, lcd: '権限なし', why: 'の権限がない' };
-  const gs = cf.ag.filter(g => g.us.includes(u.id) || g.ug.includes(u.g)); if (!gs.length) return { ok: false, lcd: '権限なし', why: 'の権限がない（どの入退室グループにも入っていない）' };
+  const gs = ((cf || {}).ag || []).filter(g => g.us.includes(u.id) || g.ug.includes(u.g)); if (!gs.length) return { ok: false, lcd: '権限なし', why: 'の権限がない（どのアクセスグループにも入っていない）' };
   const it = cf.lv.filter(l => gs.some(g => g.lv.includes(l.id))).flatMap(l => l.items.filter(q => q[0] === door && q[1])); if (!it.length) return { ok: false, lcd: '権限なし', why: 'の権限がない（アクセスレベルに、このドアがない）' };
   return it.some(q => sched(cf, q[1], w)) ? { ok: true } : { ok: false, lcd: '時間外', why: 'を通れる時間ではない（' + [...new Set(it.map(q => schN(cf, q[1])))].join('・') + '）' };
 }
@@ -115,12 +125,14 @@ function tick(s, m) {
     if (z.k === 'unlock' && st.go && !sched(m.ac, z.sch, wall(s))) st.go = false;
     if (z.k === 'intr') { if (st.st === 'arming' && s.t >= st.t) { const o = z.doors.some(i => RT(m)(i).opened); if (o) { st.st = 'off'; dlog(s, m, z.n + '：扉が開いたままなので、警備を始められない', 'ng'); } else { st.st = 'on'; dlog(s, m, z.n + '：警備中'); } } if (st.st === 'on' && z.doors.some(i => RT(m)(i).opened)) { st.st = z.ld > 0 ? 'pre' : 'alarm0'; st.t = s.t + z.ld; dlog(s, m, z.n + '：侵入を検知', 'al'); fl(s, '🛡', '侵入を検知', false, m.id); } if ((st.st === 'pre' && s.t >= st.t) || st.st === 'alarm0') { st.st = 'alarm'; zal(s, m, z, '侵入の警報'); } } }
 }
+/* そのドアに効く火災の入力 [端子, N/O・N/C, ゾーン] */
+const firesOf = (l, door) => l.filter(z => z.k === 'fire' && z.on && z.doors.includes(door)).flatMap(z => z.ins.filter(q => q[0]).map(q => [q[0], q[1], z]));
 const setFire = (m, z) => m.doors.filter(d => z.doors.includes(d.id)).forEach(d => { RT(m)(d.id).zf = { on: z.act === 'unlock', z: z.id }; });
 /* 監視画面からの操作（Local） */
 function zop(s, m, a) { const z = Zs(m).find(q => q.id === a.z); if (a.op === 'zfire') { m.doors.filter(d => a.doors.includes(d.id)).forEach(d => { RT(m)(d.id).zf = { on: a.act === 'unlock', z: a.z }; }); dlog(s, m, a.n + '：サーバーから火災の知らせ', 'al'); fl(s, '🔥', '火災の知らせ → ' + (a.act === 'unlock' ? '解錠' : '施錠'), true, m.id); return; } const st = ST(m, a.z); if (a.op === 'zclear') { st.al = 0; m.doors.forEach(d => { const r = RT(m)(d.id); if (r.zf && r.zf.z === a.z) r.zf = null; }); if (st.st === 'alarm') st.st = 'on'; dlog(s, m, '管理者の操作：警報を解除'); } if (a.op === 'zapb') { if (a.u) delete st.u[a.u]; else st.u = {}; st.al = 0; dlog(s, m, '管理者の操作：APB の記録を消した'); } if (a.op === 'zarm' && z) arm(s, m, z, '管理者'); }
 
 /* ---- サーバーの判断（Global） ---- */
-const SS = (s, id) => s.srv.zs[id] || (s.srv.zs[id] = { u: {}, b: {}, adj: 0, al: 0 }), usr = (s, id) => s.srv.users.find(u => u.id === id), gconf = s => ({ g: s.srv.acg, ag: s.srv.ag, lv: s.srv.lv, sch: s.srv.sch, hols: s.srv.hols });
+const SS = (s, id) => s.srv.zs[id] || (s.srv.zs[id] = { u: {}, b: {}, adj: 0, al: 0 }), usr = (s, id) => s.srv.users.find(u => u.id === id), gconf = s => ({ ag: s.srv.ag, lv: s.srv.lv, sch: s.srv.sch, hols: s.srv.hols });
 const slog = (s, m, k) => { s.srv.log.push({ t: s.t, dev: 'srv', m, k: k || '' }); if (s.srv.log.length > 400) s.srv.log.shift(); ev(s, 'BioStar X：' + m, k); };
 const count = (s, z) => Math.max(0, Object.keys(SS(s, z.id).u).length + SS(s, z.id).adj);
 function judge(s, q) {
@@ -147,7 +159,7 @@ function serve(s) {
 const reset = (s, z) => { const st = SS(s, z.id); st.u = {}; st.b = {}; st.adj = 0; };
 /* 監視画面からの操作。Global はサーバーの中で、Local は端末へ送って行う */
 function op(s, id, o, a) {
-  const z = s.srv.z.find(q => q.id === id) || s.srv.doors.flatMap(doorZones).find(q => q.id === id); if (!z) return 'その設定がない'; const st = SS(s, z.id), send = (k, x) => { const H = z.door ? [(mOf(s, z.door) || {}).id].filter(Boolean) : hosts(s, z), l = H.filter(i => !lanMsg(s, D(s, i), 'down', { zclear: '警報解除', zapb: 'APB 解除', zarm: '警備' }[k], z.n, { zop: Object.assign({ op: k, z: z.id }, x) })); return l.length ? l.map(i => D(s, i).n).join('・') + 'と通信できない' : ''; };
+  const z = s.srv.z.find(q => q.id === id) || s.srv.doors.flatMap(doorZones).find(q => q.id === id); if (!z) return 'その設定がない'; const st = SS(s, z.id), send = (k, x) => { const H = z.door ? [(mOf(s, z.door) || {}).id].filter(Boolean) : hosts(s, z), l = H.filter(i => !lanMsg(s, D(s, i), 'down', { zclear: '警報を解除', zapb: 'APB 解除', zarm: '警備' }[k], z.n, { zop: Object.assign({ op: k, z: z.id }, x) })); return l.length ? l.map(i => D(s, i).n).join('・') + 'と通信できない' : ''; };
   if (o === 'clear') { st.al = 0; return z.scope === 'global' && z.k !== 'fire' ? '' : send('zclear'); } if (o === 'apb') { if (z.scope === 'global') { if (a) delete st.u[a]; else st.u = {}; st.al = 0; slog(s, z.n + '：APB の記録を消した'); return ''; } return send('zapb', { u: a }); }
   if (o === 'arm') return send('zarm'); if (o === 'plus') { st.adj++; return ''; } if (o === 'minus') { if (count(s, z) > 0) st.adj--; return ''; } if (o === 'reset') { reset(s, z); slog(s, z.n + '：人数を 0 に戻した'); return ''; }
   if (o === 'start') { const l = roster(s, z); if (!l.length) return '確認する人がいない'; st.run = true; st.l = l; st.u = {}; slog(s, z.n + '：出席確認を開始（' + l.length + ' 人）'); return ''; } if (o === 'end') { st.run = false; slog(s, z.n + '：出席確認を終了（' + Object.keys(st.u).length + ' / ' + (st.l || []).length + ' 人）'); return ''; } if (o === 'hand') { if (st.u[a]) delete st.u[a]; else st.u[a] = 'm'; return ''; } return '';
@@ -158,5 +170,5 @@ const roster = (s, z) => z.us.filter(i => { if (!z.site) return true; const q = 
 function clean(s) { const v = s.srv, dv = i => !!D(s, i), dr = i => !!doorOf(s, i), ag = i => v.ag.some(g => g.id === i); v.lv.forEach(l => { l.items = l.items.filter(q => dr(q[0])); }); v.ag.forEach(g => { g.lv = g.lv.filter(i => v.lv.some(l => l.id === i)); g.ug = g.ug.filter(i => v.ug.some(q => q.id === i)); }); v.z.forEach(z => { for (const k of ['en', 'ex', 'arm']) if (z[k]) z[k] = z[k].filter(dv); if (z.doors) z.doors = z.doors.filter(dr); if (z.by) z.by = z.by.filter(ag); if (z.ins) z.ins = z.ins.map(q => dv(split(q[0])[0]) ? q : ['', q[1]]); if (z.occ && !dv(split(z.occ[0])[0])) z.occ[0] = ''; }); }
 /* 端末が知っている状態。通信できないときは null */
 function look(s, z) { if (z.scope === 'global' && z.k !== 'fire') return SS(s, z.id); const m = D(s, z.door ? (mOf(s, z.door) || {}).id : hosts(s, z)[0]); return m && online(s, m) && Zs(m).some(q => q.id === z.id) ? ST(m, z.id) : null; }
-return { KIND, SEQ, WD, LCD, LIMIT_OK, wall, clock, setClock, skip, sched, schN, ptxt, hm, init, fill, markAll, nid, hosts, doorZones, conf, bad, add, group, inG, allow, gate, mark, offline, starter, arm, armZ, hold, hold2, tick, zop, judge, tally, serve, op, count, roster, clean, look, dirOf, SS, ST, mOf, zal };
+return { KIND, SEQ, WD, LCD, LIMIT_OK, wall, clock, setClock, skip, sched, schN, ptxt, hm, init, fill, markAll, nid, hosts, doorZones, conf, bad, add, permit, firesOf, inG, allow, gate, mark, offline, starter, arm, armZ, hold, hold2, tick, zop, judge, tally, serve, op, count, roster, clean, look, dirOf, SS, ST, mOf, zal };
 });

@@ -66,9 +66,9 @@ function figIn(s, x, c0) {
 }
 /* ---- 5 章：照合の関門 ---- */
 const full = o => { const s = E.sample(Object.assign({ fire: false }, o)); return done(s, 1); };
-const GATE = [['名簿', u => !!u], ['期限', u => !u.exp], ['権限', u => u.acc === true || (u.acc && u.acc.length)]], GK = ['ros', 'exp', 'acc'];
+const GATE = [['名簿', u => !!u], ['期限', u => !u.exp], ['権限', (u, s) => E.AC.allow(d(s, 'rd').ac, u, s.srv.doors[0].id, E.AC.wall(s)).ok]], GK = ['ros', 'exp', 'acc'];
 function figGate(s, x, c0) {
-  const u = d(s, 'rd').users.find(z => z.id === 1), n = x.go === undefined ? 0 : Math.floor((s.t - x.go) / .7), st = []; for (const q of GATE) { if (st.length && !st[st.length - 1]) break; st.push(!!q[1](u)); } let g = C(52, 128, 26, x.go === undefined ? '#c9d3df' : '#f2c9a1', ED) + `<path d="M12 214 a40 48 0 0 1 80 0 z" fill="${x.go === undefined ? '#c9d3df' : '#3f6fb0'}"/>` + X(52, 244, '佐藤', { b: 1 });
+  const u = d(s, 'rd').users.find(z => z.id === 1), n = x.go === undefined ? 0 : Math.floor((s.t - x.go) / .7), st = []; for (const q of GATE) { if (st.length && !st[st.length - 1]) break; st.push(!!q[1](u, s)); } let g = C(52, 128, 26, x.go === undefined ? '#c9d3df' : '#f2c9a1', ED) + `<path d="M12 214 a40 48 0 0 1 80 0 z" fill="${x.go === undefined ? '#c9d3df' : '#3f6fb0'}"/>` + X(52, 244, '佐藤', { b: 1 });
   g += term(s, 'rd', 112, 74); GATE.forEach((q, i) => { const a = 226 + i * 72, see = x.go !== undefined && n > i && i < st.length, ok = st[i]; g += R(a, 90, 64, 118, see ? (ok ? '#e6f4ea' : '#fce8e6') : '#f4f7fb', `rx="8" stroke="${see ? (ok ? GRN : NG) : '#aab6c4'}" stroke-width="3"`) + X(a + 32, 160, see ? (ok ? '✓' : '✕') : i + 1, { z: 34, b: 1, f: see ? (ok ? GRN : NG) : '#aab6c4' }) + X(a + 32, 234, q[0], { b: 1 }) + tag(a + 32, 262, c0[GK[i]] === '1' ? ['あり', '期限内', 'あり'][i] : ['なし', '切れ', 'なし'][i], c0[GK[i]] === '1' ? '#5b6b7b' : '#b06000', 66) + hit(a - 3, 84, 70, 200, q[0] + 'を変える', GK[i]); }); g += hit(104, 68, 112, 186, '端末に顔を見せる', 'ba:auth');
   return g + X(330, 74, '端末の中で、順番に確かめる', { z: 15, f: DIM }) + door(s, 440, 70, {});
 }
@@ -121,7 +121,9 @@ function figIo(s, x, c0) {
 }
 /* ---- 9 章：全部つなげる ---- */
 const NODE = [['rd', '端末', '読んで、照合する', 'acc'], ['485', 'RS-485', '指示を運ぶ', 'bus'], ['sio', 'リレー', '電気を通す'], ['lock', '電気錠', 'かんぬきを引く', 'pl'], ['door', '扉', '開けられる']], NX = i => 70 + i * 125, FLT = { acc: '権限なし', bus: '線が切れた', pl: '電源が切' };
-const FX = { acc: (s, on) => { for (const q of [d(s, 'rd').users, s.srv.users]) { const u = q.find(z => z.id === 1); if (u) u.acc = on ? true : []; } }, bus: (s, on) => { if (!on) return E.cut(s, busOf(s).id); E.wire(s, s.I.rd, s.I.sio, [['A0', 'A0'], ['B0', 'B0'], ['G0', 'G0']], { p: 2, m: 'tp' }); }, pl: (s, on) => { d(s, 'pl').sw = on; } }, busOf = s => s.cab.find(q => q.w && [q.a, q.b].includes(s.I.rd) && [q.a, q.b].includes(s.I.sio));
+/* 佐藤さんを、アクセスグループに入れる・外す（端末の中とサーバーの両方） */
+const perm = (s, on) => [d(s, 'rd').ac.ag[0], s.srv.ag[0]].forEach(g => { g.us = g.us.filter(i => i !== 1).concat(on ? [1] : []); });
+const FX = { acc: perm, bus: (s, on) => { if (!on) return E.cut(s, busOf(s).id); E.wire(s, s.I.rd, s.I.sio, [['A0', 'A0'], ['B0', 'B0'], ['G0', 'G0']], { p: 2, m: 'tp' }); }, pl: (s, on) => { d(s, 'pl').sw = on; } }, busOf = s => s.cab.find(q => q.w && [q.a, q.b].includes(s.I.rd) && [q.a, q.b].includes(s.I.sio));
 function figAll(s, x, c0) {
   const f = s.flow, on = { rd: f.some(q => /^照合/.test(q.m)) && !f.some(q => /入室拒否/.test(q.m)), 485: f.some(q => /へ解錠の指示/.test(q.m)), sio: f.some(q => /リレーが動いた/.test(q.m)), lock: f.some(q => /錠に電気が流れた/.test(q.m)), door: f.some(q => q.m === '解錠した') }, bad = f.find(q => !q.ok), hid = c0.hid; let g = '';
   NODE.forEach((n, i) => { const a = NX(i), l = on[n[0]], br = !hid && n[3] && c0.flt === n[3]; if (i) g += `<path d="M${a - 74} 150 H${a - 56} m-9 -9 l10 9 l-10 9" stroke="${l ? GRN : '#aab6c4'}" stroke-width="5" fill="none"/>`; g += R(a - 52, 90, 104, 120, br ? '#fce8e6' : l ? '#e6f4ea' : '#fff', `rx="12" stroke="${br ? NG : l ? GRN : '#aab6c4'}" stroke-width="${l || br ? 5 : 3}"`) + X(a, 146, br ? '✕' : ['🙂', '✉', '🔀', '🔒', '🚪'][i], { z: 36, f: br ? NG : INK }) + X(a, 190, n[1], { b: 1 }) + X(a, 236, br ? FLT[n[3]] : n[2], { z: 14, b: br, f: br ? NG : DIM }); if (l) g += C(a - 44, 88, 14, GRN) + X(a - 44, 94, i + 1, { f: '#fff', b: 1, z: 16 }); if (n[3]) g += hit(a - 56, 84, 112, 132, hid ? n[1] + 'を直す' : n[1] + 'をこわす・直す', hid ? 'ba:f' + n[3] : 'bs:flt:' + (br ? 'no' : n[3])); });
@@ -198,7 +200,7 @@ S({ id: 's4', ic: '👀', t: '入力：ボタンと扉を、電圧で知る', go
 const says = (s, re) => s.flow.some(q => re.test(q.m)), auS = (s, x) => { E.auth(s, s.I.rd, 1, 'face'); };
 S({ id: 's5', ic: '🙂', t: '認証：だれを通すか', goal: '端末は、3 つの関門を順番に確かめる。', view: 'out', need: true, redo: true, base: { ros: '1', exp: '1', acc: '1' },
   conds: { ros: ['① 名簿', YN('登録あり', '登録なし')], exp: ['② 期限', YN('期限内', '期限切れ')], acc: ['③ この扉の権限', YN('あり', 'なし')] }, acts: { auth: ['佐藤の顔で認証', auS] },
-  make: c => { const s = full({}), q = d(s, 'rd'), u = q.users.find(z => z.id === 1); if (c.exp === '0') u.exp = true; if (c.acc === '0') u.acc = []; if (c.ros === '0') q.users = q.users.filter(z => z.id !== 1); return s; }, fig: figGate,
+  make: c => { const s = full({}), q = d(s, 'rd'), u = q.users.find(z => z.id === 1); if (c.exp === '0') u.exp = true; if (c.acc === '0') perm(s, false); if (c.ros === '0') q.users = q.users.filter(z => z.id !== 1); return s; }, fig: figGate,
   res: (s, x, c, t) => says(s, /期限切れ/) ? t > 1.6 ? ['② 期限で止まった', 'ng'] : null : says(s, /権限がない/) ? t > 2.3 ? ['③ 権限で止まった', 'ng'] : null : says(s, /未登録/) ? t > 1 ? ['① 名簿で止まった', 'ng'] : null : open(s) && t > 2.3 ? ['🔓 解錠', 'ok'] : null,
   frames: [
     { t: '名簿に登録する、消す', add: '① 名簿', say: '関門の「① 名簿」をタップして登録を変え、端末をタップして顔を見せる。', on: ['ros'], acts: ['auth'], goals: [['登録して、通る', L => got(L, { ros: '1' }, /解錠/)], ['登録を消して、断られる', L => got(L, { ros: '0' }, /名簿/)]], hint: '図の端末か、下の「佐藤の顔で認証」を押す。', why: '端末は、名簿の顔とくらべて「だれか」を決める。名簿にいなければ、リレーに指示を出さない。', sol: ['a:auth', 'ros=0', 'a:auth'] },

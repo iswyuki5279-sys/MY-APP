@@ -19,7 +19,7 @@ for (const [lock, fn, kind] of [['lock', 'ue', 'ue'], ['lock', 'us', 'us'], ['lo
 }
 /* 全機種：親機になれる端末は単独で、子機専用は親機につないで */
 for (const r of Object.values(T).filter(x => x.reader)) {
-  if (r.host) { const s = E.sample({ reader: r.id }); t(r.n + '（親機）' + bad(s), !bad(s).length); r.vars.forEach((v, i) => { D(s, s.I.rd).va = i; E.credOf(D(s, s.I.rd)).forEach(c => { const w = E.clone(s), u = E.PEOPLE.find(p => p.cred.includes(c) && p.acc && !p.exp); if (!u) return; E.auth(w, w.I.rd, u.id, c); E.run(w, 1.4); t(r.n + ' ' + v[0] + ' ' + c, !door(w)); }); });
+  if (r.host) { const s = E.sample({ reader: r.id }); t(r.n + '（親機）' + bad(s), !bad(s).length); r.vars.forEach((v, i) => { D(s, s.I.rd).va = i; E.credOf(D(s, s.I.rd)).forEach(c => { const w = E.clone(s), u = E.PEOPLE.find(p => p.cred.includes(c) && p.r === '社員' && !p.exp); if (!u) return; E.auth(w, w.I.rd, u.id, c); E.run(w, 1.4); t(r.n + ' ' + v[0] + ' ' + c, !door(w)); }); });
     CAT && Object.keys(CAT.CRED).filter(c => !E.credOf(D(s, s.I.rd)).includes(c)).forEach(c => t(r.n + ' 非対応 ' + c, /対応していない/.test(E.auth(E.clone(s), s.I.rd, 1, c)))); }
   const s = E.sample({ reader: r.id === 'fs2' ? 'xs2' : 'bs3' }), x = E.add(s, r.id, 1000, 600), p = E.add(s, r.v[0] > 20 ? 'psu24' : 'psu12', 1000, 700); D(s, x).rs = 'slave'; D(s, p).sw = true; E.wire(s, p, x, E.plan(s, p, x), { len: 3 }); E.wire(s, s.I.sio, x, E.plan(s, s.I.sio, x)); E.run(s, 3);
   const e = E.addSlave(s, s.I.rd, x); if (r.id === 'fs2') { D(s, s.I.rd).va = 1; t('FS2 は指紋親機の子機不可', true); } t(r.n + '（子機）' + e, e === ''); const d = s.srv.doors[0]; d.exit = x; E.sync(s, s.I.rd); E.run(s, 2); E.auth(s, x, 1, 'card'); E.run(s, 2.6); t(r.n + '（子機）で解錠', !door(s));
@@ -59,7 +59,7 @@ br('細く長い線で電圧不足', (s, i) => { const c = cab(s, i.pl, i.lock);
 /* 判断 */
 { const f = (u, c, re) => { const s = E.sample({}); E.auth(s, s.I.rd, u, c); E.run(s, 1.5); t('認証 ' + u + c, door(s) && s.ev.some(x => re.test(x.m))); }; f(3, 'card', /権限がない/); f(4, 'face', /有効期限切れ/); f(9, 'face', /未登録/); f(2, 'mobile', /未登録/); }
 { const s = E.sample({}), i = s.I; E.setFire(s, true); E.run(s, 2); t('火災で解錠', !door(s)); E.setFire(s, false); E.run(s, 3); t('警報は残る', !door(s)); E.command(s, s.srv.doors[0].id, 'clear'); E.run(s, 2); t('解除で施錠', door(s)); E.force(s, i.door); E.run(s, 2); t('強制開放の警報', s.ev.some(x => /強制開放/.test(x.m))); E.run(s, 12); t('長時間開放の警報', s.ev.some(x => /長時間開放/.test(x.m))); }
-{ const s = E.sample({}); for (const [o, l] of [['unlock', false], ['lock', true], ['none', true]]) { E.command(s, s.srv.doors[0].id, o); E.run(s, 2); t('遠隔 ' + o, door(s) === l); } }
+{ const s = E.sample({}); for (const [o, l] of [['unlock', false], ['lock', true], ['none', true], ['once', false], ['unlockT', false]]) { E.command(s, s.srv.doors[0].id, o); E.run(s, 2); t('遠隔 ' + o, door(s) === l); } }
 /* 部品の後始末・ケーブル */
 { const s = E.sample({}); E.remove(s, s.I.sio); E.run(s, 2); t('撤去後も動く', !s.cab.some(c => c.a === s.I.sio || c.b === s.I.sio)); E.why(s, s.I.door); E.inspect(s); const r = E.lay(s, s.I.btn, s.I.sen, { k: 'cpev', p: 1 }); E.join(s, r.c, '1', '1'); E.join(s, r.c, '2', '2'); t('芯切れ', /空いている芯がない/.test(E.join(s, r.c, '1', '1'))); t('SIO2 に LAN 不可', !!E.lay(s, s.I.hub, s.I.btn, { k: 'lan' }).err); }
 /* 扉にはめる・設定スイッチ・線種 */
